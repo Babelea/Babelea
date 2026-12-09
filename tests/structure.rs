@@ -54,7 +54,7 @@ fn pack_never_exceeds_exact_budget() {
     };
     let p = pack(&store, &scored, &cfg);
     assert!(p.total_tokens <= 12, "pack exceeded budget: {}", p.total_tokens);
-    let tokens = serialize(&store, &p);
+    let tokens = serialize(&store, &p, tok.delimiter());
     assert_eq!(tokens.len(), p.total_tokens - usize::from(!p.facts.is_empty()));
 }
 

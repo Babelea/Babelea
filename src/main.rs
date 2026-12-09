@@ -62,7 +62,7 @@ fn run<T: Tokenizer>(tok: &T, path: &str, query: &str, budget: usize, note: &str
         ..PackConfig::default()
     };
     let packed = pack(&store, &scored, &cfg);
-    let tokens = serialize(&store, &packed);
+    let tokens = serialize(&store, &packed, tok.delimiter());
 
     println!("tokenizer: {}{}", tok.id(), note);
     println!("facts: {}", ids.len());

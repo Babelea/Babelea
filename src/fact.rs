@@ -1,7 +1,8 @@
 //! Core data types: the atomic fact as stored in token space.
 
 /// Token identifier in the paired tokenizer's vocabulary.
-/// Token `0` is reserved as the pack delimiter (see `serialize`).
+/// The pack delimiter is declared per tokenizer binding
+/// (`tokenizer::Tokenizer::delimiter`), not fixed here.
 pub type TokenId = u32;
 
 /// Days since the Unix epoch. All dates are stored resolved to absolute

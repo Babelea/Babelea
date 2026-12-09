@@ -59,6 +59,6 @@ pub fn answer_query<R: Reader, T: Tokenizer>(
     }
 
     let packed: Pack = run_pack(store, &scored, cfg);
-    let tokens = serialize(store, &packed);
+    let tokens = serialize(store, &packed, tokenizer.delimiter());
     reader.answer(&query_tokens, &tokens)
 }

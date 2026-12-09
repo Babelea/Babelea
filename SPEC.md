@@ -143,14 +143,16 @@ discriminative power of top-level index entries. **Undecided:**
 6. Evidence format freeze: the final pack format must be chosen by
    benchmarking the intended reader, not by preference.
 
-## 8. Implementation status (v0.2)
+## 8. Implementation status (v0.3)
 
 Implemented in Rust (`src/`), all deterministic, sole external
 dependency tiktoken-rs:
 
 - **Tokenizer**: `Tokenizer` trait with two implementations —
   `O200kTokenizer` (o200k_base, facts encoded with `encode_ordinary`)
-  and `NaiveTokenizer` (test/bring-up only).
+  and `NaiveTokenizer` (test/bring-up only). The trait also declares
+  the pack delimiter token per binding (see the resolved delimiter
+  rule below).
 - **Normalize** (`normalize.rs`): full-width -> half-width, dates
   rewritten to the canonical `YYYY, Mon DD` form, long digit runs
   comma-grouped in threes.
@@ -172,14 +174,22 @@ dependency tiktoken-rs:
   submodular saturation packing, canonical serialization (skeleton,
   unchanged in v0.2).
 - **CLI** (`babelea run <file> <query> [--budget N]`) and a recall
-  probe (`examples/probe.rs`: synthetic corpus, recall@budget at
-  100/250/500).
+  probe (`examples/probe.rs`: synthetic corpus; direct, paraphrased,
+  and bridge query sections with recall@budget and precision at
+  100/250/500, plus bridge-expansion on/off recall).
 
 Draft rules the implementation currently encodes (each also recorded
 in the module's doc comments; none of these is a settled decision):
 
-- Pack delimiter is token id 0, which in o200k_base is a real token
-  ("!"). A dedicated special delimiter token is undecided (see §7.1).
+- Pack delimiter is declared by the tokenizer binding
+  (`Tokenizer::delimiter`), not fixed by the serializer. Resolved:
+  o200k_base uses its special token `<|endoftext|>` (199999) — facts
+  are encoded with `encode_ordinary`, which never emits special
+  tokens, so the delimiter cannot occur inside a fact block, and BPE
+  never merges across a special token, so block concatenation cannot
+  create boundary merges either. `NaiveTokenizer` uses id 0, which its
+  own encoding never produces. (In v0.2 this was undecided: the
+  serializer's fixed id 0 collided with o200k's real token "!".)
 - Comma grouping applies to digit runs of length >= 5 only, and skips
   runs adjacent to `.` or an ASCII letter.
 - Subject key = first entity surface in text order, else the
