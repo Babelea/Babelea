@@ -17,6 +17,13 @@ structurally — what to retrieve, how many rounds of expansion, which of
 two conflicting facts is current — are made by the structure, never by
 the reader.
 
+Babelea is a component of the LLM, not a tool for human readers. Human
+readability is not a design goal and is never a reason to choose one
+format over another. Every format decision — storage, serialization,
+delimiters, redundancy — is made solely for the reader model: token
+economy, unambiguous boundaries, and alignment with the model's token
+distribution.
+
 ## 2. Principles
 
 1. **Write-time processing.** Atomization, entity typing, temporal
@@ -40,6 +47,15 @@ the reader.
 6. **Reader contract.** The reader composes an answer from the pack. It
    does not decide what to search, whether evidence is sufficient, or
    which conflicting fact wins; superseded facts are not packed.
+7. **Token-space storage.** The canonical store is token space: each
+   fact is stored as a fixed token-ID block for the paired tokenizer,
+   tokenized independently so its token sequence never changes with
+   position or neighbours, and joined by delimiter tokens at pack time.
+   Retrieval scoring, packing, and budget accounting all operate on
+   token IDs, which makes the token budget exact rather than estimated.
+   Human-readable text exists only at the ingest boundary, as source
+   material. Because the store is a component of a specific LLM,
+   tokenizer coupling is accepted by design.
 
 ## 3. Pipeline
 

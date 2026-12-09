@@ -10,6 +10,11 @@ them to a reader model in a canonical serialized form. The reader model is
 replaceable: the structure is designed to work with small models that have
 no RL training and make no retrieval decisions.
 
+Babelea is a component of the LLM, not a tool for human readers. Its
+storage and pack formats are token-space and are optimized solely for the
+model: facts are stored as token-ID blocks, and budgets are accounted in
+exact tokens.
+
 The name is a play on Borges' "The Library of Babel": a library that
 contains everything is useless without a catalog and admission rules.
 
