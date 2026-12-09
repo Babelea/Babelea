@@ -20,8 +20,12 @@ contains everything is useless without a catalog and admission rules.
 
 ## Status
 
-Design phase. The specification in [SPEC.md](SPEC.md) is a draft (v0.1)
-and no implementation exists yet.
+Design phase. The specification in [SPEC.md](SPEC.md) is a draft (v0.1).
+A structural skeleton exists in Rust (`src/`): core types, the pipeline
+stages (ingest, index, retrieve, pack, serialize), the reader contract,
+and invariant tests (exact token budget, determinism, supersession
+exclusion, snapshot pinning). Atomization, date resolution, and entity
+typing are declared interfaces with naive stand-ins, not implementations.
 
 ## Design sources
 

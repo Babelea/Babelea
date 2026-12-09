@@ -1,0 +1,8 @@
+[package]
+name = "babelea"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "A knowledge layer one level above RAG: write-time atomization, deterministic retrieval, fixed-budget token-space packing for small reader models."
+
+[dependencies]
