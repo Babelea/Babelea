@@ -1,15 +1,22 @@
 //! Babelea — a knowledge layer one level above RAG.
 //!
-//! Structure only (v0.1 skeleton): the pipeline stages, core types, and
-//! contracts from SPEC.md. Selection and packing are deterministic and
-//! operate entirely in token space; the reader is a replaceable
-//! component behind the [`reader::Reader`] trait.
+//! Pipeline stages, core types, and contracts from SPEC.md (v0.2).
+//! Write time: sentence atomization, normalization, date resolution,
+//! rule-based entity typing, and automatic supersession. Query time:
+//! deterministic surprisal retrieval, bridge expansion, submodular
+//! packing, and canonical serialization, all in token space. The
+//! reader is a replaceable component behind the [`reader::Reader`]
+//! trait.
 
+pub mod atomize;
+pub mod entities;
 pub mod fact;
 pub mod index;
 pub mod ingest;
+pub mod normalize;
 pub mod pack;
 pub mod reader;
+pub mod resolve;
 pub mod retrieve;
 pub mod serialize;
 pub mod store;

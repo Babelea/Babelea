@@ -6,3 +6,5 @@ license = "MIT"
 description = "A knowledge layer one level above RAG: write-time atomization, deterministic retrieval, fixed-budget token-space packing for small reader models."
 
 [dependencies]
+
+tiktoken-rs = "0.7"

@@ -19,6 +19,52 @@ pub trait Tokenizer {
     fn encode_text(&self, text: &str) -> Vec<TokenId>;
 }
 
+/// Real BPE tokenizer: OpenAI's `o200k_base` via tiktoken-rs.
+///
+/// Facts are encoded with `encode_ordinary`, so text is never parsed
+/// for special tokens and a fact's encoding depends only on its own
+/// bytes. Draft note (undecided): o200k id 0 is a real token ("!"),
+/// while `serialize` reserves id 0 as the pack delimiter; whether the
+/// delimiter moves to a dedicated special token is an open format
+/// question (SPEC.md §7), not settled here.
+pub struct O200kTokenizer {
+    bpe: tiktoken_rs::CoreBPE,
+}
+
+impl O200kTokenizer {
+    /// Load the o200k_base BPE ranks. Returns `None` if loading fails.
+    pub fn try_new() -> Option<Self> {
+        tiktoken_rs::o200k_base().ok().map(|bpe| Self { bpe })
+    }
+
+    /// Load the o200k_base BPE ranks, panicking on failure.
+    pub fn new() -> Self {
+        Self::try_new().expect("o200k_base BPE ranks load")
+    }
+}
+
+impl Default for O200kTokenizer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Tokenizer for O200kTokenizer {
+    fn id(&self) -> &str {
+        "o200k_base:1"
+    }
+
+    fn encode_fact(&self, text: &str) -> TokenBlock {
+        TokenBlock {
+            tokens: self.encode_text(text),
+        }
+    }
+
+    fn encode_text(&self, text: &str) -> Vec<TokenId> {
+        self.bpe.encode_ordinary(text)
+    }
+}
+
 /// Deterministic whitespace/hash tokenizer for tests and bring-up.
 ///
 /// NOT a real BPE tokenizer: each whitespace-separated word maps to one

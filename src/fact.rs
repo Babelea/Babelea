@@ -83,6 +83,11 @@ pub struct Fact {
     /// Supersession links. A fact with `superseded_by` set is never packed.
     pub supersedes: Option<FactId>,
     pub superseded_by: Option<FactId>,
+    /// Subject key for automatic supersession (draft rule, see
+    /// `ingest`): the surface of the fact's first entity in text order,
+    /// or the statement's first whitespace-delimited token when the
+    /// fact has no entities.
+    pub subject: Option<String>,
     pub source: SourceRef,
     /// Index surface in token space: the block's own tokens plus synonyms
     /// and paraphrase tokens added at write time.

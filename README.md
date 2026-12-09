@@ -20,12 +20,16 @@ contains everything is useless without a catalog and admission rules.
 
 ## Status
 
-Design phase. The specification in [SPEC.md](SPEC.md) is a draft (v0.1).
-A structural skeleton exists in Rust (`src/`): core types, the pipeline
-stages (ingest, index, retrieve, pack, serialize), the reader contract,
-and invariant tests (exact token budget, determinism, supersession
-exclusion, snapshot pinning). Atomization, date resolution, and entity
-typing are declared interfaces with naive stand-ins, not implementations.
+Design draft v0.2 with a working Rust implementation of the pipeline:
+o200k_base tokenizer (tiktoken-rs), ingest-boundary normalization
+(full-width folding, canonical dates, comma-grouped numbers),
+deterministic date resolution (absolute and relative, EN/JA), rule-based
+entity typing, sentence atomization, automatic supersession, and the
+query pipeline (surprisal retrieval, bridge expansion, saturation
+packing, canonical serialization). A CLI (`babelea run <file> <query>
+[--budget N]`) and a synthetic recall probe (`examples/probe.rs`) are
+included. Open design questions and the draft rules the implementation
+currently encodes are listed in [SPEC.md](SPEC.md) §7–§8.
 
 ## Design sources
 

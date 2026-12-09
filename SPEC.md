@@ -1,7 +1,10 @@
 # Babelea Specification
 
-Status: Draft v0.1 (2026-12-09). Design only; no implementation yet.
-Items marked **Undecided** are open questions, not settled design.
+Status: Draft v0.2 (2026-12-09). Design as v0.1 (§1–§7), with a
+working Rust implementation of the write-time stages and the query
+pipeline; implementation status and the draft rules it currently
+encodes are recorded in §8. Items marked **Undecided** are open
+questions, not settled design.
 
 ## 1. Purpose
 
@@ -139,3 +142,54 @@ discriminative power of top-level index entries. **Undecided:**
    bridge edges) are stored as first-class records.
 6. Evidence format freeze: the final pack format must be chosen by
    benchmarking the intended reader, not by preference.
+
+## 8. Implementation status (v0.2)
+
+Implemented in Rust (`src/`), all deterministic, sole external
+dependency tiktoken-rs:
+
+- **Tokenizer**: `Tokenizer` trait with two implementations —
+  `O200kTokenizer` (o200k_base, facts encoded with `encode_ordinary`)
+  and `NaiveTokenizer` (test/bring-up only).
+- **Normalize** (`normalize.rs`): full-width -> half-width, dates
+  rewritten to the canonical `YYYY, Mon DD` form, long digit runs
+  comma-grouped in threes.
+- **Resolve** (`resolve.rs`): absolute dates (ISO, `YYYY/MM/DD`,
+  `YYYY年M月D日`, English month-name forms, the canonical form) and
+  relative dates (今日/昨日/明日/一昨日/明後日/先週/先月/去年/来年,
+  N日前/N日後, today/yesterday/tomorrow) resolved against a base day
+  via days-from-civil.
+- **Entities** (`entities.rs`): rule-based typing v1 — dates, numbers,
+  English capitalized-name runs, Japanese suffix patterns
+  (さん/氏/先生, 県/市/区/町/村/駅, 株式会社/大学/学校).
+- **Atomize** (`atomize.rs`): `SentenceAtomizer`, a mechanical
+  sentence split with source spans. Multi-claim sentence splitting
+  (LLM atomizer) is not implemented.
+- **Ingest**: wires the stages above; `valid_from` is the first date
+  in the statement; automatic supersession is active (draft rule
+  below).
+- **Query pipeline**: surprisal retrieval, one bridge-expansion round,
+  submodular saturation packing, canonical serialization (skeleton,
+  unchanged in v0.2).
+- **CLI** (`babelea run <file> <query> [--budget N]`) and a recall
+  probe (`examples/probe.rs`: synthetic corpus, recall@budget at
+  100/250/500).
+
+Draft rules the implementation currently encodes (each also recorded
+in the module's doc comments; none of these is a settled decision):
+
+- Pack delimiter is token id 0, which in o200k_base is a real token
+  ("!"). A dedicated special delimiter token is undecided (see §7.1).
+- Comma grouping applies to digit runs of length >= 5 only, and skips
+  runs adjacent to `.` or an ASCII letter.
+- Subject key = first entity surface in text order, else the
+  statement's first whitespace-delimited token.
+- Auto-supersession requires matching subject and kind, a resolved
+  `valid_from` on both facts, and the new date not older than the old.
+- 先月/去年/来年 shift by calendar months/years with day clamping
+  (Mar 31 - 1 month = Feb 28/29; Feb 29 ± 1 year = Feb 28).
+- Entity v1 heuristics: a lone sentence-initial capitalized English
+  word is not an entity; Japanese entity stems stop at particle
+  characters and at already-claimed entity spans, capped at 12 chars.
+- Bridge facts enter packing at half the lowest seed score; pack
+  saturation defaults to 0.7 per source pack.
