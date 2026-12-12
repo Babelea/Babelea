@@ -24,13 +24,14 @@ Reads the pre-inheritance patch, writes the variant; the
 adopted form (if any) regenerates byte-identically from the
 same script. Alias forms match cycle 51 (dotted + spaced).
 """
+import os
 import re
 import sys
 from collections import defaultdict
 from pathlib import Path
 
 HERE = Path(__file__).parent
-SRC = HERE / "out-python-stdlib-preinh51" / "facts.tsv"
+SRC = Path(os.environ.get("SRC", HERE / "out-python-stdlib-preinh51" / "facts.tsv"))
 MODE = sys.argv[1]
 OUT = Path(sys.argv[2])
 

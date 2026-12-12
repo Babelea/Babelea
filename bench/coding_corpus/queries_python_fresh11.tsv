@@ -1,0 +1,8 @@
+named	What does io.BytesIO.read return from the in-memory buffer?	io.BytesIO::read
+named	What does io.StringIO.read return from the in-memory text buffer?	io.StringIO::read
+named	What does io.BytesIO.close do to the buffer?	io.BytesIO::close
+named	What does ipaddress.IPv4Network.hosts iterate over?	ipaddress.IPv4Network::hosts
+named	What does argparse.ArgumentParser.add_argument add to the parser?	argparse.ArgumentParser::add_argument
+named	What does ctypes.c_int.value hold for the C integer?	ctypes.c_int::value
+named	What does mailbox.mbox.get_message return for a message key?	mailbox.mbox::get_message
+named	What does dis.Instruction.opname name for the bytecode instruction?	dis.Instruction::opname

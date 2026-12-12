@@ -1,0 +1,33 @@
+budget=500
+coding-python-stdlib-v3.12: 49156 statements, 1041415 statement tokens (o200k, titles excluded)
+coding-python-stdlib-v3.12-only store: facts=49156 active=49156 superseded=0 in 10.13s
+coding-python-stdlib-v3.12 queries / coding-python-stdlib-v3.12-only: gold reach 0/8 mean precision 0.000 owner precision 0.000 mean pack tokens 495 foreign facts 0/167 unrelated leaked 0/0
+  named: reach 0/8
+  MISS [named] pack=16 tok=493 What does io.BytesIO.read return from the in-memory buffer?
+  MISS [named] pack=22 tok=496 What does io.StringIO.read return from the in-memory text buffer?
+  MISS [named] pack=22 tok=498 What does io.BytesIO.close do to the buffer?
+  MISS [named] pack=24 tok=490 What does ipaddress.IPv4Network.hosts iterate over?
+  MISS [named] pack=21 tok=497 What does argparse.ArgumentParser.add_argument add to the parser?
+  MISS [named] pack=17 tok=493 What does ctypes.c_int.value hold for the C integer?
+  MISS [named] pack=22 tok=498 What does mailbox.mbox.get_message return for a message key?
+  MISS [named] pack=23 tok=492 What does dis.Instruction.opname name for the bytecode instruction?
+prod-only store: facts=20866 active=20701 superseded=165 in 3.60s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=70022 active=69857 superseded=165 in 16.54s
+coding-python-stdlib-v3.12 queries / full-mix: gold reach 0/8 mean precision 0.000 owner precision 0.000 mean pack tokens 491 foreign facts 1/170 unrelated leaked 0/0
+  named: reach 0/8
+  MISS [named] pack=18 tok=498 What does io.BytesIO.read return from the in-memory buffer?
+  MISS [named] pack=22 tok=455 What does io.StringIO.read return from the in-memory text buffer?
+  MISS [named] pack=22 tok=495 What does io.BytesIO.close do to the buffer?
+  MISS [named] pack=24 tok=490 What does ipaddress.IPv4Network.hosts iterate over?
+  MISS [named] pack=21 tok=493 What does argparse.ArgumentParser.add_argument add to the parser?
+  MISS [named] pack=17 tok=499 What does ctypes.c_int.value hold for the C integer?
+  MISS [named] pack=22 tok=498 What does mailbox.mbox.get_message return for a message key?
+  MISS [named] pack=24 tok=498 What does dis.Instruction.opname name for the bytecode instruction?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.982 owner precision 0.982 mean pack tokens 150 foreign facts 0/205 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-python-stdlib-v3.12): removed=49156 facts=20866 active=20701
+PROD queries / after coding-python-stdlib-v3.12 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

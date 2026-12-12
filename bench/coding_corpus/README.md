@@ -524,3 +524,23 @@ deprecated items only; macro-generated items not expanded).
   full-mix 146/192, production identical (15/16, 0.981,
   foreign 0/203), removal exact. Logs `cycle53_*.log`,
   harness `cycle53_run.sh` (SPEC §12.53).
+- Cycle 54: Python private-base member coverage priced;
+  public-module bounded form adopted, private-module form
+  rejected. The atomizer skips private classes, so members
+  declared only on a private base were absent (io.BytesIO.read,
+  argparse.ArgumentParser.add_argument). `cycle54_python_privbase.py`
+  emits declaring facts for private classes reachable as a base
+  of a public class; child-owner aliases come from the cycle-53
+  trans2 registration over the augmented patch
+  (`out-python-stdlib-priv54pre/`). Full form (55 classes,
+  +439 facts): sealed fresh11 declaring reach 0/8 -> 8/8 but
+  in-set alone 17/24 -> 16/24 (email-regex symptom displaced
+  by the _io text surface; ablations isolate it). Bounded form
+  (private classes in public modules only, 43 classes, +308
+  facts, Python patch 49,464): fresh11 0/8 -> 4/8, in-set flat
+  17/24 alone / 16/24 prod mix, adopted as
+  `out-python-stdlib/facts.tsv`. io/ctypes private-module
+  members stay absent. Eight-patch full mix 200,129 facts,
+  alone 162/192, full-mix 146/192, production identical
+  (15/16, 0.981, foreign 0/203), removal exact. Logs
+  `cycle54_*.log`, harness `cycle54_run.sh` (SPEC §12.54).
