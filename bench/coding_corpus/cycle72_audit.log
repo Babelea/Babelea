@@ -1,0 +1,73 @@
+== Java class-level without purpose, by package (top 12) ==
+java.util: 110
+java.security: 76
+java.net: 64
+java.util.concurrent: 62
+java.security.cert: 49
+java.nio.file: 44
+java.util.function: 43
+javax.net.ssl: 41
+java.security.spec: 35
+java.lang.reflect: 33
+java.nio.channels: 28
+javax.crypto: 27
+-- java.security (76):
+java.security::AccessControlContext java.security::AccessControlException java.security::AccessController java.security::AlgorithmConstraints java.security::AlgorithmParameterGenerator java.security::AlgorithmParameterGeneratorSpi java.security::AlgorithmParameters java.security::AlgorithmParametersSpi java.security::AllPermission java.security::AuthProvider java.security::BasicPermission java.security::Certificate java.security::CodeSigner java.security::CodeSource java.security::CryptoPrimitive java.security::DigestException java.security::DigestInputStream java.security::DigestOutputStream java.security::DomainCombiner java.security::DomainLoadStoreParameter java.security::DrbgParameters java.security::GeneralSecurityException java.security::Guard java.security::GuardedObject java.security::Identity java.security::IdentityScope java.security::InvalidAlgorithmParameterException java.security::InvalidKeyException java.security::InvalidParameterException java.security::Key java.security::KeyException java.security::KeyFactory java.security::KeyFactorySpi java.security::KeyManagementException java.security::KeyPair java.security::KeyPairGenerator java.security::KeyPairGeneratorSpi java.security::KeyRep java.security::KeyStore java.security::KeyStoreException java.security::KeyStoreSpi java.security::MessageDigest java.security::MessageDigestSpi java.security::NoSuchAlgorithmException java.security::NoSuchProviderException java.security::PKCS12Attribute java.security::Permission java.security::PermissionCollection java.security::Permissions java.security::Policy java.security::PolicySpi java.security::Principal java.security::PrivateKey java.security::PrivilegedAction java.security::PrivilegedActionException java.security::PrivilegedExceptionAction java.security::ProtectionDomain java.security::Provider java.security::ProviderException java.security::PublicKey java.security::SecureClassLoader java.security::SecureRandom java.security::SecureRandomParameters java.security::SecureRandomSpi java.security::Security java.security::SecurityPermission java.security::Signature java.security::SignatureException java.security::SignatureSpi java.security::SignedObject java.security::Signer java.security::Timestamp java.security::URIParameter java.security::UnrecoverableEntryException java.security::UnrecoverableKeyException java.security::UnresolvedPermission
+-- java.net (64):
+java.net::Authenticator java.net::BindException java.net::CacheRequest java.net::CacheResponse java.net::ConnectException java.net::ContentHandler java.net::ContentHandlerFactory java.net::CookieHandler java.net::CookieManager java.net::CookiePolicy java.net::CookieStore java.net::DatagramPacket java.net::DatagramSocket java.net::DatagramSocketImpl java.net::DatagramSocketImplFactory java.net::FileNameMap java.net::HttpCookie java.net::HttpRetryException java.net::HttpURLConnection java.net::IDN java.net::Inet4Address java.net::Inet6Address java.net::InetAddress java.net::InetSocketAddress java.net::InterfaceAddress java.net::JarURLConnection java.net::MalformedURLException java.net::MulticastSocket java.net::NetPermission java.net::NetworkInterface java.net::NoRouteToHostException java.net::PasswordAuthentication java.net::PortUnreachableException java.net::ProtocolException java.net::ProtocolFamily java.net::Proxy java.net::ProxySelector java.net::ResponseCache java.net::SecureCacheResponse java.net::ServerSocket java.net::Socket java.net::SocketAddress java.net::SocketException java.net::SocketImpl java.net::SocketImplFactory java.net::SocketOption java.net::SocketOptions java.net::SocketPermission java.net::SocketTimeoutException java.net::StandardProtocolFamily java.net::StandardSocketOptions java.net::URI java.net::URISyntaxException java.net::URL java.net::URLClassLoader java.net::URLConnection java.net::URLDecoder java.net::URLEncoder java.net::URLPermission java.net::URLStreamHandler java.net::URLStreamHandlerFactory java.net::UnixDomainSocketAddress java.net::UnknownHostException java.net::UnknownServiceException
+
+== C subjects without purpose, by header (top 12) ==
+elf: 2615
+arpa/nameser: 384
+sys/socket: 248
+netinet/in: 242
+arpa/telnet: 172
+inttypes: 155
+sys/prctl: 136
+fcntl: 130
+scsi/scsi: 130
+netinet/icmp6: 124
+signal: 119
+unistd: 117
+-- sys/socket (248), by kind: {'macro': 234, 'function-like': 6, 'struct': 8}
+sys::socket::AF_ALG sys::socket::AF_APPLETALK sys::socket::AF_ASH sys::socket::AF_ATMPVC sys::socket::AF_ATMSVC sys::socket::AF_AX25 sys::socket::AF_BLUETOOTH sys::socket::AF_BRIDGE sys::socket::AF_CAIF sys::socket::AF_CAN sys::socket::AF_DECnet sys::socket::AF_ECONET sys::socket::AF_FILE sys::socket::AF_IB sys::socket::AF_IEEE802154 sys::socket::AF_INET sys::socket::AF_INET6 sys::socket::AF_IPX sys::socket::AF_IRDA sys::socket::AF_ISDN sys::socket::AF_IUCV sys::socket::AF_KCM sys::socket::AF_KEY sys::socket::AF_LLC sys::socket::AF_LOCAL sys::socket::AF_MAX sys::socket::AF_MPLS sys::socket::AF_NETBEUI sys::socket::AF_NETLINK sys::socket::AF_NETROM sys::socket::AF_NFC sys::socket::AF_PACKET sys::socket::AF_PHONET sys::socket::AF_PPPOX sys::socket::AF_QIPCRTR sys::socket::AF_RDS sys::socket::AF_ROSE sys::socket::AF_ROUTE sys::socket::AF_RXRPC sys::socket::AF_SECURITY sys::socket::AF_SMC sys::socket::AF_SNA sys::socket::AF_TIPC sys::socket::AF_UNIX sys::socket::AF_UNSPEC sys::socket::AF_VSOCK sys::socket::AF_WANPIPE sys::socket::AF_X25 sys::socket::AF_XDP sys::socket::CMSG_ALIGN sys::socket::CMSG_DATA sys::socket::CMSG_FIRSTHDR sys::socket::CMSG_LEN sys::socket::CMSG_NXTHDR sys::socket::CMSG_SPACE sys::socket::MSG_BATCH sys::socket::MSG_CMSG_CLOEXEC sys::socket::MSG_CONFIRM sys::socket::MSG_CTRUNC sys::socket::MSG_DONTROUTE sys::socket::MSG_DONTWAIT sys::socket::MSG_EOR sys::socket::MSG_ERRQUEUE sys::socket::MSG_FASTOPEN sys::socket::MSG_FIN sys::socket::MSG_MORE sys::socket::MSG_NOSIGNAL sys::socket::MSG_OOB sys::socket::MSG_PEEK sys::socket::MSG_PROXY sys::socket::MSG_RST sys::socket::MSG_SYN sys::socket::MSG_TRUNC sys::socket::MSG_WAITALL sys::socket::MSG_WAITFORONE sys::socket::MSG_ZEROCOPY sys::socket::PF_ALG sys::socket::PF_APPLETALK sys::socket::PF_ASH sys::socket::PF_ATMPVC sys::socket::PF_ATMSVC sys::socket::PF_AX25 sys::socket::PF_BLUETOOTH sys::socket::PF_BRIDGE sys::socket::PF_CAIF sys::socket::PF_CAN sys::socket::PF_DECnet sys::socket::PF_ECONET sys::socket::PF_FILE sys::socket::PF_IB sys::socket::PF_IEEE802154 sys::socket::PF_INET sys::socket::PF_INET6 sys::socket::PF_IPX sys::socket::PF_IRDA sys::socket::PF_ISDN sys::socket::PF_IUCV sys::socket::PF_KCM sys::socket::PF_KEY sys::socket::PF_LLC sys::socket::PF_LOCAL sys::socket::PF_MAX sys::socket::PF_MPLS sys::socket::PF_NETBEUI sys::socket::PF_NETLINK sys::socket::PF_NETROM sys::socket::PF_NFC sys::socket::PF_PACKET sys::socket::PF_PHONET sys::socket::PF_PPPOX sys::socket::PF_QIPCRTR sys::socket::PF_RDS sys::socket::PF_ROSE sys::socket::PF_ROUTE sys::socket::PF_RXRPC sys::socket::PF_SECURITY sys::socket::PF_SMC sys::socket::PF_SNA sys::socket::PF_TIPC sys::socket::PF_UNIX sys::socket::PF_UNSPEC sys::socket::PF_VSOCK sys::socket::PF_WANPIPE sys::socket::PF_X25 sys::socket::PF_XDP sys::socket::SCM_CREDENTIALS sys::socket::SCM_RIGHTS sys::socket::SCM_TIMESTAMP sys::socket::SCM_TIMESTAMPING sys::socket::SCM_TIMESTAMPING_OPT_STATS sys::socket::SCM_TIMESTAMPING_PKTINFO sys::socket::SCM_TIMESTAMPNS sys::socket::SCM_TXTIME sys::socket::SCM_WIFI_STATUS sys::socket::SHUT_RD sys::socket::SHUT_RDWR sys::socket::SHUT_WR sys::socket::SOCK_CLOEXEC sys::socket::SOCK_DCCP sys::socket::SOCK_DGRAM sys::socket::SOCK_NONBLOCK sys::socket::SOCK_PACKET sys::socket::SOCK_RAW sys::socket::SOCK_RDM sys::socket::SOCK_SEQPACKET sys::socket::SOCK_STREAM sys::socket::SOL_AAL sys::socket::SOL_ALG sys::socket::SOL_ATM sys::socket::SOL_BLUETOOTH sys::socket::SOL_CAIF sys::socket::SOL_DCCP sys::socket::SOL_DECNET sys::socket::SOL_ICMPV6 sys::socket::SOL_IP sys::socket::SOL_IPV6 sys::socket::SOL_IRDA sys::socket::SOL_IUCV sys::socket::SOL_KCM sys::socket::SOL_LLC sys::socket::SOL_NETBEUI sys::socket::SOL_NETLINK sys::socket::SOL_NFC sys::socket::SOL_PACKET sys::socket::SOL_PNPIPE sys::socket::SOL_PPPOL2TP sys::socket::SOL_RAW sys::socket::SOL_RDS sys::socket::SOL_RXRPC sys::socket::SOL_SOCKET sys::socket::SOL_TIPC sys::socket::SOL_TLS sys::socket::SOL_X25 sys::socket::SOL_XDP sys::socket::SOMAXCONN sys::socket::SO_ACCEPTCONN sys::socket::SO_ATTACH_BPF sys::socket::SO_ATTACH_FILTER sys::socket::SO_ATTACH_REUSEPORT_CBPF sys::socket::SO_ATTACH_REUSEPORT_EBPF sys::socket::SO_BINDTODEVICE sys::socket::SO_BINDTOIFINDEX sys::socket::SO_BPF_EXTENSIONS sys::socket::SO_BROADCAST sys::socket::SO_BSDCOMPAT sys::socket::SO_BUSY_POLL sys::socket::SO_BUSY_POLL_BUDGET sys::socket::SO_CNX_ADVICE sys::socket::SO_COOKIE sys::socket::SO_DEBUG sys::socket::SO_DETACH_BPF sys::socket::SO_DETACH_FILTER sys::socket::SO_DETACH_REUSEPORT_BPF sys::socket::SO_DOMAIN sys::socket::SO_DONTROUTE sys::socket::SO_ERROR sys::socket::SO_GET_FILTER sys::socket::SO_INCOMING_CPU sys::socket::SO_INCOMING_NAPI_ID sys::socket::SO_KEEPALIVE sys::socket::SO_LINGER sys::socket::SO_LOCK_FILTER sys::socket::SO_MARK sys::socket::SO_MAX_PACING_RATE sys::socket::SO_MEMINFO sys::socket::SO_NOFCS sys::socket::SO_NO_CHECK sys::socket::SO_OOBINLINE sys::socket::SO_PASSCRED sys::socket::SO_PASSSEC sys::socket::SO_PEEK_OFF sys::socket::SO_PEERCRED sys::socket::SO_PEERGROUPS sys::socket::SO_PEERNAME sys::socket::SO_PEERSEC sys::socket::SO_PREFER_BUSY_POLL sys::socket::SO_PRIORITY sys::socket::SO_PROTOCOL sys::socket::SO_RCVBUF sys::socket::SO_RCVBUFFORCE sys::socket::SO_RCVLOWAT sys::socket::SO_RCVTIMEO sys::socket::SO_REUSEADDR sys::socket::SO_REUSEPORT sys::socket::SO_RXQ_OVFL sys::socket::SO_SECURITY_AUTHENTICATION sys::socket::SO_SECURITY_ENCRYPTION_NETWORK sys::socket::SO_SECURITY_ENCRYPTION_TRANSPORT sys::socket::SO_SELECT_ERR_QUEUE sys::socket::SO_SNDBUF sys::socket::SO_SNDBUFFORCE sys::socket::SO_SNDLOWAT sys::socket::SO_SNDTIMEO sys::socket::SO_TIMESTAMP sys::socket::SO_TIMESTAMPING sys::socket::SO_TIMESTAMPNS sys::socket::SO_TXTIME sys::socket::SO_TYPE sys::socket::SO_WIFI_STATUS sys::socket::SO_ZEROCOPY sys::socket::cmsghdr sys::socket::linger sys::socket::mmsghdr sys::socket::msghdr sys::socket::sockaddr sys::socket::sockaddr_storage sys::socket::timespec sys::socket::ucred
+
+== TS-ES duplicated purpose (>=10): 484 facts in 38 texts ==
+   x18: Returns the primitive value of the specified object.
+   x14: Returns a string representation of an array.
+   x14: Determines whether all the members of an array satisfy the specified test.
+   x14: Determines whether the specified callback function returns true for any element of an array.
+   x14: Performs the specified action for each element in an array.
+   x14: Calls a defined callback function on each element of an array, and returns an array that contains th
+   x14: Returns the elements of an array that meet the condition specified in a callback function.
+   x14: Calls the specified callback function for all the elements in an array.
+   x14: Calls the specified callback function for all the elements in an array, in descending order.
+   x14: Returns the value of the first element in the array where predicate is true, and undefined otherwise
+   x14: Returns the index of the first element in the array where predicate is true, and -1 otherwise.
+   x14: Determines whether an array includes a certain element, returning true or false as appropriate.
+   x14: Returns the item located at the specified index.
+   x14: Returns the value of the last element in the array where predicate is true, and undefined otherwise.
+   x14: Returns the index of the last element in the array where predicate is true, and -1 otherwise.
+   x13: Adds all the elements of an array separated by the specified separator string.
+   x13: Returns a section of an array.
+   x13: The ArrayBuffer instance referenced by the array.
+   x13: The length in bytes of the array.
+   x13: The offset in bytes of the array.
+   x13: Returns the this object after copying a section of the array identified by start and end to the same
+   x13: Changes all array elements from start to end index to a static value and returns the modified array.
+   x13: Returns a new array from a set of elements.
+   x13: Copies and sorts the array.
+   x12: Returns the index of the first occurrence of a value in an array, or -1 if it is not present.
+   x12: The size in bytes of each element in the array.
+   x12: The length of the array.
+   x12: Sets a value or an array of values.
+   x12: Creates an array from an array-like or iterable object.
+   x12: Copies the array and returns the copy with the elements in reverse order.
+   x11: Returns the index of the last occurrence of a value in an array, or -1 if it is not present.
+   x10: Reverses the elements in an Array.
+   x10: Sorts an array.
+   x10: Converts a number to a string by using the current locale.
+   x10: Returns an array of key, value pairs for every entry in the array.
+   x10: Returns an list of keys in the array.
+   x10: Returns an list of values in the array.
+   x10: Copies the array and inserts the given number at the provided index.

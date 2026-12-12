@@ -11617,3 +11617,153 @@ co-ingest decision with the updated materials (eight-patch
 full-mix 151/192, alone 167/192, coding-mix 149/192).
 (5) Reader A/B at large on HotpotQA after quota reset
 (§12.20). (6) LongMemEval for supersession.
+
+### 12.72 Cycle 72: Java security+net class gloss adopted (140, fresh20 0/8 -> 6/8 alone, 7/8 prod mix, in-set flat), C sys/socket gloss adopted (248, fresh10 0/8 -> 7/8, in-set flat), TS-ES duplicated-purpose deletion/stub priced and not adopted (fresh7 7/8 -> 5/8 both forms), patch A/B auxiliary 95 -> 97/160 (2026-12-13)
+
+Roadmap: §12.71 next candidates (1) cf_r450 freeze after the
+auxiliary tier, (2) gloss expansion (Java security/net class
+level, C nameser/sys-socket long tail, TS-ES duplicated-purpose
+pricing), (3) std::formatter / std::print library datapoints.
+Sealed fresh sets before any variant was built (sha256 in
+`cycle72_fresh_seal.log`): `queries_java_fresh20.tsv` (8 symptom
+inside java.security/java.net class level),
+`queries_c_fresh10.tsv` (8 symptom inside sys/socket.h),
+`queries_ts_fresh7.tsv` (8 symptom on typed-array methods whose
+purpose text is duplicated); gold subjects verified present.
+No library change; the formatter/print datapoints were not
+priced this cycle and remain library candidates. Bench
+additions: the query sets, `cycle72_audit.py` +
+`cycle72_audit.log` (mechanical enumeration),
+`cycle72_java_gloss.py`, `cycle72_c_gloss.py`, `cycle72_ts.py`,
+cycle-72 pricing logs, `cycle72_price_base.sh`,
+`cycle72_price.sh`, `cycle72_run.sh`, the adopted Java/C
+patches, and the synced patch A/B results/score. No push.
+
+**Patch A/B auxiliary tier.** 95 -> 97/160 rows at sync
+(hybrid1000 16 answered + 1 EMPTY); the Pi runner is alive,
+was not restarted, and TPD quota is still exhausted
+(200,000/200,000 at last check, 429 patient sleep), so the
+cf_r450 freeze (prepared §12.67, pin replication 40/40,
+sha256 recorded) was again not launched -- it would compete
+with the running tier for the same TPD quota. Headline
+unchanged and complete: paired n=40, gpt-oss-20b,
+reasoning_effort low, temperature 0, EMPTY 8 rows retained
+as failures, applies raw 0/40 vs 0/40, strict 5/40 vs 1/40,
+gold contact 26/40 vs 24/40 (hybrid-pin vs code-pin);
+scored 88 rows total (auxiliary hybrid1000 strict 2/16,
+gold 7/16). Resolved remains strict-applied,
+FAIL_TO_PASS only, PASS_TO_PASS unchecked (hybrid 1/5,
+code-pin 1/1); no resolved ranking claimed. No gold/test
+material ingested.
+
+**Gloss candidate enumeration (mechanical).**
+`cycle72_audit.py` recounts class-level subjects without a
+purpose fact by package/header after the cycle-71 adoptions,
+plus the TS-ES duplicated surface. Java: java.util 110 (the
+§12.71 tranche, still unadopted), java.security 76, java.net
+64, java.util.concurrent 62, java.security.cert 49,
+java.nio.file 44. C: elf 2,615, arpa/nameser 384, sys/socket
+248 (234 macros, 8 structs, 6 function-like), netinet/in 242.
+TS-ES duplicated purpose: 484 facts in 38 texts (typed-array
+inherited docstrings), unchanged.
+
+**Java security+net class gloss: adopted (140).**
+`cycle72_java_gloss.py` appends one self-authored purpose
+fact per class-level subject without one in java.security
+(76) + java.net (64) = 140; no external text copied or
+consulted, OpenJDK prose still held. Pricing: sealed fresh20
+0/8 -> 6/8 alone (precision 0.000 -> 0.185) and 0/8 -> 7/8
+prod mix (0.000 -> 0.155); the security-only bounded form
+(76) prices fresh20 4/8 (all 4 security targets) and the
+net-only form (64) 2/8 alone, 3/8 prod mix, so the combined
+form dominates both and no dilution split is needed. In-set
+flat 22/24 alone (precision 0.153 -> 0.152) and 22/24 prod
+mix for the combined and both bounded forms; production
+unchanged (15/16); removal exact. Adopted: Java patch
+29,467 -> 29,607 facts, glossed 913 -> 1,053 of 13,115.
+Claim scope: fresh20 targets are inside the glossed scopes
+by construction, n=8; reader impact unpriced (quota). The
+two fresh20 misses alone are InetAddress (crowded out) and
+CookieManager (pack of 3, gate-side); CookieManager is
+reached in prod mix.
+
+**C sys/socket gloss: adopted (248).**
+`cycle72_c_gloss.py` appends one self-authored purpose fact
+per sys/socket.h subject without one (248: address/protocol
+families, socket types and options, message flags, ancillary
+types, shutdown arguments, CMSG macros, and the
+msghdr/sockaddr family structs; family/protocol/level pairs
+share one authored description with the role word differing);
+no external text copied or consulted. Pricing: sealed
+fresh10 0/8 -> 7/8 alone (precision 0.000 -> 0.312) and
+0/8 -> 7/8 prod mix (0.000 -> 0.306); in-set flat 23/24
+alone (0.464 -> 0.462) and 23/24 prod mix; production
+unchanged (15/16); removal exact. Adopted: C patch
+11,834 -> 12,082 facts, glossed 1,164 -> 1,412 of 9,075.
+Claim scope: fresh10 targets are inside the glossed scope by
+construction, n=8; reader impact unpriced (quota). The one
+fresh10 miss is AF_UNIX (pack of 3, gate-side, both mixes).
+
+**TS-ES duplicated purpose: deletion and stub priced, not
+adopted.** `cycle72_ts.py` prices two general forms on the
+484-fact / 38-text surface (text shared by >=10 subjects, no
+name list). Deletion: sealed fresh7 7/8 -> 5/8 alone
+(precision 0.116 -> 0.086) and 7/8 -> 5/8 prod mix, in-set
+alone 24/24 -> 23/24, prod-mix in-set 23/24 -> 22/24. Stub
+replacement (keep fact and aliases, body replaced with "A
+value of its type."): fresh7 7/8 -> 5/8 alone (0.116 ->
+0.085) and 7/8 -> 5/8 prod mix, in-set alone 24/24 ->
+23/24, prod-mix in-set 23/24 -> 22/24. Unlike Python, where
+the duplicated text was neutral on sealed fresh and only
+flipped in-set by pack margin, the TS-ES duplicated text is
+load-bearing: it is the only purpose vocabulary the
+typed-array subjects carry, so removing or stubbing it loses
+sealed-fresh reach directly. Neither form is adopted; the
+surface remains as-is and is no longer a removal candidate
+without a replacement vocabulary.
+
+**Eight-patch full mix, adopted forms** (205,706 facts with
+production, 184,840 coding): in-set alone 167/192 flat
+(TS 24, DOM 21, Rust 19, Python 18, Go 16, Java 22, C++
+24, C 23), coding-mix 149/192 flat, full-mix 151/192 flat
+(TS 23, DOM 21, Rust 18, Python 16, Go 16, Java 21, C++
+20, C 16); production identical (15/16, 0.981, foreign
+0/203); patch removal exact in every mix, final counts
+equal prod-only. The coding-mix tax stays 18. All patches
+remain available, not default co-ingest; default co-ingest
+remains a user decision, as do the HTML/CSS MDN CC-BY-SA
+license and the Java/C++ purpose-prose questions.
+
+**Invariants.** Library source unchanged. Test suite
+127/127 (115+6+6) plus 12 atomizer unit tests; probe,
+Japanese gate (relevant 30/30, leaks 0/24) and English
+production gate (leaks 0/10) logs byte-identical to
+§12.71; production gold 15/16 prod-only (0.991) and in the
+eight-patch full mix (0.981, foreign 0/203); patch removal
+exact in every mix. Corpus totals: eight available coding
+patches (plus WebWorker and common core, also available),
+eight-patch coding mix 184,840 facts, in-set alone
+167/192, full-mix 151/192; common core 148 topics / 671
+facts; glossed C++ 958/5,029, Java 1,053/13,115, C
+1,412/9,075.
+
+**Next candidates**: (1) Launch the prepared cf_r450
+freeze (40 cf rows against the completed pin control) once
+the auxiliary tier stops competing for quota; then reader
+impact of the symptom packs. (2) Gloss scope expansion
+continues (Java util/concurrent tranches and their shared
+Optional.get in-set flip as a pack-margin datapoint, Java
+security.cert / nio.file class level, C nameser/netinet-in
+long tail; self-authored, sealed fresh per tranche); the
+Python duplicated-purpose surface needs a form that survives
+pack-margin competition, or a library-side margin mechanism
+priced on sealed fresh; TS-ES duplicated purpose is
+load-bearing and closed as a removal candidate. (3)
+std::formatter candidate-generation gap and std::print
+pack-saturation datapoint as library pricing candidates,
+sealed fresh first. (4) Coding corpus: HTML/CSS (MDN
+CC-BY-SA) license decision held; default co-ingest decision
+with the updated materials (eight-patch full-mix 151/192,
+alone 167/192, coding-mix 149/192). (5) Reader A/B at large
+on HotpotQA after quota reset (§12.20). (6) LongMemEval for
+supersession.

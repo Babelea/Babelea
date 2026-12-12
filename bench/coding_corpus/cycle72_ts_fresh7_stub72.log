@@ -1,0 +1,23 @@
+budget=500
+coding-ts-es-v7.0.2: 6145 statements, 136301 statement tokens (o200k, titles excluded)
+coding-ts-es-v7.0.2-only store: facts=6145 active=6145 superseded=0 in 1.08s
+coding-ts-es-v7.0.2 queries / coding-ts-es-v7.0.2-only: gold reach 5/8 mean precision 0.085 owner precision 0.786 mean pack tokens 487 foreign facts 0/105 unrelated leaked 0/0
+  symptom: reach 5/8
+  MISS [symptom] pack=11 tok=482 In TypeScript, which method on a Uint8ClampedArray fills a range with a static value?
+  MISS [symptom] pack=14 tok=482 In TypeScript, which method on a BigInt64Array accumulates elements into a single value with a callback?
+  MISS [symptom] pack=13 tok=483 In TypeScript, which method on a Uint16Array sorts the elements in place?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.60s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=27011 active=26846 superseded=165 in 2.91s
+coding-ts-es-v7.0.2 queries / full-mix: gold reach 5/8 mean precision 0.124 owner precision 0.899 mean pack tokens 490 foreign facts 0/101 unrelated leaked 0/0
+  symptom: reach 5/8
+  MISS [symptom] pack=12 tok=474 In TypeScript, which method on a Uint8ClampedArray fills a range with a static value?
+  MISS [symptom] pack=12 tok=500 In TypeScript, which method on a BigInt64Array accumulates elements into a single value with a callback?
+  MISS [symptom] pack=13 tok=494 In TypeScript, which method on a Uint16Array sorts the elements in place?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 150 foreign facts 0/204 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-ts-es-v7.0.2): removed=6145 facts=20866 active=20701
+PROD queries / after coding-ts-es-v7.0.2 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

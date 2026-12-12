@@ -1,0 +1,8 @@
+symptom	In TypeScript, which method on a Uint8Array checks whether every element satisfies a test?	Uint8Array::every
+symptom	In TypeScript, which method on an Int16Array transforms each element with a callback into a new typed array?	Int16Array::map
+symptom	In TypeScript, which method on a Float64Array returns the first element matching a predicate?	Float64Array::find
+symptom	In TypeScript, which method on a Uint8ClampedArray fills a range with a static value?	Uint8ClampedArray::fill
+symptom	In TypeScript, which method on an Int32Array returns a copy of a section of the array?	Int32Array::slice
+symptom	In TypeScript, which method on a BigInt64Array accumulates elements into a single value with a callback?	BigInt64Array::reduce
+symptom	In TypeScript, which method on a Float32Array checks whether a value is present among the elements?	Float32Array::includes
+symptom	In TypeScript, which method on a Uint16Array sorts the elements in place?	Uint16Array::sort

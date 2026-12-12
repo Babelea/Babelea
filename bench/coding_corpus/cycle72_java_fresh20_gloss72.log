@@ -1,0 +1,20 @@
+budget=500
+coding-java-std-v21-ga: 29607 statements, 632909 statement tokens (o200k, titles excluded)
+coding-java-std-v21-ga-only store: facts=29607 active=29607 superseded=0 in 11.10s
+coding-java-std-v21-ga queries / coding-java-std-v21-ga-only: gold reach 6/8 mean precision 0.185 owner precision 0.477 mean pack tokens 177 foreign facts 0/68 unrelated leaked 0/0
+  symptom: reach 6/8
+  MISS [symptom] pack=21 tok=481 Which Java type represents an IP address and resolves host names to addresses?
+  MISS [symptom] pack=3 tok=59 Which Java type manages storing and sending HTTP cookies for URL connections?
+prod-only store: facts=20866 active=20701 superseded=165 in 2.50s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=50473 active=50308 superseded=165 in 11.67s
+coding-java-std-v21-ga queries / full-mix: gold reach 7/8 mean precision 0.155 owner precision 0.426 mean pack tokens 198 foreign facts 19/87 unrelated leaked 0/0
+  symptom: reach 7/8
+  MISS [symptom] pack=3 tok=59 Which Java type manages storing and sending HTTP cookies for URL connections?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.982 owner precision 0.982 mean pack tokens 147 foreign facts 0/201 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-java-std-v21-ga): removed=29607 facts=20866 active=20701
+PROD queries / after coding-java-std-v21-ga removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

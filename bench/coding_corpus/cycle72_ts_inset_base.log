@@ -1,0 +1,23 @@
+budget=500
+coding-ts-es-v7.0.2: 6145 statements, 139836 statement tokens (o200k, titles excluded)
+coding-ts-es-v7.0.2-only store: facts=6145 active=6145 superseded=0 in 1.68s
+coding-ts-es-v7.0.2 queries / coding-ts-es-v7.0.2-only: gold reach 24/24 mean precision 0.558 owner precision 0.703 mean pack tokens 377 foreign facts 0/297 unrelated leaked 0/4
+  named: reach 8/8
+  symptom: reach 8/8
+  constraint: reach 8/8
+prod-only store: facts=20866 active=20701 superseded=165 in 2.73s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=27011 active=26846 superseded=165 in 5.12s
+coding-ts-es-v7.0.2 queries / full-mix: gold reach 23/24 mean precision 0.523 owner precision 0.676 mean pack tokens 386 foreign facts 43/335 unrelated leaked 1/4
+  named: reach 8/8
+  symptom: reach 7/8
+  constraint: reach 8/8
+  MISS [symptom] pack=23 tok=497 How do I get the current timestamp in milliseconds in JavaScript?
+  LEAK pack=17 tok=274 What is the capital of France?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 151 foreign facts 0/205 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-ts-es-v7.0.2): removed=6145 facts=20866 active=20701
+PROD queries / after coding-ts-es-v7.0.2 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)
