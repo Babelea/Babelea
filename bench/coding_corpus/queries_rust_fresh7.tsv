@@ -1,0 +1,8 @@
+symptom	How do I put an element into a vector at a given position in Rust?	Vec::insert
+symptom	How can I empty a vector of all its elements in Rust?	Vec::clear
+symptom	How do I add a single character to the end of a string in Rust?	String::push
+symptom	How can I limit an iterator to only its first few items in Rust?	Iterator::take
+symptom	How do I skip over the first few items of an iterator in Rust?	Iterator::skip
+symptom	How can I get just the final component of a file path in Rust?	Path::file_name
+symptom	How do I unwrap an optional value with a custom panic message in Rust?	Option::expect
+symptom	How can I check whether a string contains a given substring in Rust?	str::contains

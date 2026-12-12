@@ -1,0 +1,8 @@
+symptom	How do I list the names of everything inside a folder in Python?	os::listdir
+symptom	How can I turn a dictionary into JSON text in Python?	json::dumps
+symptom	How do I pick one item at random from a list in Python?	random::choice
+symptom	How can I get every ordering of a few items in Python?	itertools::permutations
+symptom	How do I make a web address safe by percent-escaping special characters in Python?	urllib.parse::quote
+symptom	How can I wrap a long paragraph to a fixed width in Python?	textwrap::wrap
+symptom	How do I compute the average of a bunch of numbers in Python?	statistics::mean
+symptom	How can I round a number up to the next whole number in Python?	math::ceil

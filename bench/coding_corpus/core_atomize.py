@@ -1,0 +1,413 @@
+#!/usr/bin/env python3
+"""coding-core-v1 atomizer (cycle 33, SPEC §12.33).
+
+Self-authored deterministic fact set: language-independent common
+core (algorithms, data structures, design patterns, generic error
+causes, systems concepts). No external text is copied; every
+statement below was written for this patch, so there is no
+third-party license surface. Scope is deliberately small and
+explicit: ~64 topics x ~6 aspects. This is a seed core, not a
+textbook; coverage claims are limited to the topics listed here.
+
+Output schema matches ts_atomize.py / rust_atomize.py:
+kind<TAB>source<TAB>statement<TAB>aliases
+Statements start with the subject so gold-subject matching in
+coding_corpus_bench works unchanged. Aliases are alternative
+names only (index surface), never symptom phrases.
+"""
+import hashlib
+import json
+import os
+import sys
+
+# subject -> (kind phrase, [(aspect, sentence)], [alias names])
+TOPICS = {
+    # --- algorithms / data structures ---
+    "binary-search": ("a search algorithm for sorted arrays", [
+        ("purpose", "finds a target value in a sorted array by repeatedly halving the search interval"),
+        ("complexity", "runs in O(log n) time and O(1) extra space in the iterative form"),
+        ("precondition", "requires the array to be sorted; on unsorted data the result is meaningless"),
+        ("invariant", "keeps the target, if present, inside the current low..high interval"),
+        ("pitfall", "midpoint computation (low + high) / 2 can overflow; low + (high - low) / 2 avoids it"),
+    ], ["binary search", "bisect"]),
+    "quicksort": ("a divide-and-conquer comparison sort", [
+        ("purpose", "sorts by partitioning around a pivot and recursively sorting both sides"),
+        ("complexity", "average O(n log n) time, worst case O(n^2) when pivots are consistently extreme"),
+        ("stability", "is not a stable sort in its standard in-place form; equal elements may change order"),
+        ("space", "uses O(log n) average stack space for the recursion"),
+        ("pitfall", "already-sorted input with a first-element pivot degrades to quadratic time"),
+    ], ["quick sort"]),
+    "mergesort": ("a divide-and-conquer comparison sort", [
+        ("purpose", "sorts by splitting the array in half, sorting each half, and merging the halves"),
+        ("complexity", "runs in O(n log n) time in all cases"),
+        ("stability", "is a stable sort when the merge step prefers the left half on ties"),
+        ("space", "needs O(n) auxiliary space for merging arrays"),
+        ("use", "suits linked lists and external sorting where sequential access dominates"),
+    ], ["merge sort"]),
+    "heapsort": ("a comparison sort based on a binary heap", [
+        ("complexity", "runs in O(n log n) time in all cases with O(1) extra space"),
+        ("stability", "is not a stable sort"),
+        ("purpose", "repeatedly extracts the maximum from a heap built over the array"),
+    ], ["heap sort"]),
+    "breadth-first-search": ("a graph traversal algorithm", [
+        ("purpose", "visits nodes level by level, closest to the start first, using a queue"),
+        ("complexity", "runs in O(V + E) time on a graph with V vertices and E edges"),
+        ("property", "finds shortest paths in unweighted graphs, measured in edges"),
+        ("space", "can use O(V) memory for the frontier queue"),
+    ], ["breadth first search", "bfs"]),
+    "depth-first-search": ("a graph traversal algorithm", [
+        ("purpose", "explores as deep as possible along each branch before backtracking, using a stack or recursion"),
+        ("complexity", "runs in O(V + E) time on a graph with V vertices and E edges"),
+        ("use", "underlies topological sorting, cycle detection, and connected-component labeling"),
+        ("pitfall", "recursive form can overflow the call stack on very deep graphs"),
+    ], ["depth first search", "dfs"]),
+    "dijkstra": ("a shortest-path algorithm for weighted graphs", [
+        ("purpose", "computes shortest paths from one source in a graph with non-negative edge weights"),
+        ("mechanism", "repeatedly settles the unsettled node with the smallest tentative distance, using a priority queue"),
+        ("complexity", "runs in O((V + E) log V) time with a binary heap"),
+        ("constraint", "does not handle negative edge weights correctly; Bellman-Ford is needed there"),
+        ("invariant", "once a node is settled, its distance is final"),
+    ], ["dijkstra algorithm", "dijkstras algorithm", "Dijkstra"]),
+    "a-star-search": ("a heuristic shortest-path algorithm", [
+        ("purpose", "finds a shortest path while guiding expansion toward the goal with a heuristic estimate"),
+        ("constraint", "the heuristic must never overestimate the true cost (admissible) to keep optimality"),
+        ("relation", "with a zero heuristic it reduces to Dijkstra's algorithm"),
+    ], ["a star", "astar"]),
+    "dynamic-programming": ("an algorithm design technique", [
+        ("purpose", "solves problems with overlapping subproblems by storing subproblem results instead of recomputing them"),
+        ("forms", "comes in top-down memoization and bottom-up tabulation forms"),
+        ("precondition", "needs optimal substructure: an optimal solution contains optimal sub-solutions"),
+        ("effect", "turns exponential naive recursion, such as Fibonacci, into polynomial time"),
+    ], ["dynamic programming", "memoization"]),
+    "greedy-algorithm": ("an algorithm design technique", [
+        ("purpose", "builds a solution by always taking the locally best choice"),
+        ("constraint", "is only correct when the greedy-choice property and optimal substructure hold"),
+        ("pitfall", "fails on coin systems and knapsack variants where a local optimum blocks the global one"),
+    ], ["greedy"]),
+    "two-pointers": ("an array scanning technique", [
+        ("purpose", "moves two indices through a sequence to avoid nested loops, often on sorted data"),
+        ("complexity", "typically reduces an O(n^2) pair search to O(n)"),
+        ("use", "fits pair-sum, deduplication, and palindrome checks"),
+    ], ["two pointers"]),
+    "sliding-window": ("an array scanning technique", [
+        ("purpose", "maintains a moving contiguous window and updates its aggregate incrementally"),
+        ("complexity", "turns per-window recomputation into O(n) total work"),
+        ("use", "fits longest-substring and maximum-subarray style problems"),
+    ], ["sliding window"]),
+    "union-find": ("a disjoint-set data structure", [
+        ("purpose", "tracks a partition of elements into sets with union and find operations"),
+        ("complexity", "with path compression and union by rank, operations are near-constant amortized"),
+        ("use", "underlies Kruskal's minimum spanning tree and connectivity queries"),
+    ], ["disjoint set", "union find"]),
+    "hash-table": ("a key-value data structure", [
+        ("purpose", "maps keys to values by hashing the key to a bucket index"),
+        ("complexity", "average O(1) lookup and insert; worst case O(n) under many collisions"),
+        ("collisions", "handles collisions by chaining entries in a bucket or by open addressing probing"),
+        ("pitfall", "a poor hash function or adversarial keys can degrade it to linear scans"),
+        ("resizing", "rehashes into a larger table when the load factor grows too high"),
+    ], ["hash table", "hash map", "dictionary"]),
+    "binary-search-tree": ("an ordered tree data structure", [
+        ("invariant", "every node's left subtree holds smaller keys and its right subtree larger keys"),
+        ("complexity", "lookup is O(log n) when balanced and O(n) when degenerate"),
+        ("use", "supports ordered iteration and range queries that a hash table cannot"),
+    ], ["bst", "binary search tree"]),
+    "heap": ("a tree-based priority structure", [
+        ("purpose", "keeps the minimum or maximum element accessible in O(1)"),
+        ("complexity", "insert and extract-extreme cost O(log n); building from an array is O(n)"),
+        ("use", "implements priority queues and the frontier in Dijkstra's algorithm"),
+    ], ["priority queue", "binary heap"]),
+    "trie": ("a prefix tree data structure", [
+        ("purpose", "stores strings by shared prefixes so lookup cost depends on key length, not set size"),
+        ("use", "fits autocomplete, spell checking, and IP routing tables"),
+        ("pitfall", "can use much more memory than a hash set for sparse keys"),
+    ], ["prefix tree"]),
+    "linked-list": ("a node-based sequence structure", [
+        ("complexity", "insertion and deletion at a known node are O(1); indexing is O(n)"),
+        ("tradeoff", "gives up random access and cache locality compared with an array"),
+        ("use", "fits queues and LRU caches where splicing dominates"),
+    ], ["linked list"]),
+    "stack": ("a last-in-first-out collection", [
+        ("purpose", "pushes and pops elements at one end; the last pushed is the first popped"),
+        ("use", "underlies function calls, undo history, and expression evaluation"),
+        ("complexity", "push, pop, and peek are O(1)"),
+    ], ["lifo"]),
+    "queue": ("a first-in-first-out collection", [
+        ("purpose", "enqueues at the back and dequeues from the front; first come, first served"),
+        ("use", "underlies breadth-first search, task scheduling, and buffering"),
+        ("complexity", "enqueue and dequeue are O(1) with a ring buffer or linked list"),
+    ], ["fifo"]),
+    "recursion": ("a problem-solving technique", [
+        ("purpose", "solves a problem by calling the same function on smaller inputs until a base case"),
+        ("pitfall", "a missing or unreachable base case recurses until the stack overflows"),
+        ("tradeoff", "is not always slower than iteration; cost depends on call overhead and repeated subproblems"),
+        ("relation", "every recursion can be rewritten as iteration with an explicit stack"),
+    ], ["recursive function"]),
+    "tail-recursion": ("a restricted form of recursion", [
+        ("definition", "the recursive call is the very last operation, so no work remains after it returns"),
+        ("effect", "a compiler with tail-call optimization can reuse the stack frame, giving O(1) stack space"),
+        ("pitfall", "without tail-call optimization it still grows the stack like ordinary recursion"),
+    ], ["tail recursion", "tail call"]),
+    "backtracking": ("a search technique", [
+        ("purpose", "explores a decision tree depth-first, undoing choices that cannot lead to a solution"),
+        ("use", "fits constraint problems such as N-queens, Sudoku, and exact cover"),
+        ("pitfall", "worst case is exponential; pruning decides practicality"),
+    ], []),
+    "topological-sort": ("an ordering algorithm for directed acyclic graphs", [
+        ("purpose", "orders vertices so every edge points from earlier to later in the order"),
+        ("constraint", "exists only for acyclic graphs; a cycle makes ordering impossible"),
+        ("use", "schedules build steps and task dependencies"),
+    ], ["topological sort", "toposort"]),
+    "lru-cache": ("a bounded cache with least-recently-used eviction", [
+        ("purpose", "evicts the entry that has gone unused the longest when capacity is reached"),
+        ("mechanism", "combines a hash map with a doubly linked list for O(1) access and eviction"),
+        ("pitfall", "a one-time full scan can flush useful entries out of the cache"),
+    ], ["lru cache", "least recently used"]),
+    "bloom-filter": ("a probabilistic set-membership structure", [
+        ("purpose", "tests set membership in very little memory using several hash functions over a bit array"),
+        ("property", "can return false positives but never false negatives"),
+        ("constraint", "elements cannot be removed from the plain form"),
+        ("use", "avoids expensive lookups for keys that are definitely absent"),
+    ], ["bloom filter"]),
+    "consistent-hashing": ("a distributed hashing scheme", [
+        ("purpose", "maps keys and servers onto a ring so adding a server remaps only a small share of keys"),
+        ("use", "balances load in distributed caches and sharded stores"),
+        ("mechanism", "virtual nodes smooth out uneven key distribution"),
+    ], ["consistent hashing"]),
+    "big-o-notation": ("an asymptotic complexity notation", [
+        ("purpose", "describes how resource use grows with input size, ignoring constant factors"),
+        ("property", "O(n log n) eventually beats O(n^2) regardless of constants, for large enough n"),
+        ("pitfall", "says nothing about small inputs, where constants and cache effects dominate"),
+    ], ["big o", "time complexity"]),
+    "amortized-analysis": ("a complexity analysis method", [
+        ("purpose", "averages the cost of operations over a sequence, charging expensive steps to earlier cheap ones"),
+        ("example", "dynamic-array append is amortized O(1) despite occasional O(n) copying on growth"),
+    ], ["amortized"]),
+    # --- design patterns ---
+    "singleton-pattern": ("a creational design pattern", [
+        ("purpose", "ensures a class has exactly one instance with a global access point"),
+        ("pitfall", "acts as global state, which hides dependencies and complicates testing"),
+        ("constraint", "lazy initialization must be synchronized in multithreaded code"),
+    ], ["singleton"]),
+    "factory-pattern": ("a creational design pattern", [
+        ("purpose", "delegates object creation to a method or class so callers depend on an interface, not a concrete type"),
+        ("use", "fits when the concrete type is decided by configuration or input at runtime"),
+    ], ["factory method", "abstract factory"]),
+    "observer-pattern": ("a behavioral design pattern", [
+        ("purpose", "lets dependents subscribe to a subject and be notified automatically when its state changes"),
+        ("use", "fits event systems and model-view synchronization without tight coupling"),
+        ("pitfall", "forgotten unsubscription leaks observers and causes stale updates"),
+        ("relation", "publish-subscribe adds a broker between publishers and subscribers"),
+    ], ["observer", "pub sub", "publish subscribe"]),
+    "strategy-pattern": ("a behavioral design pattern", [
+        ("purpose", "encapsulates interchangeable algorithms behind one interface so they can be swapped at runtime"),
+        ("use", "replaces conditional branches that select behavior with polymorphism or composition"),
+    ], ["strategy"]),
+    "adapter-pattern": ("a structural design pattern", [
+        ("purpose", "wraps an incompatible interface so it matches the interface callers expect"),
+        ("use", "integrates third-party or legacy code without modifying it"),
+    ], ["adapter"]),
+    "decorator-pattern": ("a structural design pattern", [
+        ("purpose", "adds behavior to an object by wrapping it in another object with the same interface"),
+        ("use", "composes optional features, such as buffering or logging, without subclass explosion"),
+    ], ["decorator"]),
+    "facade-pattern": ("a structural design pattern", [
+        ("purpose", "provides one simple entry point over a complex subsystem"),
+        ("use", "reduces coupling between callers and subsystem internals"),
+    ], ["facade"]),
+    "iterator-pattern": ("a behavioral design pattern", [
+        ("purpose", "traverses a collection element by element without exposing its internal structure"),
+        ("use", "underlies for-each loops and lazy sequence processing"),
+    ], ["iterator"]),
+    "command-pattern": ("a behavioral design pattern", [
+        ("purpose", "encapsulates a request as an object so it can be queued, logged, undone, and redone"),
+        ("use", "fits undo/redo stacks, macro recording, and job queues"),
+        ("mechanism", "each command carries its own execute and undo operations"),
+    ], ["command"]),
+    "state-pattern": ("a behavioral design pattern", [
+        ("purpose", "lets an object change behavior when its internal state changes, by delegating to state objects"),
+        ("use", "replaces large state-dependent conditionals, such as order or connection lifecycles"),
+    ], ["state machine"]),
+    "dependency-injection": ("a design technique", [
+        ("purpose", "supplies an object's dependencies from outside instead of having it construct them itself"),
+        ("use", "makes components testable by substituting fakes for real dependencies"),
+        ("relation", "is one form of inversion of control"),
+    ], ["dependency injection", "inversion of control"]),
+    "circuit-breaker": ("a resilience pattern", [
+        ("purpose", "stops calling a failing dependency for a while after repeated failures, then probes recovery"),
+        ("use", "prevents cascading failure and thread exhaustion when a downstream service is down"),
+        ("states", "cycles through closed, open, and half-open states"),
+    ], ["circuit breaker"]),
+    "retry-with-backoff": ("a resilience technique", [
+        ("purpose", "retries a failed operation after increasing delays, often with random jitter"),
+        ("pitfall", "retrying non-idempotent operations can duplicate side effects such as payments"),
+        ("pitfall", "synchronized retries from many clients create a thundering herd"),
+    ], ["exponential backoff", "retry"]),
+    "idempotency": ("a property of operations", [
+        ("definition", "applying the operation multiple times has the same effect as applying it once"),
+        ("use", "makes retries safe, for example a payment request carrying an idempotency key"),
+        ("example", "setting a value to x is idempotent; incrementing a counter is not"),
+    ], ["idempotent"]),
+    # --- generic error causes ---
+    "null-dereference": ("a runtime error cause", [
+        ("cause", "code uses a reference that points to nothing, such as calling a method on null"),
+        ("fix", "check for absence explicitly or model it with an optional type instead of null"),
+    ], ["null pointer", "null reference"]),
+    "index-out-of-bounds": ("a runtime error cause", [
+        ("cause", "code accesses an array or list at an index outside its valid range"),
+        ("fix", "validate indices against length, especially at loop boundaries"),
+    ], ["out of bounds", "index error"]),
+    "stack-overflow": ("a runtime error cause", [
+        ("cause", "the call stack runs out of space, usually from unbounded or excessively deep recursion"),
+        ("fix", "add a correct base case, convert to iteration, or make the recursion tail-recursive where supported"),
+        ("symptom", "the program crashes after calling itself repeatedly without returning"),
+    ], ["stack overflow"]),
+    "memory-leak": ("a resource error cause", [
+        ("cause", "memory that is no longer needed is never released, so usage grows without bound"),
+        ("cause", "common sources are forgotten unsubscription, unbounded caches, and retained references"),
+        ("fix", "bound caches, release handles deterministically, and profile retained objects"),
+    ], ["memory leak"]),
+    "race-condition": ("a concurrency error cause", [
+        ("cause", "the result depends on the uncontrolled timing of concurrent operations"),
+        ("example", "two threads read-modify-write a counter and one increment is lost"),
+        ("fix", "protect shared state with locks or atomic operations, or avoid sharing it"),
+    ], ["race condition", "data race"]),
+    "deadlock": ("a concurrency error cause", [
+        ("cause", "two or more threads each hold a lock the other needs and wait forever"),
+        ("constraint", "needs at least two locks acquired in inconsistent order; one lock alone cannot deadlock this way"),
+        ("fix", "acquire locks in a single global order, or use timeouts and try-lock"),
+        ("conditions", "requires mutual exclusion, hold-and-wait, no preemption, and circular wait"),
+    ], ["dead lock"]),
+    "floating-point-rounding": ("a numeric representation effect", [
+        ("cause", "binary floating point cannot represent most decimal fractions exactly, so 0.1 + 0.2 is not exactly 0.3"),
+        ("fix", "use decimal arithmetic or integer minor units for money, and compare with a tolerance elsewhere"),
+        ("property", "error grows with magnitude; large values have coarse spacing between representable numbers"),
+    ], ["floating point", "rounding error"]),
+    "integer-overflow": ("a numeric error cause", [
+        ("cause", "an integer result exceeds the range of its fixed-width type and wraps or traps"),
+        ("fix", "use a wider type or checked arithmetic at trust boundaries"),
+    ], ["overflow"]),
+    "off-by-one-error": ("a logic error cause", [
+        ("cause", "a loop bound or index is wrong by exactly one, processing one element too many or too few"),
+        ("fix", "test empty, single-element, and boundary inputs; prefer half-open intervals"),
+    ], ["off by one"]),
+    "n-plus-one-query": ("a database performance problem", [
+        ("cause", "code runs one query for a list and then one extra query per row for related data"),
+        ("fix", "fetch related data in one join or one batched query instead of per-row queries"),
+        ("symptom", "page latency grows linearly with the number of rows displayed"),
+    ], ["n plus one"]),
+    "cache-invalidation": ("a caching problem", [
+        ("cause", "cached data becomes stale when the underlying data changes"),
+        ("fix", "use short lifetimes, versioned keys, or explicit invalidation on write"),
+        ("pitfall", "invalidating too little serves stale data; too much destroys the cache benefit"),
+    ], ["stale cache"]),
+    "connection-pool-exhaustion": ("a resource error cause", [
+        ("cause", "all pooled database connections are checked out and new requests wait or time out"),
+        ("cause", "leaked connections that are never returned shrink the effective pool"),
+        ("fix", "return connections deterministically and size the pool to downstream capacity"),
+    ], ["connection pool"]),
+    "encoding-mojibake": ("a text encoding error", [
+        ("cause", "bytes written in one character encoding are decoded with another, garbling the text"),
+        ("fix", "standardize on UTF-8 end to end and declare encodings explicitly"),
+    ], ["mojibake", "character encoding"]),
+    "timezone-dst-error": ("a time handling error cause", [
+        ("cause", "local times are ambiguous or nonexistent around daylight-saving transitions"),
+        ("fix", "store instants in UTC and convert to local time only for display"),
+    ], ["daylight saving", "timezone"]),
+    # --- systems concepts ---
+    "acid": ("a set of transaction guarantees", [
+        ("definition", "atomicity, consistency, isolation, and durability of database transactions"),
+        ("atomicity", "a transaction either fully applies or not at all"),
+        ("isolation", "concurrent transactions do not observe each other's partial work, to the level configured"),
+        ("durability", "once committed, data survives crashes"),
+    ], ["acid transaction", "ACID"]),
+    "eventual-consistency": ("a consistency model", [
+        ("definition", "replicas converge to the same value if writes stop, but a read may see stale data meanwhile"),
+        ("constraint", "does not guarantee that a read sees the latest write"),
+        ("use", "trades strict consistency for availability and latency in distributed stores"),
+    ], ["eventual consistency"]),
+    "cap-theorem": ("a distributed systems result", [
+        ("definition", "during a network partition, a system must choose between consistency and availability"),
+        ("pitfall", "it is not a free choice of any two of three at all times; the tradeoff binds under partition"),
+    ], ["cap theorem"]),
+    "database-index": ("a database access structure", [
+        ("purpose", "speeds up lookups on indexed columns, typically with a B-tree"),
+        ("tradeoff", "makes writes slower and uses extra storage, because every index must be maintained"),
+        ("pitfall", "an index on a low-cardinality column may be ignored by the query planner"),
+    ], ["database index", "b tree index"]),
+    "mutex": ("a synchronization primitive", [
+        ("purpose", "grants exclusive access to one thread at a time; the owner releases it"),
+        ("difference", "a semaphore counts permits and can be released by another thread; a mutex has ownership"),
+        ("pitfall", "forgetting to release it blocks all other threads indefinitely"),
+    ], ["mutual exclusion", "lock"]),
+    "semaphore": ("a synchronization primitive", [
+        ("purpose", "limits concurrent access to a resource to a fixed number of permits"),
+        ("difference", "unlike a mutex it has no owner; any thread can release a permit"),
+    ], ["counting semaphore"]),
+    "process-vs-thread": ("an operating system distinction", [
+        ("definition", "a process has its own address space; threads of one process share memory"),
+        ("tradeoff", "threads communicate cheaply but can corrupt each other's data; processes are isolated but heavier"),
+    ], ["process", "thread"]),
+    "utf-8": ("a character encoding", [
+        ("definition", "encodes Unicode code points in one to four bytes, ASCII-compatible"),
+        ("property", "is self-synchronizing: a reader can find character boundaries from any byte"),
+        ("pitfall", "byte length, code point count, and displayed character count all differ"),
+    ], ["utf 8", "unicode encoding"]),
+    "hash-collision": ("a hashing phenomenon", [
+        ("definition", "two different inputs produce the same hash value or bucket"),
+        ("property", "collisions are unavoidable when inputs outnumber outputs, by the pigeonhole principle"),
+        ("pitfall", "birthday bounds make collisions likely far sooner than intuition suggests"),
+    ], ["hash collision"]),
+    "immutability": ("a data design property", [
+        ("definition", "a value cannot be changed after creation; updates produce new values"),
+        ("use", "removes a class of race conditions and makes change tracking trivial"),
+        ("tradeoff", "can allocate more unless the structure shares unchanged parts"),
+    ], ["immutable"]),
+    "pure-function": ("a function property", [
+        ("definition", "the output depends only on the inputs and there are no side effects"),
+        ("use", "pure functions are trivially testable, cacheable, and safe to run in parallel"),
+    ], ["pure function"]),
+}
+
+
+def main() -> int:
+    out_dir = sys.argv[1] if len(sys.argv) > 1 else "out-coding-core"
+    os.makedirs(out_dir, exist_ok=True)
+    rows = []
+    for subject, (kind, aspects, aliases) in TOPICS.items():
+        # Deterministic alias rule (cycle 33): the spaced form of
+        # a hyphenated subject is always an alias name, plus the
+        # curated alternative names. No symptom phrases.
+        names = list(aliases)
+        spaced = subject.replace("-", " ")
+        if spaced != subject and spaced not in names:
+            names.append(spaced)
+        alias_field = ";".join(f"{subject}={a}" for a in names)
+        rows.append(("kind", "coding-core-v1", f"{subject} is {kind}.", alias_field))
+        for aspect, sentence in aspects:
+            rows.append((aspect, "coding-core-v1",
+                         f"{subject} {aspect}: {sentence}.", alias_field))
+    facts_path = os.path.join(out_dir, "facts.tsv")
+    with open(facts_path, "w", encoding="utf-8") as fh:
+        for kind, source, statement, alias_field in rows:
+            assert "\t" not in statement and "\n" not in statement
+            fh.write(f"{kind}\t{source}\t{statement}\t{alias_field}\n")
+    digest = hashlib.sha256(open(facts_path, "rb").read()).hexdigest()
+    manifest = {
+        "patch": "coding-core-v1",
+        "topics": len(TOPICS),
+        "facts": len(rows),
+        "source": "self-authored deterministic fact set; no external text",
+        "license": "own work, no third-party license surface",
+        "scope": "algorithms, data structures, design patterns, "
+                 "generic error causes, systems concepts; seed core",
+        "facts_sha256": digest,
+    }
+    with open(os.path.join(out_dir, "manifest.json"), "w", encoding="utf-8") as fh:
+        json.dump(manifest, fh, indent=2)
+        fh.write("\n")
+    print(f"coding-core-v1: {len(TOPICS)} topics, {len(rows)} facts -> {facts_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

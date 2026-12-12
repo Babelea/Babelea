@@ -1,0 +1,239 @@
+qv_prime(seed, rounds) creates a primed quorvex state from an integer seed.
+The rounds argument of qv_prime must be between 1 and 9 or qv_prime raises error ZV-101.
+qv_prime returns an opaque integer state that other quorvex functions accept.
+A state that was not created by qv_prime is unprimed and quorvex functions reject it with error ZV-209.
+qv_fold(state, value, lane) folds one integer value into a primed state and returns the new state.
+The argument order of qv_fold is state first, then the value, then the lane name.
+The lane argument of qv_fold must be one of the strings north, east, south or west or qv_fold raises error ZV-114.
+qv_fold does not modify the old state and the caller must keep the returned state.
+qv_read(state, width) reads an integer reading out of a primed state.
+The width argument of qv_read is a bit width between 4 and 24 or qv_read raises error ZV-120.
+qv_read returns a value from zero up to but not including two raised to the width.
+Reading a state with qv_read does not change the state.
+qv_encode(text, alphabet, shift) encodes lowercase text with a named quorvex alphabet.
+The alphabet argument of qv_encode must be one of the strings amber, cobalt or velvet or qv_encode raises error ZV-205.
+The text argument of qv_encode must contain only lowercase letters and spaces or qv_encode raises error ZV-207.
+The shift argument of qv_encode rotates the alphabet before substitution and spaces stay spaces.
+qv_decode(cipher, alphabet, shift) decodes a cipher that qv_encode produced.
+qv_decode needs the same alphabet name and the same shift that qv_encode used.
+qv_decode raises error ZV-208 when the cipher contains a character outside the named alphabet.
+Decoding with a different alphabet than the encoding alphabet produces wrong text without an error.
+qv_checksum(data, rounds, seed) computes the quorvex checksum of a list of byte values.
+The argument order of qv_checksum is data first, then rounds, then the seed.
+The rounds argument of qv_checksum must be a positive odd number or qv_checksum raises error ZV-301.
+qv_checksum returns an integer from zero up to 996 and every data value must be a byte from 0 to 255 or error ZV-302 is raised.
+qv_window(seq, size, stride) cuts a sequence into windows of the given size.
+The argument order of qv_window is the sequence first, then the window size, then the stride.
+qv_window drops the final partial window when the sequence does not divide evenly.
+qv_window returns a list of lists and returns an empty list when the size is larger than the sequence.
+qv_quantize(value, step, bias) quantizes one integer value onto a step grid.
+qv_quantize adds the bias to the value first and then rounds down to a multiple of the step.
+The step argument of qv_quantize must be a positive integer or qv_quantize raises error ZV-402.
+The argument order of qv_quantize is value first, then step, then bias.
+qv_merge(left, right, pivot) merges two lists by interleaving their elements.
+qv_merge starts the interleaving with the right list when the pivot is even and with the left list when the pivot is odd.
+When one list runs out qv_merge appends the remaining elements of the other list in order.
+The argument order of qv_merge is the left list first, then the right list, then the pivot.
+qv_seal(packet, key_state) seals a packet of byte values with a primed key state.
+qv_seal returns a pair of the sealed byte list and an integer tag.
+Sealing needs a key state that qv_prime created with at least 3 rounds or qv_seal raises error ZV-209.
+The argument order of qv_seal is the packet first and the key state second.
+qv_unseal(sealed, tag, key_state) opens a sealed packet and returns the original byte list.
+qv_unseal raises error ZV-210 when the tag does not match the sealed packet.
+The argument order of qv_unseal is the sealed list first, then the tag, then the key state.
+qv_unseal needs the same primed key state that qv_seal used.
+qv_rank(items, key_index, flip) ranks a list of records by one element of each record.
+The key_index argument of qv_rank selects which element of each record is the ranking key.
+When flip is False qv_rank keeps tied records in their original order and when flip is True tied records come in reverse original order.
+qv_rank always ranks from the smallest key to the largest key and flip only changes how ties are ordered.
+qv_clamp_snap(value, lo, hi, snap) clamps a value into a range and snaps it down to a grid.
+qv_clamp_snap first clamps the value between lo and hi and then snaps down to lo plus a multiple of snap.
+The snap argument of qv_clamp_snap must be a positive integer or qv_clamp_snap raises error ZV-403.
+The argument order of qv_clamp_snap is value first, then lo, then hi, then snap.
+qv_dedup(items, keep) removes duplicate items from a list.
+The keep argument of qv_dedup must be the string first or the string last or qv_dedup raises error ZV-404.
+With keep set to first qv_dedup keeps the first occurrence of each item and preserves the original order.
+With keep set to last qv_dedup keeps the last occurrence of each item and preserves the order of those last occurrences.
+The quorvex library is imported with the statement import quorvex.
+Every quorvex function name starts with the prefix qv_ followed by a verb.
+Quorvex contract violations raise an exception whose message starts with a ZV error code.
+talvorn_encode(text, key) encodes text with the talvorn cipher and a numeric key.
+The talvorn library uses numeric keys instead of named alphabets for encoding.
+mirel_checksum(data, seed) computes a mirel checksum without a rounds argument.
+The mirel checksum returns a value from zero up to 255.
+braskel_window(seq, size) cuts a sequence into windows without a stride argument.
+The braskel window function keeps the final partial window instead of dropping it.
+nexal_dedup(items) removes duplicates and always keeps the first occurrence.
+The nexal library has no keep argument for deduplication.
+orvane_prime(seed) creates an orvane state from a seed without a rounds argument.
+The orvane state is a string and not an integer.
+pellucid_seal(packet, password) seals a packet with a password string.
+The pellucid seal function returns only the sealed bytes and no tag.
+sunder_rank(items, key) ranks records by a named key instead of an index.
+The sunder ranking is always from the largest key to the smallest key.
+halvorn_quantize(value, step) quantizes a value without a bias argument.
+The halvorn quantize function rounds to the nearest multiple instead of rounding down.
+quillon_merge(left, right) merges two sorted lists into one sorted list.
+The quillon merge does not interleave and takes no pivot argument.
+tessellate_grid(rows, cols, tile) builds a grid filled with a tile value.
+The tessellate function belongs to the tessellate library and not to quorvex.
+The harbor report lists the morning arrivals and the evening departures.
+A library card lets the reader borrow books from the public library.
+The committee approved the budget and published the annual report.
+Photosynthesis converts sunlight and water into sugar inside the leaf.
+The orchestra performed the symphony and the audience applauded.
+Tomato soup improves with basil and a slow simmer in the pot.
+The train timetable lists the morning departures from the central station.
+Visitors admire the paintings and the sculptures in the museum hall.
+The chef seasons the soup and tastes the broth before serving.
+A good map shows the rivers and the mountain roads clearly.
+The garden club planted rows of beans and peas in spring.
+The museum archive keeps letters and photographs from the last century.
+The ferry crosses the harbor twice before noon every day.
+The bakery sells rye bread and cardamom rolls on weekends.
+The observatory recorded a bright comet over the northern hills.
+The workshop repaired the wooden chairs and the brass lamps.
+talvorn_decode(cipher, key) decodes talvorn cipher text with a numeric key.
+The talvorn key must be a positive integer or talvorn raises error TV-11.
+mirel_encode(text, rounds) encodes text with the mirel rounds cipher.
+The mirel encode function accepts uppercase text without an error.
+braskel_merge(left, right, gap) merges lists leaving a gap between groups.
+The braskel merge starts with the left list when the gap is even.
+nexal_window(seq, stride) cuts a sequence into windows of a fixed size four.
+The nexal window function pads the final window with zeros.
+orvane_fold(state, value) folds a value into an orvane state without a lane.
+The orvane fold function returns a new string state.
+pellucid_checksum(data, salt) computes a pellucid checksum with a salt string.
+The pellucid checksum returns a hexadecimal string.
+sunder_dedup(items, keep) removes duplicates keeping the named occurrence.
+The sunder dedup keep argument accepts the strings head and tail.
+halvorn_rank(items, index) ranks records by the element at the given index.
+The halvorn rank function breaks ties by the first element.
+quillon_quantize(value, grid) quantizes a value onto a named grid.
+The quillon grid names are coarse and fine.
+tessellate_seal(tile, phase) seals a tile pattern with a phase value.
+The tessellate seal function returns a pattern and no tag.
+velmora_prime(seed, salt) creates a velmora state from a seed and a salt.
+The velmora state must be refreshed after every ten folds.
+velmora_read(state) reads the current velmora value without a width.
+The velmora read function returns a float between zero and one.
+the lantern and the harbor report mentions the timber.
+the timber and the copper report mentions the harbor.
+the market and the copper report mentions the timber.
+the velvet and the timber report mentions the timber.
+the garden and the meadow report mentions the market.
+the copper and the timber report mentions the harbor.
+the market and the timber report mentions the harbor.
+the lantern and the meadow report mentions the meadow.
+the timber and the lantern report mentions the copper.
+the lantern and the velvet report mentions the garden.
+the market and the meadow report mentions the copper.
+the lantern and the lantern report mentions the velvet.
+the copper and the market report mentions the lantern.
+the market and the market report mentions the lantern.
+the harbor and the velvet report mentions the meadow.
+the market and the harbor report mentions the market.
+the meadow and the garden report mentions the garden.
+the copper and the meadow report mentions the copper.
+the timber and the timber report mentions the velvet.
+the harbor and the garden report mentions the harbor.
+the lantern and the velvet report mentions the meadow.
+the timber and the meadow report mentions the lantern.
+the meadow and the lantern report mentions the meadow.
+the market and the garden report mentions the meadow.
+the lantern and the timber report mentions the timber.
+the market and the meadow report mentions the velvet.
+the meadow and the meadow report mentions the timber.
+the garden and the velvet report mentions the garden.
+the velvet and the meadow report mentions the garden.
+the garden and the market report mentions the lantern.
+the lantern and the lantern report mentions the velvet.
+the garden and the lantern report mentions the harbor.
+the market and the market report mentions the meadow.
+the velvet and the garden report mentions the garden.
+the velvet and the copper report mentions the lantern.
+the garden and the copper report mentions the meadow.
+the market and the timber report mentions the velvet.
+the meadow and the harbor report mentions the velvet.
+the harbor and the lantern report mentions the copper.
+the garden and the harbor report mentions the garden.
+the copper and the meadow report mentions the meadow.
+the copper and the timber report mentions the market.
+the harbor and the timber report mentions the velvet.
+the velvet and the market report mentions the timber.
+the lantern and the copper report mentions the harbor.
+the meadow and the harbor report mentions the garden.
+the harbor and the copper report mentions the velvet.
+the timber and the velvet report mentions the market.
+the velvet and the market report mentions the garden.
+the lantern and the lantern report mentions the meadow.
+the velvet and the velvet report mentions the copper.
+the lantern and the market report mentions the meadow.
+the velvet and the harbor report mentions the lantern.
+the meadow and the harbor report mentions the garden.
+the velvet and the velvet report mentions the meadow.
+the timber and the garden report mentions the harbor.
+the meadow and the timber report mentions the garden.
+the lantern and the harbor report mentions the copper.
+the meadow and the velvet report mentions the lantern.
+the lantern and the harbor report mentions the harbor.
+the timber and the velvet report mentions the garden.
+the market and the meadow report mentions the harbor.
+the velvet and the market report mentions the meadow.
+the copper and the meadow report mentions the timber.
+the harbor and the garden report mentions the harbor.
+the lantern and the lantern report mentions the timber.
+the timber and the lantern report mentions the copper.
+the lantern and the garden report mentions the timber.
+the harbor and the garden report mentions the garden.
+the harbor and the velvet report mentions the lantern.
+the copper and the meadow report mentions the harbor.
+the copper and the lantern report mentions the lantern.
+the harbor and the lantern report mentions the harbor.
+the copper and the timber report mentions the harbor.
+the lantern and the harbor report mentions the velvet.
+the harbor and the timber report mentions the copper.
+the timber and the velvet report mentions the meadow.
+the lantern and the meadow report mentions the copper.
+the velvet and the market report mentions the timber.
+the market and the lantern report mentions the harbor.
+the timber and the harbor report mentions the harbor.
+the velvet and the harbor report mentions the market.
+the market and the lantern report mentions the market.
+the meadow and the garden report mentions the velvet.
+the harbor and the garden report mentions the harbor.
+the harbor and the market report mentions the meadow.
+the copper and the velvet report mentions the market.
+the market and the timber report mentions the market.
+the market and the copper report mentions the garden.
+the market and the lantern report mentions the market.
+the lantern and the velvet report mentions the velvet.
+the meadow and the harbor report mentions the velvet.
+the velvet and the copper report mentions the harbor.
+the garden and the lantern report mentions the lantern.
+the timber and the velvet report mentions the timber.
+the timber and the lantern report mentions the copper.
+the meadow and the timber report mentions the garden.
+the copper and the lantern report mentions the meadow.
+the timber and the timber report mentions the copper.
+the lantern and the market report mentions the garden.
+the copper and the harbor report mentions the garden.
+the market and the lantern report mentions the copper.
+the timber and the meadow report mentions the garden.
+the velvet and the meadow report mentions the meadow.
+the garden and the harbor report mentions the lantern.
+the lantern and the meadow report mentions the meadow.
+the meadow and the harbor report mentions the meadow.
+the timber and the lantern report mentions the market.
+the garden and the meadow report mentions the velvet.
+the garden and the timber report mentions the timber.
+the market and the copper report mentions the copper.
+the meadow and the copper report mentions the copper.
+the velvet and the copper report mentions the meadow.
+the harbor and the lantern report mentions the velvet.
+the copper and the velvet report mentions the velvet.
+the lantern and the velvet report mentions the velvet.
+the timber and the timber report mentions the lantern.
+the garden and the market report mentions the velvet.
+the lantern and the copper report mentions the velvet.
+the lantern and the market report mentions the market.

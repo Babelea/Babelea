@@ -1,0 +1,20 @@
+Cloning into '/home/hatch/workspace/Babelea/bench/coding_corpus/musl-src'...
+warning: filtering not recognized by server, ignoring
+Note: switching to '0784374d561435f7c787a555aeab8ede699ed298'.
+
+You are in 'detached HEAD' state. You can look around, make experimental
+changes and commit them, and you can discard any commits you make in this
+state without impacting any branches by switching back to a branch.
+
+If you want to create a new branch to retain commits you create, you may
+do so (now or later) by using -c with the switch command. Example:
+
+  git switch -c <new-branch-name>
+
+Or undo this operation with:
+
+  git switch -
+
+Turn off this advice by setting config variable advice.detachedHead to false
+
+0784374d561435f7c787a555aeab8ede699ed298 2024-02-29 grafted, HEAD, tag: v1.2.5

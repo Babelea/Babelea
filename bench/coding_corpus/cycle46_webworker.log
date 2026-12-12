@@ -1,0 +1,24 @@
+budget=500
+coding-ts-webworker-v7.0.2: 11890 statements, 262912 statement tokens (o200k, titles excluded)
+coding-ts-webworker-v7.0.2-only store: facts=11890 active=11890 superseded=0 in 1.51s
+coding-ts-webworker-v7.0.2 queries / coding-ts-webworker-v7.0.2-only: gold reach 11/12 mean precision 0.297 owner precision 0.391 mean pack tokens 408 foreign facts 0/150 unrelated leaked 0/2
+  named: reach 4/4
+  symptom: reach 3/4
+  constraint: reach 4/4
+  MISS [symptom] pack=13 tok=496 How do I open a cache storage cache from a service worker?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.00s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=32756 active=32591 superseded=165 in 2.42s
+coding-ts-webworker-v7.0.2 queries / full-mix: gold reach 11/12 mean precision 0.295 owner precision 0.352 mean pack tokens 407 foreign facts 47/182 unrelated leaked 1/2
+  named: reach 4/4
+  symptom: reach 3/4
+  constraint: reach 4/4
+  MISS [symptom] pack=15 tok=499 How do I send a message from the main thread to a web worker?
+  LEAK pack=17 tok=270 What is the capital of France?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 148 foreign facts 0/203 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-ts-webworker-v7.0.2): removed=11890 facts=20866 active=20701
+PROD queries / after coding-ts-webworker-v7.0.2 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

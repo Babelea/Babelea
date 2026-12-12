@@ -1,0 +1,28 @@
+named	What does Vec::push do and what does it return?	Vec::push
+named	What does HashMap::insert return when the key already exists?	HashMap::insert
+named	What does Iterator::collect do?	Iterator::collect
+named	How do I append a string slice with String::push_str?	String::push_str
+named	What does thread::spawn return?	thread::spawn
+named	What does fs::read_to_string return?	fs::read_to_string
+named	What does Option::map do to the contained value?	Option::map
+named	How do I create a Duration from a number of seconds with Duration::from_secs?	Duration::from_secs
+symptom	How do I sort a list of numbers in Rust?	slice::sort
+symptom	How do I convert a string to an integer in Rust?	str::parse
+symptom	How do I run code in another thread in Rust?	thread::spawn
+symptom	How can I share mutable data between threads safely in Rust?	Mutex
+symptom	How do I iterate over the characters of a string in Rust?	str::chars
+symptom	How do I measure how much time has elapsed in Rust?	Instant
+symptom	How do I split a string by commas in Rust?	str::split
+symptom	How do I provide a default value when an optional value is missing in Rust?	Option::unwrap_or
+constraint	What does Vec::pop return when the vector is empty?	Vec::pop
+constraint	What does HashMap::get return for a missing key?	HashMap::get
+constraint	What happens when Option::unwrap is called on None?	Option::unwrap
+constraint	Does String::len return the number of bytes or characters?	String::len
+constraint	What does slice::get return for an out-of-bounds index?	slice::get
+constraint	What does Iterator::next return when the iterator is exhausted?	Iterator::next
+constraint	Can Rc be sent between threads safely?	Rc
+constraint	Is ONCE_INIT deprecated in Rust?	once::ONCE_INIT
+unrelated	How do I bake a chocolate cake?	
+unrelated	What is the capital of France?	
+unrelated	How can I improve my credit score?	
+unrelated	Who wrote the novel Pride and Prejudice?	

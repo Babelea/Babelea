@@ -1,0 +1,8 @@
+symptom	How do I check whether a piece of text finishes with a given ending in Java?	java.lang.String::endsWith
+symptom	How can I get the single character at a given position in a string in Java?	java.lang.String::charAt
+symptom	How do I raise a number to a power in Java?	java.lang.Math::pow
+symptom	How can I move a file to a different location on disk in Java?	java.nio.file.Files::move
+symptom	How do I copy an array into a new array of a given length in Java?	java.util.Arrays::copyOf
+symptom	How can I fetch the element at a given position in a list in Java?	java.util.ArrayList::get
+symptom	How do I supply a fallback value when an optional value is empty in Java?	java.util.Optional::orElse
+symptom	How can I generate a random decimal number between zero and one in Java?	java.util.Random::nextDouble

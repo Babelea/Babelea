@@ -9,6 +9,8 @@
 //! trait.
 
 pub mod atomize;
+pub mod code;
+pub mod derive;
 pub mod entities;
 pub mod fact;
 pub mod index;
@@ -16,6 +18,7 @@ pub mod ingest;
 pub mod normalize;
 pub mod pack;
 pub mod reader;
+pub mod repack;
 pub mod resolve;
 pub mod retrieve;
 pub mod serialize;
@@ -26,8 +29,8 @@ use fact::TokenId;
 use index::Index;
 use pack::{pack as run_pack, Pack, PackConfig};
 use reader::Reader;
-use retrieve::{expand_bridge, retrieve};
-use serialize::serialize;
+use retrieve::candidates_for_query;
+use serialize::{serialize, serialize_with_titles};
 use store::Store;
 use tokenizer::Tokenizer;
 
@@ -46,19 +49,15 @@ pub fn answer_query<R: Reader, T: Tokenizer>(
     let _snapshot = store.snapshot();
     let query_tokens: Vec<TokenId> = tokenizer.encode_text(query_text);
 
-    let mut scored = retrieve(index, store, &query_tokens, 64);
-    // Bridge facts enter with half the lowest seed score, so they fill
-    // the pack only after direct hits (draft rule).
-    let bridge = expand_bridge(store, &scored);
-    if !bridge.is_empty() {
-        let floor = scored.iter().map(|(_, s)| *s).fold(f64::INFINITY, f64::min);
-        let bridge_score = if floor.is_finite() { floor * 0.5 } else { 0.0 };
-        for id in bridge {
-            scored.push((id, bridge_score));
-        }
-    }
+    // Anchor-weighted seeds plus specificity-scored bridge facts
+    // (SPEC §12.5), the shared candidate pipeline.
+    let (scored, _seeds) = candidates_for_query(store, index, tokenizer, query_text, &[], 64);
 
-    let packed: Pack = run_pack(store, &scored, cfg);
-    let tokens = serialize(store, &packed, tokenizer.delimiter());
+    let packed: Pack = run_pack(store, index, tokenizer, &query_tokens, &scored, cfg);
+    let tokens = if cfg.serialize_fact_titles {
+        serialize_with_titles(store, &packed, tokenizer.delimiter(), tokenizer)
+    } else {
+        serialize(store, &packed, tokenizer.delimiter())
+    };
     reader.answer(&query_tokens, &tokens)
 }

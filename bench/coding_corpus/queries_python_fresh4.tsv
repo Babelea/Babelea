@@ -1,0 +1,8 @@
+symptom	How can I load the entire contents of a text file as a string in Python?	pathlib.Path::read_text
+symptom	How do I keep a line of items where I can add and remove from either end in Python?	collections::deque
+symptom	How can I fold a list of numbers down to a single value by repeatedly combining pairs in Python?	functools::reduce
+symptom	How do I create a nested folder path including any missing parents in Python?	os::makedirs
+symptom	How can I look for a pattern anywhere inside a piece of text in Python?	re::search
+symptom	How do I find the number that multiplied by itself gives 144 in Python?	math::sqrt
+symptom	How can I keep items ordered so the smallest is always easy to take next in Python?	heapq::heappush
+symptom	How do I get today's calendar date in Python?	datetime.date::today

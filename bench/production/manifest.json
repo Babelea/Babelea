@@ -1,0 +1,156 @@
+{
+ "source": "Wikidata (CC0)",
+ "selection": {
+  "criterion": "sitelink count, descending (domain-neutral importance)",
+  "route": "QLever public SPARQL endpoint (WDQS global sort times out)",
+  "limit": 1200,
+  "top": [
+   {
+    "qid": "Q136746190",
+    "sitelinks": 935
+   },
+   {
+    "qid": "Q4847311",
+    "sitelinks": 896
+   },
+   {
+    "qid": "Q5296",
+    "sitelinks": 886
+   },
+   {
+    "qid": "Q135224352",
+    "sitelinks": 873
+   },
+   {
+    "qid": "Q5964",
+    "sitelinks": 768
+   },
+   {
+    "qid": "Q4844001",
+    "sitelinks": 749
+   },
+   {
+    "qid": "Q16503",
+    "sitelinks": 693
+   },
+   {
+    "qid": "Q4299475",
+    "sitelinks": 669
+   },
+   {
+    "qid": "Q20739451",
+    "sitelinks": 657
+   },
+   {
+    "qid": "Q124618855",
+    "sitelinks": 642
+   },
+   {
+    "qid": "Q4039395",
+    "sitelinks": 639
+   },
+   {
+    "qid": "Q15379728",
+    "sitelinks": 622
+   },
+   {
+    "qid": "Q4608595",
+    "sitelinks": 621
+   },
+   {
+    "qid": "Q15098140",
+    "sitelinks": 621
+   },
+   {
+    "qid": "Q3740",
+    "sitelinks": 610
+   },
+   {
+    "qid": "Q1281",
+    "sitelinks": 607
+   },
+   {
+    "qid": "Q136706729",
+    "sitelinks": 573
+   },
+   {
+    "qid": "Q136748236",
+    "sitelinks": 572
+   },
+   {
+    "qid": "Q3926051",
+    "sitelinks": 569
+   },
+   {
+    "qid": "Q4989282",
+    "sitelinks": 555
+   }
+  ],
+  "sitelinks_min_in_batch": 228,
+  "sitelinks_max_in_batch": 935
+ },
+ "properties": {
+  "P31": "instance_of",
+  "P17": "country",
+  "P27": "citizenship",
+  "P36": "capital",
+  "P37": "official_language",
+  "P19": "place_of_birth",
+  "P20": "place_of_death",
+  "P50": "author",
+  "P106": "occupation",
+  "P131": "located_in",
+  "P159": "headquarters",
+  "P170": "creator",
+  "P495": "country_of_origin",
+  "P569": "date_of_birth",
+  "P570": "date_of_death",
+  "P571": "inception",
+  "P577": "publication_date"
+ },
+ "max_values_per_property": 10,
+ "stats": {
+  "selection_seconds": 2.86,
+  "selection_bytes": 200499,
+  "selected_entities": 1200,
+  "entity_fetch_seconds": 153.28,
+  "entity_fetch_bytes": 182724896,
+  "entities_fetched": 1200,
+  "value_label_fetch_seconds": 67.55,
+  "value_label_fetch_bytes": 201517,
+  "value_entities_referenced": 1977,
+  "value_entities_labeled": 1972,
+  "entities_without_en_label": 20,
+  "claims_seen": 6751,
+  "claims_with_qualifiers_ignored": 1882,
+  "claims_skipped_missing_value_label": 13,
+  "labels_with_sentence_punctuation": 5,
+  "claims_skipped_deprecated": 138,
+  "claims_skipped_value_cap": 592,
+  "claims_skipped_bce_or_unparsed_time": 65,
+  "claims_skipped_low_precision_time": 11,
+  "claims_skipped_novalue": 27,
+  "conversion_seconds": 0.03,
+  "statements_emitted": 6043,
+  "total_seconds": 227.09
+ },
+ "per_property_statements": {
+  "P31": 2501,
+  "P17": 782,
+  "P36": 306,
+  "P37": 512,
+  "P571": 411,
+  "P50": 11,
+  "P159": 23,
+  "P170": 8,
+  "P495": 11,
+  "P131": 297,
+  "P27": 119,
+  "P19": 99,
+  "P20": 97,
+  "P106": 675,
+  "P570": 89,
+  "P569": 101,
+  "P577": 1
+ }
+}

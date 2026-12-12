@@ -1,0 +1,28 @@
+named	What does Promise.all do when one of the promises rejects?	Promise::all
+named	How do I use Array.prototype.map to transform each element?	Array::map
+named	What arguments does String.prototype.replaceAll take?	String::replaceAll
+named	What does Object.keys return?	Object::keys
+named	How does Map.prototype.get behave when the key is missing?	Map::get
+named	What does Array.from accept as its first argument?	Array::from
+named	What does JSON.stringify do with undefined values?	JSON::stringify
+named	How do I format a number as currency with Intl.NumberFormat?	Intl::NumberFormat
+symptom	How can I check whether an array includes a value in JavaScript?	Array::includes
+symptom	How do I remove duplicate values from an array using a Set?	Set
+symptom	Which method returns a copy of an array with the elements reversed without mutating the original?	Array::toReversed
+symptom	How do I wait for the first promise to settle, whether it fulfills or rejects?	Promise::race
+symptom	How can I parse a JSON string into an object?	JSON::parse
+symptom	Which string method pads the start of a string to a target length?	String::padStart
+symptom	How do I get the current timestamp in milliseconds in JavaScript?	Date::now
+symptom	Which method creates a new array with all sub-array elements concatenated into it recursively?	Array::flat
+constraint	Since which ECMAScript version is Array.prototype.at available?	Array::at
+constraint	Is String.prototype.substr deprecated?	String::substr
+constraint	What happens if I pass a non-iterable to Promise.all?	Promise::all
+constraint	What does the radix parameter of parseInt do?	parseInt
+constraint	Since which ECMAScript version can I use String.prototype.replaceAll?	String::replaceAll
+constraint	Is the escape function deprecated in JavaScript?	escape
+constraint	What error does JSON.stringify throw for a circular reference?	JSON::stringify
+constraint	Which method returns the last element of an array that matches a predicate?	Array::findLast
+unrelated	How do I bake a chocolate cake?	
+unrelated	What is the capital of France?	
+unrelated	How can I improve my credit score?	
+unrelated	Who wrote the novel Pride and Prejudice?	

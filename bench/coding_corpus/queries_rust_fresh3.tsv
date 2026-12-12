@@ -1,0 +1,8 @@
+symptom	How do I remove consecutive duplicate elements from a vector in Rust?	Vec::dedup
+symptom	How can I tell whether a file or directory is present at a path in Rust?	Path::exists
+symptom	How do I iterate over items together with their position number in Rust?	Iterator::enumerate
+symptom	How can I add up all the numbers produced by an iterator in Rust?	Iterator::sum
+symptom	How do I write a slice of bytes out to a file in one call in Rust?	fs::write
+symptom	How can I find out which directory my program was started in in Rust?	env::current_dir
+symptom	How do I look up a setting passed through the environment in Rust?	env::var
+symptom	How can I read a file one line at a time in Rust?	BufRead::lines

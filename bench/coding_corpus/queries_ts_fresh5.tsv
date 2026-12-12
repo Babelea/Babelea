@@ -1,0 +1,8 @@
+symptom	How do I add an element to the end of a list in TypeScript?	Array::push
+symptom	How can I convert all the letters of a string to small letters in TypeScript?	String::toLowerCase
+symptom	How do I run a function once for every element of a list in TypeScript?	Array::forEach
+symptom	How can I check whether a value is not a number in TypeScript?	Number::isNaN
+symptom	How do I pad a string at its end until it reaches a given length in TypeScript?	String::padEnd
+symptom	How can I map each element to a list and flatten the results one level in TypeScript?	Array::flatMap
+symptom	How do I get the absolute value of a number in TypeScript?	Math::abs
+symptom	How can I check whether a map contains a given key in TypeScript?	Map::has

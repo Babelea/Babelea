@@ -1,0 +1,44 @@
+budget=500
+coding-java-std-v21-ga: 27934 statements, 598024 statement tokens (o200k, titles excluded)
+coding-java-std-v21-ga-only store: facts=27934 active=27934 superseded=0 in 3.34s
+coding-java-std-v21-ga queries / coding-java-std-v21-ga-only: gold reach 14/24 mean precision 0.125 owner precision 0.235 mean pack tokens 229 foreign facts 0/251 unrelated leaked 0/4
+  named: reach 8/8
+  symptom: reach 1/8
+  constraint: reach 5/8
+  MISS [symptom] pack=21 tok=488 How can I read all the lines of a text file in Java?
+  MISS [symptom] pack=6 tok=149 How do I convert a string of digits into an integer in Java?
+  MISS [symptom] pack=6 tok=149 How can I get the current time in milliseconds in Java?
+  MISS [symptom] pack=0 tok=0 How do I generate a random whole number in Java?
+  MISS [symptom] pack=6 tok=149 How can I break a string into pieces around a separator in Java?
+  MISS [symptom] pack=6 tok=149 How do I check whether a file is present on disk in Java?
+  MISS [symptom] pack=0 tok=0 How can I glue several strings together with a separator in Java?
+  MISS [constraint] pack=11 tok=229 Can a HashMap use null as a key in Java?
+  MISS [constraint] pack=14 tok=266 What happens when Optional.get is called on an empty Optional in Java?
+  MISS [constraint] pack=9 tok=193 Does ArrayList allow null elements in Java?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.04s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=48800 active=48635 superseded=165 in 4.20s
+coding-java-std-v21-ga queries / full-mix: gold reach 12/24 mean precision 0.080 owner precision 0.166 mean pack tokens 228 foreign facts 223/390 unrelated leaked 1/4
+  named: reach 8/8
+  symptom: reach 0/8
+  constraint: reach 4/8
+  MISS [symptom] pack=16 tok=189 How do I sort a list of numbers in Java?
+  MISS [symptom] pack=16 tok=189 How can I read all the lines of a text file in Java?
+  MISS [symptom] pack=20 tok=221 How do I convert a string of digits into an integer in Java?
+  MISS [symptom] pack=8 tok=124 How can I get the current time in milliseconds in Java?
+  MISS [symptom] pack=16 tok=189 How do I generate a random whole number in Java?
+  MISS [symptom] pack=16 tok=189 How can I break a string into pieces around a separator in Java?
+  MISS [symptom] pack=22 tok=248 How do I check whether a file is present on disk in Java?
+  MISS [symptom] pack=16 tok=189 How can I glue several strings together with a separator in Java?
+  MISS [constraint] pack=11 tok=229 Can a HashMap use null as a key in Java?
+  MISS [constraint] pack=20 tok=284 What happens when Optional.get is called on an empty Optional in Java?
+  MISS [constraint] pack=21 tok=248 What is the largest value an int can hold in Java?
+  MISS [constraint] pack=9 tok=193 Does ArrayList allow null elements in Java?
+  LEAK pack=16 tok=258 What is the capital of France?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.982 owner precision 0.982 mean pack tokens 147 foreign facts 0/201 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-java-std-v21-ga): removed=27934 facts=20866 active=20701
+PROD queries / after coding-java-std-v21-ga removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

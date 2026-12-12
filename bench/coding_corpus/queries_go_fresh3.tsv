@@ -1,0 +1,8 @@
+symptom	How do I turn all the letters in a piece of text into small letters in Go?	strings::ToLower
+symptom	How can I read a number with a decimal point from text in Go?	strconv::ParseFloat
+symptom	How do I slurp everything from a stream into memory at once in Go?	io::ReadAll
+symptom	How can I serve web pages from my own program in Go?	net/http::ListenAndServe
+symptom	How do I read rows of comma-separated values from a stream in Go?	encoding/csv::NewReader
+symptom	How can I squeeze data smaller while writing it out in Go?	compress/gzip::NewWriter
+symptom	How do I get the value of a setting passed through the environment in Go?	os::Getenv
+symptom	How can I find where a value would slot into an already ordered list in Go?	slices::BinarySearch

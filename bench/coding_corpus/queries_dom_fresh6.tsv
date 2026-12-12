@@ -1,0 +1,8 @@
+symptom	How do I make a copy of a node in the browser DOM?	Node::cloneNode
+symptom	How can I check whether an element has a given attribute in the browser DOM?	Element::hasAttribute
+symptom	How do I get the final computed style values of an element in the browser?	Window::getComputedStyle
+symptom	How can I swap a child node for a different node in the browser DOM?	Node::replaceChild
+symptom	How do I insert HTML markup at a position relative to an element in the browser DOM?	Element::insertAdjacentHTML
+symptom	How can I find all elements carrying a given class name in the browser DOM?	Document::getElementsByClassName
+symptom	How do I delete a stored key from browser storage?	Storage::removeItem
+symptom	How can I switch an attribute on an element on or off in the browser DOM?	Element::toggleAttribute

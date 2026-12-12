@@ -1,0 +1,8 @@
+symptom	How do I merge two objects into one, with later properties overwriting earlier ones?	Object::assign
+symptom	Which method tells me whether every element of an array passes a test?	Array::every
+symptom	How can I convert a string to a number in JavaScript?	Number
+symptom	How can I repeat a string several times?	String::repeat
+symptom	Which array method finds the index of the first element that matches a condition?	Array::findIndex
+symptom	How do I check whether a string starts with a given substring?	String::startsWith
+symptom	What method returns a promise that resolves when all input promises have resolved?	Promise::all
+symptom	How can I round a number down to the nearest integer?	Math::floor

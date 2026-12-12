@@ -1,0 +1,13 @@
+== /tmp/hotpot_veto2.jsonl
+babelea100               both  20 cov 0.681 tok 94 br 16 cp 4 cand 1305
+babelea100-notitle       both  19 cov 0.703 tok 96 br 16 cp 3 cand 1305
+babelea250               both  46 cov 0.839 tok 243 br 38 cp 8 cand 1305
+babelea250-k256          both  46 cov 0.839 tok 243 br 38 cp 8 cand 2465
+babelea250-nobridge      both  22 cov 0.712 tok 197 br 18 cp 4 cand 64
+babelea250-nofloor       both  46 cov 0.839 tok 247 br 38 cp 8 cand 1305
+babelea250-nogate        both  46 cov 0.839 tok 243 br 38 cp 8 cand 1305
+babelea250-nosat         both  48 cov 0.847 tok 243 br 38 cp 10 cand 1305
+babelea250-notitle       both  54 cov 0.869 tok 244 br 47 cp 7 cand 1305
+babelea250-titlebudget   both  46 cov 0.839 tok 243 br 38 cp 8 cand 1305
+babelea500               both  64 cov 0.913 tok 485 br 56 cp 8 cand 1305
+babelea500-notitle       both  69 cov 0.925 tok 478 br 60 cp 9 cand 1305

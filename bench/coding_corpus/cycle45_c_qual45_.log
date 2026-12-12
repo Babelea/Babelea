@@ -1,0 +1,39 @@
+budget=500
+coding-c-musl-v1.2.5: 10326 statements, 179817 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=10326 active=10326 superseded=0 in 0.94s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 17/24 mean precision 0.288 owner precision 0.091 mean pack tokens 110 foreign facts 0/152 unrelated leaked 0/4
+  named: reach 8/8
+  symptom: reach 1/8
+  constraint: reach 8/8
+  MISS [symptom] pack=0 tok=0 How do I allocate memory for an array at runtime in C?
+  MISS [symptom] pack=0 tok=0 How can I print formatted text to the console in C?
+  MISS [symptom] pack=0 tok=0 How do I find the length of a string in C?
+  MISS [symptom] pack=4 tok=74 How can I open a file for reading in C?
+  MISS [symptom] pack=0 tok=0 How do I sort an array of numbers in C?
+  MISS [symptom] pack=0 tok=0 How can I copy a block of memory from one place to another in C?
+  MISS [symptom] pack=0 tok=0 How do I turn a string of digits into an integer in C?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.14s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=31192 active=31027 superseded=165 in 1.89s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 14/24 mean precision 0.179 owner precision 0.049 mean pack tokens 152 foreign facts 107/242 unrelated leaked 1/4
+  named: reach 7/8
+  symptom: reach 0/8
+  constraint: reach 7/8
+  MISS [named] pack=10 tok=159 What does exit do in C?
+  MISS [symptom] pack=0 tok=0 How do I allocate memory for an array at runtime in C?
+  MISS [symptom] pack=0 tok=0 How can I print formatted text to the console in C?
+  MISS [symptom] pack=0 tok=0 How do I find the length of a string in C?
+  MISS [symptom] pack=7 tok=107 How can I open a file for reading in C?
+  MISS [symptom] pack=0 tok=0 How do I sort an array of numbers in C?
+  MISS [symptom] pack=0 tok=0 How can I copy a block of memory from one place to another in C?
+  MISS [symptom] pack=0 tok=0 How do I turn a string of digits into an integer in C?
+  MISS [symptom] pack=8 tok=119 How can I get the current time as seconds since the epoch in C?
+  MISS [constraint] pack=10 tok=184 Does free accept a null pointer in C?
+  LEAK pack=18 tok=288 What is the capital of France?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 154 foreign facts 0/210 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=10326 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

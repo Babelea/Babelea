@@ -1,0 +1,8 @@
+symptom	How can I glue several strings together with a separator between them in Go?	strings::Join
+symptom	How do I build a string by repeating the same piece many times in Go?	strings::Repeat
+symptom	How can I delete a file from disk in Go?	os::Remove
+symptom	How do I count how many times a smaller piece of text appears inside a larger one in Go?	strings::Count
+symptom	How can I interpret a piece of text as a signed whole number in a given base in Go?	strconv::ParseInt
+symptom	How do I check whether two sequences of raw bytes are identical in Go?	bytes::Equal
+symptom	How can I create a new empty file for writing in Go?	os::Create
+symptom	How do I check whether an error in a chain matches a particular target type in Go?	errors::As

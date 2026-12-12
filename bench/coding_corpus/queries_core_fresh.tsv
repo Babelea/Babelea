@@ -1,0 +1,8 @@
+symptom	I need the shortest path in a road network where every road has a positive travel time. Which algorithm should I use?	dijkstra
+symptom	My counter increments get lost when many threads update it at the same time. What is happening?	race-condition
+symptom	I want to swap sorting strategies at runtime without changing the calling code. Which pattern is that?	strategy-pattern
+symptom	Memory use keeps growing because objects that are no longer needed are never released. What is this called?	memory-leak
+symptom	I need to check membership in a huge set with very little memory and can tolerate rare false positives. What data structure fits?	bloom-filter
+symptom	Loop boundaries keep being wrong by exactly one element. What is this classic mistake called?	off-by-one-error
+symptom	I need to process tasks in the order they arrived, first come first served. Which structure is that?	queue
+symptom	Retrying a payment request must not charge the customer twice. What property do I need?	idempotency

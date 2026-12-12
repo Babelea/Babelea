@@ -1,0 +1,21 @@
+budget=500
+coding-cpp-stdlib-v20.1.0: 13266 statements, 274401 statement tokens (o200k, titles excluded)
+coding-cpp-stdlib-v20.1.0-only store: facts=13266 active=13266 superseded=0 in 6.39s
+coding-cpp-stdlib-v20.1.0 queries / coding-cpp-stdlib-v20.1.0-only: gold reach 6/8 mean precision 0.123 owner precision 0.313 mean pack tokens 190 foreign facts 0/83 unrelated leaked 0/0
+  symptom: reach 6/8
+  MISS [symptom] pack=18 tok=309 How do I drop the last element from a vector in C++?
+  MISS [symptom] pack=11 tok=201 How can I locate where a substring first occurs inside a string in C++?
+prod-only store: facts=20866 active=20701 superseded=165 in 3.30s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=34132 active=33967 superseded=165 in 12.09s
+coding-cpp-stdlib-v20.1.0 queries / full-mix: gold reach 6/8 mean precision 0.116 owner precision 0.353 mean pack tokens 210 foreign facts 0/89 unrelated leaked 0/0
+  symptom: reach 6/8
+  MISS [symptom] pack=19 tok=323 How do I drop the last element from a vector in C++?
+  MISS [symptom] pack=14 tok=301 How can I locate where a substring first occurs inside a string in C++?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 150 foreign facts 0/205 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-cpp-stdlib-v20.1.0): removed=13266 facts=20866 active=20701
+PROD queries / after coding-cpp-stdlib-v20.1.0 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

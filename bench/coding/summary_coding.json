@@ -1,0 +1,14 @@
+{
+  "single/none": "0/5",
+  "single/initial": "5/5",
+  "single/repack": "5/5",
+  "multi/none": "0/5",
+  "multi/initial": "3/5",
+  "multi/repack": "3/5",
+  "fix/none": "2/5",
+  "fix/initial": "2/5",
+  "fix/repack": "2/5",
+  "ALL/none": "2/15",
+  "ALL/initial": "10/15",
+  "ALL/repack": "10/15"
+}

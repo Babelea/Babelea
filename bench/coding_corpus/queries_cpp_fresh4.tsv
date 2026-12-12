@@ -1,0 +1,8 @@
+symptom	How do I pick the smaller of two values in C++?	std::min
+symptom	How can I locate a given value inside a range of elements in C++?	std::find
+symptom	How do I count how many elements in a range satisfy a condition in C++?	std::count_if
+symptom	How can I ask a vector how many elements it currently holds in C++?	std.vector::size
+symptom	How do I create an object managed by shared ownership in C++?	std::make_shared
+symptom	How can I convert a piece of text into a floating-point number in C++?	std::stod
+symptom	How do I find the first position where a value could be inserted into a sorted range in C++?	std::lower_bound
+symptom	How can I check whether every element in a range satisfies a condition in C++?	std::all_of

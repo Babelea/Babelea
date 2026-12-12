@@ -1,0 +1,13 @@
+== coding-go-std-v1.27.5 alone facts=23017
+coding-go-std-v1.27.5 oldfresh/alone gold-rank/base: n=8 in_pack 3 gold_in_seeds 4 bridge_only 3 absent 1 median_best_rank 49 bridge_med_ratio 0.222 bridge_packed 0 bridge_below0.35 3 bridge_0.35_to_floor 0 bridge_above_floor_unpacked 0 own_word_med_ratio 0.519 own_bpe_med_ratio 0.407 own_tail_above_med 0
+coding-go-std-v1.27.5 oldfresh/alone [base]: reach 3/8 (symptom 3/8) prec 0.027 meantok 495 foreign 0/100 leaked 0/0
+coding-go-std-v1.27.5 newfresh/alone gold-rank/base: n=8 in_pack 2 gold_in_seeds 3 bridge_only 2 absent 3 median_best_rank 27 bridge_med_ratio 0.299 bridge_packed 0 bridge_below0.35 2 bridge_0.35_to_floor 0 bridge_above_floor_unpacked 0 own_word_med_ratio 0.409 own_bpe_med_ratio 0.380 own_tail_above_med 1967
+coding-go-std-v1.27.5 newfresh/alone [base]: reach 2/8 (symptom 2/8) prec 0.021 meantok 494 foreign 0/103 leaked 0/0
+coding-go-std-v1.27.5 inset/alone [base]: reach 16/24 (named 8/8 symptom 2/8 constraint 6/8) prec 0.147 meantok 489 foreign 0/319 leaked 1/4
+== prod-only facts=20866
+PROD/prod-only [base]: reach 15/16 prec 0.991 foreign 0/209
+== full-mix facts=187847
+coding-go-std-v1.27.5 oldfresh/fullmix [base]: reach 0/8 (symptom 0/8) prec 0.000 meantok 495 foreign 36/116 leaked 0/0
+coding-go-std-v1.27.5 newfresh/fullmix [base]: reach 1/8 (symptom 1/8) prec 0.008 meantok 496 foreign 48/117 leaked 0/0
+coding-go-std-v1.27.5 inset/fullmix [base]: reach 15/24 (named 7/8 symptom 2/8 constraint 6/8) prec 0.109 meantok 489 foreign 167/417 leaked 2/4
+PROD/fullmix [base]: reach 15/16 prec 0.981 foreign 0/203

@@ -1,0 +1,3 @@
+babelea100-base          both  20 cov 0.681 tok 94 br 16 cp 4 cand 1305
+babelea250-base          both  46 cov 0.839 tok 243 br 38 cp 8 cand 1305
+babelea500-base          both  64 cov 0.913 tok 485 br 56 cp 8 cand 1305

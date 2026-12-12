@@ -33,6 +33,19 @@ pub struct Index {
     pub df: HashMap<TokenId, u32>,
     /// Posting lists: token id -> facts whose surface contains it.
     pub postings: HashMap<TokenId, Vec<FactId>>,
+    /// Document frequency per word hash (cycle 17 word channel;
+    /// see `fact::word_hashes`).
+    pub word_df: HashMap<u64, u32>,
+    /// Posting lists: word hash -> facts containing the word.
+    pub word_postings: HashMap<u64, Vec<FactId>>,
+    /// Posting lists: entity surface -> facts mentioning it
+    /// (cycle 20). Bridge expansion reads these instead of
+    /// rebuilding an entity map over the whole store per query —
+    /// at 291k facts that rebuild, done twice per query, was the
+    /// candidate-generation bottleneck. Superseded facts stay
+    /// listed (as in the token postings); bridge scoring filters
+    /// to active facts, so degrees match the rebuilt map exactly.
+    pub entity_postings: HashMap<String, Vec<FactId>>,
 }
 
 impl Index {
@@ -47,6 +60,19 @@ impl Index {
             if seen.insert(t) {
                 *self.df.entry(t).or_insert(0) += 1;
                 self.postings.entry(t).or_default().push(fact.id);
+            }
+        }
+        for &h in &fact.word_hashes {
+            *self.word_df.entry(h).or_insert(0) += 1;
+            self.word_postings.entry(h).or_default().push(fact.id);
+        }
+        let mut seen_surfaces = std::collections::HashSet::new();
+        for e in &fact.entities {
+            if seen_surfaces.insert(e.surface.as_str()) {
+                self.entity_postings
+                    .entry(e.surface.clone())
+                    .or_default()
+                    .push(fact.id);
             }
         }
     }
@@ -65,19 +91,86 @@ impl Index {
         (self.doc_count as f64 / df).log2()
     }
 
-    /// Candidate facts sharing at least one surface token with the query.
-    pub fn candidates(&self, query_tokens: &[TokenId]) -> Vec<FactId> {
+    /// Remove one fact's contributions (the exact inverse of
+    /// [`Index::add`]): document frequencies are decremented and
+    /// zeroed entries dropped, posting lists lose the id. Used by
+    /// patch replacement (`ingest::remove_patch`).
+    pub fn remove(&mut self, fact: &Fact) {
+        self.doc_count = self.doc_count.saturating_sub(1);
         let mut seen = std::collections::HashSet::new();
-        let mut out = Vec::new();
-        for &t in query_tokens {
-            if let Some(list) = self.postings.get(&t) {
-                for &id in list {
-                    if seen.insert(id) {
-                        out.push(id);
+        for &t in &fact.surface_tokens {
+            if seen.insert(t) {
+                if let Some(df) = self.df.get_mut(&t) {
+                    *df -= 1;
+                    if *df == 0 {
+                        self.df.remove(&t);
+                    }
+                }
+                if let Some(list) = self.postings.get_mut(&t) {
+                    list.retain(|&id| id != fact.id);
+                    if list.is_empty() {
+                        self.postings.remove(&t);
                     }
                 }
             }
         }
+        let mut seen_surfaces = std::collections::HashSet::new();
+        for e in &fact.entities {
+            if seen_surfaces.insert(e.surface.as_str()) {
+                if let Some(list) = self.entity_postings.get_mut(&e.surface) {
+                    list.retain(|&id| id != fact.id);
+                    if list.is_empty() {
+                        self.entity_postings.remove(&e.surface);
+                    }
+                }
+            }
+        }
+        for &h in &fact.word_hashes {
+            if let Some(df) = self.word_df.get_mut(&h) {
+                *df -= 1;
+                if *df == 0 {
+                    self.word_df.remove(&h);
+                }
+            }
+            if let Some(list) = self.word_postings.get_mut(&h) {
+                list.retain(|&id| id != fact.id);
+                if list.is_empty() {
+                    self.word_postings.remove(&h);
+                }
+            }
+        }
+    }
+
+    /// Shannon surprisal of a word hash under the store's
+    /// distribution: `-log2(df / N)`, the word-channel analogue
+    /// of [`Index::surprisal`].
+    pub fn word_surprisal(&self, hash: u64) -> f64 {
+        if self.doc_count == 0 {
+            return 0.0;
+        }
+        let df = *self.word_df.get(&hash).unwrap_or(&0) as f64;
+        if df <= 0.0 {
+            return (self.doc_count as f64 + 1.0).log2();
+        }
+        (self.doc_count as f64 / df).log2()
+    }
+
+    /// Candidate facts sharing at least one surface token with the query.
+    pub fn candidates(&self, query_tokens: &[TokenId]) -> Vec<FactId> {
+        // Sort-dedup rather than a hash set (cycle 20): at large
+        // store scale the posting lists of folded function-word
+        // tokens cover most of the store, and hash-set insertion
+        // per posting entry dominated candidate generation.
+        // Callers sort by (score, id), so candidate order here is
+        // not observable.
+        let mut out = Vec::new();
+        for &t in query_tokens {
+            if let Some(list) = self.postings.get(&t) {
+                out.extend_from_slice(list);
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
         out
     }
 }

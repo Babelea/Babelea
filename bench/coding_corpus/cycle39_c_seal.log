@@ -1,0 +1,4 @@
+cycle39 C gold seal 2026-12-11T22:01:20Z before fetch/atomizer work
+f234fb75c5b09c736450d61992738c2c72da98343dc3c1d565926232c74009ff  queries_c.tsv
+96de7a9a25488fdb70a7f12d75565366359ae9b932d23ec80c3b77e2bb33ab2e  queries_c_fresh.tsv
+license split: musl MIT (structure+any header comments may be atomized); glibc LGPL not used; libstdc++ GPL held as before

@@ -1,0 +1,91 @@
+== bench/coding_corpus/cycle44_base.log
+  oldfresh/alone: reach 20/56 prec 0.031 foreign 0/778 meantok 419
+  oldfresh/fullmix: reach 10/56 prec 0.013 foreign 514/891 meantok 480
+  newfresh/alone: reach 27/56 prec 0.045 foreign 0/738 meantok 415
+  newfresh/fullmix: reach 20/56 prec 0.032 foreign 490/891 meantok 462
+  inset/alone: reach 125/168 prec 0.228 foreign 0/2148 meantok 375
+  inset/fullmix: reach 117/168 prec 0.162 foreign 1416/2934 meantok 430
+  PROD/prod-only: reach 15/16 prec 0.991 foreign 0/209
+  PROD/fullmix: reach 15/16 prec 0.981 foreign 0/203
+== bench/coding_corpus/cycle44_ts.log
+  oldfresh/alone: reach 4/8 prec 0.065 foreign 0/119 meantok 488
+  oldfresh/fullmix: reach 1/8 prec 0.023 foreign 92/114 meantok 496
+  newfresh/alone: reach 6/8 prec 0.073 foreign 0/114 meantok 490
+  newfresh/fullmix: reach 4/8 prec 0.038 foreign 96/119 meantok 494
+  inset/alone: reach 24/24 prec 0.528 foreign 0/297 meantok 376
+  inset/fullmix: reach 23/24 prec 0.291 foreign 239/434 meantok 435
+  PROD/prod-only: reach 15/16 prec 0.991 foreign 0/209
+  PROD/fullmix: reach 15/16 prec 0.981 foreign 0/203
+  deltas vs base (reach, prec):
+    coding-ts-es-v7.0.2: oldfresh/alone 4->4 prec 0.063->0.065 foreign 0->0; newfresh/alone 6->6 prec 0.077->0.073 foreign 0->0; inset/alone 24->24 prec 0.541->0.528 foreign 0->0; inset/fullmix 23->23 prec 0.305->0.291 foreign 243->239
+== bench/coding_corpus/cycle44_dom.log
+  oldfresh/alone: reach 3/8 prec 0.026 foreign 0/117 meantok 485
+  oldfresh/fullmix: reach 3/8 prec 0.019 foreign 21/137 meantok 456
+  newfresh/alone: reach 5/8 prec 0.062 foreign 0/114 meantok 493
+  newfresh/fullmix: reach 4/8 prec 0.052 foreign 21/127 meantok 435
+  inset/alone: reach 20/24 prec 0.229 foreign 0/341 meantok 431
+  inset/fullmix: reach 21/24 prec 0.176 foreign 105/428 meantok 438
+  PROD/prod-only: reach 15/16 prec 0.991 foreign 0/209
+  PROD/fullmix: reach 15/16 prec 0.981 foreign 0/203
+  deltas vs base (reach, prec):
+    coding-ts-dom-v7.0.2: oldfresh/fullmix 3->3 prec 0.019->0.019 foreign 35->21; newfresh/alone 5->5 prec 0.071->0.062 foreign 0->0; newfresh/fullmix 4->4 prec 0.048->0.052 foreign 31->21; inset/alone 21->20 prec 0.201->0.229 foreign 0->0; inset/fullmix 21->21 prec 0.210->0.176 foreign 101->105
+== bench/coding_corpus/cycle44_rust.log
+  oldfresh/alone: reach 6/8 prec 0.063 foreign 0/116 meantok 473
+  oldfresh/fullmix: reach 4/8 prec 0.030 foreign 83/128 meantok 496
+  newfresh/alone: reach 5/8 prec 0.054 foreign 0/113 meantok 488
+  newfresh/fullmix: reach 5/8 prec 0.044 foreign 76/119 meantok 495
+  inset/alone: reach 19/24 prec 0.269 foreign 0/282 meantok 427
+  inset/fullmix: reach 17/24 prec 0.226 foreign 214/400 meantok 438
+  PROD/prod-only: reach 15/16 prec 0.991 foreign 0/209
+  PROD/fullmix: reach 15/16 prec 0.981 foreign 0/203
+  deltas vs base (reach, prec):
+    coding-rust-std-v1.100.1: oldfresh/alone 6->6 prec 0.055->0.063 foreign 0->0; oldfresh/fullmix 4->4 prec 0.030->0.030 foreign 84->83; newfresh/alone 5->5 prec 0.070->0.054 foreign 0->0; newfresh/fullmix 5->5 prec 0.062->0.044 foreign 82->76; inset/alone 19->19 prec 0.301->0.269 foreign 0->0; inset/fullmix 18->17 prec 0.230->0.226 foreign 206->214
+== bench/coding_corpus/cycle44_python.log
+  oldfresh/alone: reach 2/8 prec 0.019 foreign 0/138 meantok 495
+  oldfresh/fullmix: reach 1/8 prec 0.013 foreign 97/147 meantok 497
+  newfresh/alone: reach 5/8 prec 0.040 foreign 0/134 meantok 492
+  newfresh/fullmix: reach 4/8 prec 0.037 foreign 88/145 meantok 494
+  inset/alone: reach 16/24 prec 0.139 foreign 0/370 meantok 439
+  inset/fullmix: reach 16/24 prec 0.097 foreign 226/449 meantok 481
+  PROD/prod-only: reach 15/16 prec 0.991 foreign 0/209
+  PROD/fullmix: reach 15/16 prec 0.981 foreign 0/203
+  deltas vs base (reach, prec):
+    coding-python-stdlib-v3.12: oldfresh/alone 2->2 prec 0.018->0.019 foreign 0->0; oldfresh/fullmix 1->1 prec 0.013->0.013 foreign 96->97; newfresh/alone 5->5 prec 0.042->0.040 foreign 0->0; inset/alone 17->16 prec 0.120->0.139 foreign 0->0; inset/fullmix 16->16 prec 0.096->0.097 foreign 226->226
+== bench/coding_corpus/cycle44_go.log
+  oldfresh/alone: reach 3/8 prec 0.027 foreign 0/100 meantok 495
+  oldfresh/fullmix: reach 0/8 prec 0.000 foreign 36/116 meantok 495
+  newfresh/alone: reach 2/8 prec 0.021 foreign 0/103 meantok 494
+  newfresh/fullmix: reach 1/8 prec 0.008 foreign 48/117 meantok 496
+  inset/alone: reach 16/24 prec 0.147 foreign 0/319 meantok 489
+  inset/fullmix: reach 15/24 prec 0.109 foreign 167/417 meantok 489
+  PROD/prod-only: reach 15/16 prec 0.991 foreign 0/209
+  PROD/fullmix: reach 15/16 prec 0.981 foreign 0/203
+  deltas vs base (reach, prec):
+    coding-go-std-v1.27.5: oldfresh/alone 4->3 prec 0.038->0.027 foreign 0->0; oldfresh/fullmix 1->0 prec 0.008->0.000 foreign 44->36; newfresh/alone 2->2 prec 0.018->0.021 foreign 0->0; newfresh/fullmix 1->1 prec 0.007->0.008 foreign 39->48; inset/alone 17->16 prec 0.161->0.147 foreign 0->0; inset/fullmix 14->15 prec 0.105->0.109 foreign 164->167
+== bench/coding_corpus/cycle44_cpp.log
+  oldfresh/alone: reach 0/8 prec 0.000 foreign 0/83 meantok 194
+  oldfresh/fullmix: reach 0/8 prec 0.000 foreign 60/129 meantok 401
+  newfresh/alone: reach 1/8 prec 0.011 foreign 0/72 meantok 172
+  newfresh/fullmix: reach 0/8 prec 0.000 foreign 38/110 meantok 322
+  inset/alone: reach 12/24 prec 0.148 foreign 0/223 meantok 174
+  inset/fullmix: reach 12/24 prec 0.111 foreign 131/348 meantok 265
+  PROD/prod-only: reach 15/16 prec 0.991 foreign 0/209
+  PROD/fullmix: reach 15/16 prec 0.981 foreign 0/203
+  deltas vs base (reach, prec):
+== bench/coding_corpus/cycle44_all.log
+  oldfresh/alone: reach 19/56 prec 0.031 foreign 0/777 meantok 419
+  oldfresh/fullmix: reach 9/56 prec 0.012 foreign 496/880 meantok 476
+  newfresh/alone: reach 27/56 prec 0.041 foreign 0/742 meantok 416
+  newfresh/fullmix: reach 20/56 prec 0.030 foreign 490/875 meantok 464
+  inset/alone: reach 122/168 prec 0.226 foreign 0/2139 meantok 375
+  inset/fullmix: reach 117/168 prec 0.153 foreign 1483/2981 meantok 435
+  PROD/prod-only: reach 15/16 prec 0.991 foreign 0/209
+  PROD/fullmix: reach 15/16 prec 0.981 foreign 0/203
+  deltas vs base (reach, prec):
+    coding-cpp-stdlib-v20.1.0: oldfresh/fullmix 0->0 prec 0.000->0.000 foreign 60->63; newfresh/fullmix 0->0 prec 0.000->0.000 foreign 38->41; inset/fullmix 12->11 prec 0.111->0.100 foreign 131->145
+    coding-go-std-v1.27.5: oldfresh/alone 4->3 prec 0.038->0.027 foreign 0->0; oldfresh/fullmix 1->0 prec 0.008->0.000 foreign 44->36; newfresh/alone 2->2 prec 0.018->0.021 foreign 0->0; newfresh/fullmix 1->1 prec 0.007->0.008 foreign 39->45; inset/alone 17->16 prec 0.161->0.147 foreign 0->0; inset/fullmix 14->15 prec 0.105->0.109 foreign 164->172
+    coding-java-std-v21-ga: oldfresh/fullmix 0->0 prec 0.000->0.000 foreign 103->104; newfresh/fullmix 2->2 prec 0.034->0.032 foreign 116->118; inset/fullmix 13->14 prec 0.079->0.080 foreign 345->355
+    coding-python-stdlib-v3.12: oldfresh/alone 2->2 prec 0.018->0.019 foreign 0->0; oldfresh/fullmix 1->1 prec 0.013->0.007 foreign 96->98; newfresh/alone 5->5 prec 0.042->0.040 foreign 0->0; newfresh/fullmix 4->4 prec 0.037->0.037 foreign 88->87; inset/alone 17->16 prec 0.120->0.139 foreign 0->0; inset/fullmix 16->16 prec 0.096->0.096 foreign 226->237
+    coding-rust-std-v1.100.1: oldfresh/alone 6->6 prec 0.055->0.063 foreign 0->0; oldfresh/fullmix 4->4 prec 0.030->0.030 foreign 84->81; newfresh/alone 5->5 prec 0.070->0.054 foreign 0->0; newfresh/fullmix 5->5 prec 0.062->0.042 foreign 82->79; inset/alone 19->19 prec 0.301->0.269 foreign 0->0; inset/fullmix 18->17 prec 0.230->0.225 foreign 206->221
+    coding-ts-dom-v7.0.2: oldfresh/fullmix 3->3 prec 0.019->0.019 foreign 35->21; newfresh/alone 5->5 prec 0.071->0.062 foreign 0->0; newfresh/fullmix 4->4 prec 0.048->0.053 foreign 31->21; inset/alone 21->20 prec 0.201->0.229 foreign 0->0; inset/fullmix 21->21 prec 0.210->0.175 foreign 101->107
+    coding-ts-es-v7.0.2: oldfresh/alone 4->4 prec 0.063->0.065 foreign 0->0; oldfresh/fullmix 1->1 prec 0.023->0.025 foreign 92->93; newfresh/alone 6->6 prec 0.077->0.073 foreign 0->0; newfresh/fullmix 4->4 prec 0.038->0.039 foreign 96->99; inset/alone 24->24 prec 0.541->0.528 foreign 0->0; inset/fullmix 23->23 prec 0.305->0.286 foreign 243->246

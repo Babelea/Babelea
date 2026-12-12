@@ -1,0 +1,24 @@
+budget=500
+coding-rust-std-v1.100.1: 17585 statements, 338663 statement tokens (o200k, titles excluded)
+coding-rust-std-v1.100.1-only store: facts=17585 active=17585 superseded=0 in 2.12s
+coding-rust-std-v1.100.1 queries / coding-rust-std-v1.100.1-only: gold reach 4/8 mean precision 0.044 owner precision 0.147 mean pack tokens 493 foreign facts 0/113 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=14 tok=497 How do I iterate over the lines of a string in Rust?
+  MISS [symptom] pack=14 tok=496 How can I check whether a path exists on disk in Rust?
+  MISS [symptom] pack=15 tok=484 How can I write text to a file in Rust?
+  MISS [symptom] pack=13 tok=500 How can I filter iterator items by a condition in Rust?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.46s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=38451 active=38286 superseded=165 in 3.49s
+coding-rust-std-v1.100.1 queries / full-mix: gold reach 5/8 mean precision 0.045 owner precision 0.127 mean pack tokens 484 foreign facts 18/120 unrelated leaked 0/0
+  symptom: reach 5/8
+  MISS [symptom] pack=13 tok=475 How can I check whether a path exists on disk in Rust?
+  MISS [symptom] pack=12 tok=488 How can I write text to a file in Rust?
+  MISS [symptom] pack=11 tok=462 How can I filter iterator items by a condition in Rust?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 150 foreign facts 0/205 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-rust-std-v1.100.1): removed=17585 facts=20866 active=20701
+PROD queries / after coding-rust-std-v1.100.1 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

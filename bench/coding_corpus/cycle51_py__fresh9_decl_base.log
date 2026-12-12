@@ -1,0 +1,25 @@
+budget=500
+coding-python-stdlib-v3.12: 49156 statements, 1041415 statement tokens (o200k, titles excluded)
+coding-python-stdlib-v3.12-only store: facts=49156 active=49156 superseded=0 in 6.08s
+coding-python-stdlib-v3.12 queries / coding-python-stdlib-v3.12-only: gold reach 4/8 mean precision 0.063 owner precision 0.171 mean pack tokens 448 foreign facts 0/146 unrelated leaked 0/0
+  named: reach 4/8
+  MISS [named] pack=23 tok=484 What does collections.OrderedDict.get return when the key is missing?
+  MISS [named] pack=18 tok=485 What does pathlib.Path.match test the path against?
+  MISS [named] pack=7 tok=153 What does queue.LifoQueue.get remove and return from the queue?
+  MISS [named] pack=24 tok=492 What does enum.StrEnum.upper return for a string enum member?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.47s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=70022 active=69857 superseded=165 in 7.56s
+coding-python-stdlib-v3.12 queries / full-mix: gold reach 4/8 mean precision 0.062 owner precision 0.173 mean pack tokens 449 foreign facts 0/149 unrelated leaked 0/0
+  named: reach 4/8
+  MISS [named] pack=23 tok=493 What does collections.OrderedDict.get return when the key is missing?
+  MISS [named] pack=19 tok=488 What does pathlib.Path.match test the path against?
+  MISS [named] pack=7 tok=153 What does queue.LifoQueue.get remove and return from the queue?
+  MISS [named] pack=24 tok=492 What does enum.StrEnum.upper return for a string enum member?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.982 owner precision 0.982 mean pack tokens 150 foreign facts 0/205 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-python-stdlib-v3.12): removed=49156 facts=20866 active=20701
+PROD queries / after coding-python-stdlib-v3.12 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

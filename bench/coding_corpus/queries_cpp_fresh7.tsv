@@ -1,0 +1,8 @@
+symptom	How do I end a line of output and flush the stream in C++?	std::endl
+symptom	How do I force buffered output to be written out right away in C++?	std::flush
+symptom	How do I count how many steps an iterator needs to reach another iterator in C++?	std::distance
+symptom	How do I move an iterator forward by a given number of positions in C++?	std::advance
+symptom	How do I get the iterator a few positions after a given iterator in C++?	std::next
+symptom	How do I get the iterator a few positions before a given iterator in C++?	std::prev
+symptom	How do I make an output iterator that appends elements to the end of a container in C++?	std::back_inserter
+symptom	How do I write elements to an output stream through an iterator in C++?	std::ostream_iterator

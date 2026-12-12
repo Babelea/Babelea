@@ -1,0 +1,84 @@
+== coding-ts-es-v7.0.2 alone facts=6145
+coding-ts-es-v7.0.2 oldfresh/alone gold-rank/base: n=8 in_pack 4 gold_in_seeds 6 bridge_only 2 absent 0 median_best_rank 26 bridge_med_ratio 0.304 bridge_packed 0 bridge_below0.35 2 bridge_0.35_to_floor 0 bridge_above_floor_unpacked 0
+coding-ts-es-v7.0.2 oldfresh/alone [base]: reach 4/8 (symptom 4/8) prec 0.089 meantok 444 foreign 0/99 leaked 0/0
+coding-ts-es-v7.0.2 oldfresh/alone [g2d100]: reach 3/8 (symptom 3/8) prec 0.056 meantok 493 foreign 0/128 leaked 0/0
+coding-ts-es-v7.0.2 oldfresh/alone [g2d130]: reach 2/8 (symptom 2/8) prec 0.060 meantok 477 foreign 0/137 leaked 0/0
+coding-ts-es-v7.0.2 oldfresh/alone [g3d130]: reach 3/8 (symptom 3/8) prec 0.053 meantok 494 foreign 0/133 leaked 0/0
+coding-ts-es-v7.0.2 oldfresh/alone [g15d085]: reach 4/8 (symptom 4/8) prec 0.089 meantok 470 foreign 0/114 leaked 0/0
+coding-ts-es-v7.0.2 inset/alone [base]: reach 24/24 (named 8/8 symptom 8/8 constraint 8/8) prec 0.573 meantok 356 foreign 0/272 leaked 0/4
+coding-ts-es-v7.0.2 inset/alone [g2d100]: reach 24/24 (named 8/8 symptom 8/8 constraint 8/8) prec 0.380 meantok 413 foreign 0/334 leaked 0/4
+coding-ts-es-v7.0.2 inset/alone [g2d130]: reach 23/24 (named 8/8 symptom 8/8 constraint 7/8) prec 0.268 meantok 440 foreign 0/390 leaked 0/4
+coding-ts-es-v7.0.2 inset/alone [g3d130]: reach 24/24 (named 8/8 symptom 8/8 constraint 8/8) prec 0.280 meantok 440 foreign 0/375 leaked 0/4
+coding-ts-es-v7.0.2 inset/alone [g15d085]: reach 24/24 (named 8/8 symptom 8/8 constraint 8/8) prec 0.466 meantok 394 foreign 0/315 leaked 0/4
+== coding-ts-dom-v7.0.2 alone facts=30229
+coding-ts-dom-v7.0.2 oldfresh/alone gold-rank/base: n=8 in_pack 2 gold_in_seeds 2 bridge_only 5 absent 1 median_best_rank 1423 bridge_med_ratio 0.234 bridge_packed 0 bridge_below0.35 5 bridge_0.35_to_floor 0 bridge_above_floor_unpacked 0
+coding-ts-dom-v7.0.2 oldfresh/alone [base]: reach 2/8 (symptom 2/8) prec 0.025 meantok 496 foreign 0/107 leaked 0/0
+coding-ts-dom-v7.0.2 oldfresh/alone [g2d100]: reach 2/8 (symptom 2/8) prec 0.030 meantok 496 foreign 0/129 leaked 0/0
+coding-ts-dom-v7.0.2 oldfresh/alone [g2d130]: reach 2/8 (symptom 2/8) prec 0.021 meantok 496 foreign 0/160 leaked 0/0
+coding-ts-dom-v7.0.2 oldfresh/alone [g3d130]: reach 2/8 (symptom 2/8) prec 0.029 meantok 496 foreign 0/148 leaked 0/0
+coding-ts-dom-v7.0.2 oldfresh/alone [g15d085]: reach 2/8 (symptom 2/8) prec 0.023 meantok 494 foreign 0/117 leaked 0/0
+coding-ts-dom-v7.0.2 inset/alone [base]: reach 21/24 (named 7/8 symptom 7/8 constraint 7/8) prec 0.211 meantok 436 foreign 0/336 leaked 1/4
+coding-ts-dom-v7.0.2 inset/alone [g2d100]: reach 21/24 (named 7/8 symptom 7/8 constraint 7/8) prec 0.180 meantok 457 foreign 0/397 leaked 1/4
+coding-ts-dom-v7.0.2 inset/alone [g2d130]: reach 18/24 (named 7/8 symptom 6/8 constraint 5/8) prec 0.131 meantok 466 foreign 0/492 leaked 1/4
+coding-ts-dom-v7.0.2 inset/alone [g3d130]: reach 20/24 (named 7/8 symptom 6/8 constraint 7/8) prec 0.144 meantok 460 foreign 0/465 leaked 1/4
+coding-ts-dom-v7.0.2 inset/alone [g15d085]: reach 21/24 (named 7/8 symptom 7/8 constraint 7/8) prec 0.194 meantok 464 foreign 0/382 leaked 1/4
+== coding-rust-std-v1.100.1 alone facts=17585
+coding-rust-std-v1.100.1 oldfresh/alone gold-rank/base: n=8 in_pack 2 gold_in_seeds 2 bridge_only 6 absent 0 median_best_rank 1949 bridge_med_ratio 0.162 bridge_packed 0 bridge_below0.35 6 bridge_0.35_to_floor 0 bridge_above_floor_unpacked 0
+coding-rust-std-v1.100.1 oldfresh/alone [base]: reach 2/8 (symptom 2/8) prec 0.017 meantok 494 foreign 0/101 leaked 0/0
+coding-rust-std-v1.100.1 oldfresh/alone [g2d100]: reach 2/8 (symptom 2/8) prec 0.016 meantok 484 foreign 0/109 leaked 0/0
+coding-rust-std-v1.100.1 oldfresh/alone [g2d130]: reach 1/8 (symptom 1/8) prec 0.007 meantok 494 foreign 0/140 leaked 0/0
+coding-rust-std-v1.100.1 oldfresh/alone [g3d130]: reach 2/8 (symptom 2/8) prec 0.023 meantok 488 foreign 0/124 leaked 0/0
+coding-rust-std-v1.100.1 oldfresh/alone [g15d085]: reach 2/8 (symptom 2/8) prec 0.017 meantok 496 foreign 0/109 leaked 0/0
+coding-rust-std-v1.100.1 inset/alone [base]: reach 17/24 (named 8/8 symptom 2/8 constraint 7/8) prec 0.300 meantok 393 foreign 0/252 leaked 0/4
+coding-rust-std-v1.100.1 inset/alone [g2d100]: reach 17/24 (named 8/8 symptom 2/8 constraint 7/8) prec 0.195 meantok 429 foreign 0/310 leaked 0/4
+coding-rust-std-v1.100.1 inset/alone [g2d130]: reach 17/24 (named 8/8 symptom 2/8 constraint 7/8) prec 0.134 meantok 453 foreign 0/373 leaked 0/4
+coding-rust-std-v1.100.1 inset/alone [g3d130]: reach 17/24 (named 8/8 symptom 2/8 constraint 7/8) prec 0.168 meantok 442 foreign 0/344 leaked 0/4
+coding-rust-std-v1.100.1 inset/alone [g15d085]: reach 17/24 (named 8/8 symptom 2/8 constraint 7/8) prec 0.243 meantok 414 foreign 0/285 leaked 0/4
+== coding-python-stdlib-v3.12 alone facts=49156
+coding-python-stdlib-v3.12 oldfresh/alone gold-rank/base: n=8 in_pack 1 gold_in_seeds 3 bridge_only 3 absent 2 median_best_rank 91 bridge_med_ratio 0.160 bridge_packed 0 bridge_below0.35 2 bridge_0.35_to_floor 0 bridge_above_floor_unpacked 1
+coding-python-stdlib-v3.12 oldfresh/alone [base]: reach 1/8 (symptom 1/8) prec 0.008 meantok 496 foreign 0/124 leaked 0/0
+coding-python-stdlib-v3.12 oldfresh/alone [g2d100]: reach 1/8 (symptom 1/8) prec 0.013 meantok 488 foreign 0/143 leaked 0/0
+coding-python-stdlib-v3.12 oldfresh/alone [g2d130]: reach 0/8 (symptom 0/8) prec 0.000 meantok 492 foreign 0/174 leaked 0/0
+coding-python-stdlib-v3.12 oldfresh/alone [g3d130]: reach 0/8 (symptom 0/8) prec 0.000 meantok 497 foreign 0/158 leaked 0/0
+coding-python-stdlib-v3.12 oldfresh/alone [g15d085]: reach 1/8 (symptom 1/8) prec 0.007 meantok 495 foreign 0/141 leaked 0/0
+coding-python-stdlib-v3.12 inset/alone [base]: reach 17/24 (named 8/8 symptom 2/8 constraint 7/8) prec 0.117 meantok 448 foreign 0/385 leaked 0/4
+coding-python-stdlib-v3.12 inset/alone [g2d100]: reach 13/24 (named 6/8 symptom 1/8 constraint 6/8) prec 0.070 meantok 485 foreign 0/504 leaked 0/4
+coding-python-stdlib-v3.12 inset/alone [g2d130]: reach 13/24 (named 6/8 symptom 1/8 constraint 6/8) prec 0.067 meantok 465 foreign 0/504 leaked 0/4
+coding-python-stdlib-v3.12 inset/alone [g3d130]: reach 13/24 (named 6/8 symptom 1/8 constraint 6/8) prec 0.062 meantok 476 foreign 0/505 leaked 0/4
+coding-python-stdlib-v3.12 inset/alone [g15d085]: reach 15/24 (named 7/8 symptom 2/8 constraint 6/8) prec 0.093 meantok 473 foreign 0/455 leaked 0/4
+== coding-go-std-v1.27.5 alone facts=23017
+coding-go-std-v1.27.5 oldfresh/alone gold-rank/base: n=8 in_pack 2 gold_in_seeds 3 bridge_only 4 absent 1 median_best_rank 111 bridge_med_ratio 0.302 bridge_packed 0 bridge_below0.35 3 bridge_0.35_to_floor 0 bridge_above_floor_unpacked 1
+coding-go-std-v1.27.5 oldfresh/alone [base]: reach 2/8 (symptom 2/8) prec 0.022 meantok 494 foreign 0/108 leaked 0/0
+coding-go-std-v1.27.5 oldfresh/alone [g2d100]: reach 2/8 (symptom 2/8) prec 0.022 meantok 495 foreign 0/141 leaked 0/0
+coding-go-std-v1.27.5 oldfresh/alone [g2d130]: reach 2/8 (symptom 2/8) prec 0.018 meantok 497 foreign 0/173 leaked 0/0
+coding-go-std-v1.27.5 oldfresh/alone [g3d130]: reach 2/8 (symptom 2/8) prec 0.019 meantok 495 foreign 0/156 leaked 0/0
+coding-go-std-v1.27.5 oldfresh/alone [g15d085]: reach 2/8 (symptom 2/8) prec 0.025 meantok 497 foreign 0/130 leaked 0/0
+coding-go-std-v1.27.5 inset/alone [base]: reach 17/24 (named 8/8 symptom 2/8 constraint 7/8) prec 0.151 meantok 494 foreign 0/321 leaked 1/4
+coding-go-std-v1.27.5 inset/alone [g2d100]: reach 15/24 (named 6/8 symptom 2/8 constraint 7/8) prec 0.095 meantok 493 foreign 0/399 leaked 1/4
+coding-go-std-v1.27.5 inset/alone [g2d130]: reach 12/24 (named 5/8 symptom 1/8 constraint 6/8) prec 0.065 meantok 488 foreign 0/463 leaked 1/4
+coding-go-std-v1.27.5 inset/alone [g3d130]: reach 12/24 (named 5/8 symptom 1/8 constraint 6/8) prec 0.077 meantok 492 foreign 0/440 leaked 1/4
+coding-go-std-v1.27.5 inset/alone [g15d085]: reach 17/24 (named 8/8 symptom 2/8 constraint 7/8) prec 0.119 meantok 494 foreign 0/365 leaked 1/4
+== coding-java-std-v21-ga alone facts=27934
+coding-java-std-v21-ga oldfresh/alone gold-rank/base: n=8 in_pack 1 gold_in_seeds 1 bridge_only 3 absent 4 median_best_rank 1309 bridge_med_ratio 0.172 bridge_packed 0 bridge_below0.35 3 bridge_0.35_to_floor 0 bridge_above_floor_unpacked 0
+coding-java-std-v21-ga oldfresh/alone [base]: reach 1/8 (symptom 1/8) prec 0.014 meantok 345 foreign 0/118 leaked 0/0
+coding-java-std-v21-ga oldfresh/alone [g2d100]: reach 0/8 (symptom 0/8) prec 0.000 meantok 346 foreign 0/122 leaked 0/0
+coding-java-std-v21-ga oldfresh/alone [g2d130]: reach 1/8 (symptom 1/8) prec 0.006 meantok 357 foreign 0/127 leaked 0/0
+coding-java-std-v21-ga oldfresh/alone [g3d130]: reach 1/8 (symptom 1/8) prec 0.006 meantok 360 foreign 0/128 leaked 0/0
+coding-java-std-v21-ga oldfresh/alone [g15d085]: reach 1/8 (symptom 1/8) prec 0.006 meantok 346 foreign 0/122 leaked 0/0
+coding-java-std-v21-ga inset/alone [base]: reach 15/24 (named 8/8 symptom 3/8 constraint 4/8) prec 0.125 meantok 287 foreign 0/306 leaked 0/4
+coding-java-std-v21-ga inset/alone [g2d100]: reach 15/24 (named 8/8 symptom 3/8 constraint 4/8) prec 0.109 meantok 337 foreign 0/375 leaked 0/4
+coding-java-std-v21-ga inset/alone [g2d130]: reach 14/24 (named 8/8 symptom 3/8 constraint 3/8) prec 0.073 meantok 385 foreign 0/437 leaked 0/4
+coding-java-std-v21-ga inset/alone [g3d130]: reach 14/24 (named 8/8 symptom 3/8 constraint 3/8) prec 0.081 meantok 373 foreign 0/421 leaked 0/4
+coding-java-std-v21-ga inset/alone [g15d085]: reach 15/24 (named 8/8 symptom 3/8 constraint 4/8) prec 0.121 meantok 308 foreign 0/336 leaked 0/4
+== coding-cpp-stdlib-v20.1.0 alone facts=12915
+coding-cpp-stdlib-v20.1.0 oldfresh/alone gold-rank/base: n=8 in_pack 0 gold_in_seeds 1 bridge_only 4 absent 3 median_best_rank 617 bridge_med_ratio 0.059 bridge_packed 0 bridge_below0.35 4 bridge_0.35_to_floor 0 bridge_above_floor_unpacked 0
+coding-cpp-stdlib-v20.1.0 oldfresh/alone [base]: reach 0/8 (symptom 0/8) prec 0.000 meantok 331 foreign 0/144 leaked 0/0
+coding-cpp-stdlib-v20.1.0 oldfresh/alone [g2d100]: reach 0/8 (symptom 0/8) prec 0.000 meantok 496 foreign 0/214 leaked 0/0
+coding-cpp-stdlib-v20.1.0 oldfresh/alone [g2d130]: reach 0/8 (symptom 0/8) prec 0.000 meantok 490 foreign 0/201 leaked 0/0
+coding-cpp-stdlib-v20.1.0 oldfresh/alone [g3d130]: reach 0/8 (symptom 0/8) prec 0.000 meantok 490 foreign 0/201 leaked 0/0
+coding-cpp-stdlib-v20.1.0 oldfresh/alone [g15d085]: reach 0/8 (symptom 0/8) prec 0.000 meantok 490 foreign 0/216 leaked 0/0
+coding-cpp-stdlib-v20.1.0 inset/alone [base]: reach 11/24 (named 6/8 symptom 0/8 constraint 5/8) prec 0.120 meantok 234 foreign 0/302 leaked 0/4
+coding-cpp-stdlib-v20.1.0 inset/alone [g2d100]: reach 5/24 (named 2/8 symptom 0/8 constraint 3/8) prec 0.030 meantok 483 foreign 0/618 leaked 0/4
+coding-cpp-stdlib-v20.1.0 inset/alone [g2d130]: reach 6/24 (named 3/8 symptom 0/8 constraint 3/8) prec 0.021 meantok 493 foreign 0/615 leaked 0/4
+coding-cpp-stdlib-v20.1.0 inset/alone [g3d130]: reach 6/24 (named 3/8 symptom 0/8 constraint 3/8) prec 0.021 meantok 493 foreign 0/615 leaked 0/4
+coding-cpp-stdlib-v20.1.0 inset/alone [g15d085]: reach 10/24 (named 6/8 symptom 0/8 constraint 4/8) prec 0.050 meantok 454 foreign 0/587 leaked 0/4

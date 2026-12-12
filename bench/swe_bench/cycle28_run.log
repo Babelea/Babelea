@@ -1,0 +1,48 @@
+astropy__astropy-7166 skip
+astropy__astropy-14598 facts=51097 store=51097 active=51097 ingest=11.58s | done elapsed=49.7s
+django__django-16612 facts=64740 store=64740 active=64739 ingest=17.82s | done elapsed=50.2s
+django__django-13109 facts=60883 store=60883 active=60882 ingest=17.20s | done elapsed=51.6s
+django__django-14140 facts=61751 store=61751 active=61750 ingest=14.11s | done elapsed=41.1s
+django__django-13346 facts=61134 store=61134 active=61133 ingest=17.73s | done elapsed=47.6s
+django__django-11815 facts=59487 store=59487 active=59486 ingest=16.33s | done elapsed=50.9s
+django__django-17087 facts=65349 store=65349 active=65348 ingest=15.50s | done elapsed=42.8s
+astropy__astropy-7166 skip
+astropy__astropy-14598 skip
+django__django-16612 skip
+django__django-13109 skip
+django__django-14140 skip
+django__django-13346 skip
+django__django-11815 skip
+django__django-17087 skip
+django__django-12663 facts=60090 store=60090 active=60089 ingest=37.44s | done elapsed=90.6s
+django__django-12708 facts=60124 store=60124 active=60123 ingest=36.56s | done elapsed=85.2s
+django__django-12419 facts=59810 store=59810 active=59809 ingest=33.32s | done elapsed=86.7s
+django__django-15561 facts=63613 store=63613 active=63612 ingest=38.14s | done elapsed=86.3s
+django__django-11163 facts=58657 store=58657 active=58655 ingest=26.04s | done elapsed=100.5s
+django__django-12050 facts=59666 store=59666 active=59665 ingest=42.02s | done elapsed=85.8s
+django__django-15973 facts=64328 store=64328 active=64327 ingest=37.39s | done elapsed=90.5s
+django__django-16493 facts=64636 store=64636 active=64635 ingest=35.65s | done elapsed=64.6s
+django__django-12858 facts=60198 store=60198 active=60197 ingest=33.31s | done elapsed=82.0s
+django__django-15957 facts=64291 store=64291 active=64290 ingest=38.70s | done elapsed=102.6s
+django__django-11179 facts=58667 store=58667 active=58665 ingest=57.79s | done elapsed=105.4s
+django__django-14351 facts=61730 store=61730 active=61729 ingest=36.33s | done elapsed=120.0s
+matplotlib__matplotlib-24870 facts=50523 store=50523 active=50523 ingest=27.85s | done elapsed=98.4s
+matplotlib__matplotlib-23314 facts=50425 store=50425 active=50425 ingest=29.00s | done elapsed=128.1s
+matplotlib__matplotlib-26291 facts=50290 store=50290 active=50290 ingest=37.68s | done elapsed=85.6s
+mwaskom__seaborn-3187 facts=6654 store=6654 active=6654 ingest=2.21s | done elapsed=9.1s
+psf__requests-1766 facts=3803 store=3803 active=3803 ingest=1.40s | done elapsed=5.8s
+pydata__xarray-3305 facts=12169 store=12169 active=12169 ingest=4.53s | done elapsed=19.6s
+pydata__xarray-4075 facts=12722 store=12722 active=12722 ingest=4.95s | done elapsed=16.1s
+pylint-dev__pylint-7080 facts=16653 store=16653 active=16653 ingest=6.51s | done elapsed=33.5s
+pytest-dev__pytest-8399 facts=14032 store=14032 active=14032 ingest=5.07s | done elapsed=21.7s
+scikit-learn__scikit-learn-13135 facts=30866 store=30866 active=30866 ingest=11.96s | done elapsed=47.2s
+scikit-learn__scikit-learn-14983 facts=29072 store=29072 active=29072 ingest=11.96s | done elapsed=38.6s
+sphinx-doc__sphinx-9591 facts=29472 store=29472 active=29472 ingest=30.80s | done elapsed=109.4s
+sphinx-doc__sphinx-9230 facts=29338 store=29338 active=29338 ingest=12.88s | done elapsed=48.9s
+sphinx-doc__sphinx-7454 facts=27419 store=27419 active=27419 ingest=10.05s | done elapsed=45.6s
+sympy__sympy-15349 facts=118174 store=118174 active=118174 ingest=46.27s | done elapsed=129.6s
+sympy__sympy-13091 facts=99292 store=99292 active=99292 ingest=37.57s | done elapsed=103.5s
+sympy__sympy-16886 facts=121600 store=121600 active=121600 ingest=45.44s | done elapsed=124.6s
+sympy__sympy-18189 facts=176471 store=176471 active=176471 ingest=68.86s | done elapsed=136.0s
+sympy__sympy-13551 facts=108477 store=108477 active=108477 ingest=40.82s | done elapsed=88.9s
+sympy__sympy-13615 facts=108704 store=108704 active=108704 ingest=41.25s | done elapsed=119.8s

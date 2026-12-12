@@ -1,0 +1,31 @@
+budget=500
+coding-python-stdlib-v3.12: 49522 statements, 1048783 statement tokens (o200k, titles excluded)
+coding-python-stdlib-v3.12-only store: facts=49522 active=49522 superseded=0 in 4.38s
+coding-python-stdlib-v3.12 queries / coding-python-stdlib-v3.12-only: gold reach 1/8 mean precision 0.017 owner precision 0.090 mean pack tokens 490 foreign facts 0/118 unrelated leaked 0/0
+  symptom: reach 1/8
+  MISS [symptom] pack=14 tok=494 How do I list the names of everything inside a folder in Python?
+  MISS [symptom] pack=17 tok=463 How can I turn a dictionary into JSON text in Python?
+  MISS [symptom] pack=12 tok=500 How do I pick one item at random from a list in Python?
+  MISS [symptom] pack=14 tok=491 How can I get every ordering of a few items in Python?
+  MISS [symptom] pack=18 tok=493 How do I make a web address safe by percent-escaping special characters in Python?
+  MISS [symptom] pack=15 tok=488 How do I compute the average of a bunch of numbers in Python?
+  MISS [symptom] pack=13 tok=495 How can I round a number up to the next whole number in Python?
+prod-only store: facts=20866 active=20701 superseded=165 in 0.96s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=70388 active=70223 superseded=165 in 5.25s
+coding-python-stdlib-v3.12 queries / full-mix: gold reach 1/8 mean precision 0.023 owner precision 0.086 mean pack tokens 490 foreign facts 28/144 unrelated leaked 0/0
+  symptom: reach 1/8
+  MISS [symptom] pack=19 tok=498 How do I list the names of everything inside a folder in Python?
+  MISS [symptom] pack=17 tok=463 How can I turn a dictionary into JSON text in Python?
+  MISS [symptom] pack=20 tok=489 How do I pick one item at random from a list in Python?
+  MISS [symptom] pack=16 tok=500 How can I get every ordering of a few items in Python?
+  MISS [symptom] pack=20 tok=487 How do I make a web address safe by percent-escaping special characters in Python?
+  MISS [symptom] pack=19 tok=491 How do I compute the average of a bunch of numbers in Python?
+  MISS [symptom] pack=17 tok=498 How can I round a number up to the next whole number in Python?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.982 owner precision 0.982 mean pack tokens 150 foreign facts 0/205 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-python-stdlib-v3.12): removed=49522 facts=20866 active=20701
+PROD queries / after coding-python-stdlib-v3.12 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

@@ -1,0 +1,8 @@
+symptom	How do I read rows from a comma-separated file as dictionaries in Python?	csv::DictReader
+symptom	How can I bundle several files into a single compressed archive in Python?	zipfile::ZipFile
+symptom	How do I pause my script for a few seconds in Python?	time::sleep
+symptom	How can I look up a setting passed through the environment in Python?	os::getenv
+symptom	How do I break a block of text into separate lines in Python?	str::splitlines
+symptom	How can I fetch the contents of a web page in Python?	urllib.request::urlopen
+symptom	How do I create a scratch file that cleans itself up in Python?	tempfile::NamedTemporaryFile
+symptom	How can I check that every character in a string is a digit in Python?	str::isdigit

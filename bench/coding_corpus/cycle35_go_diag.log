@@ -1,0 +1,97 @@
+store facts=23017
+[named] cand=4569 seeds=64 gold_rank=Some(3) best_gate=27.0 q=What does fmt.Sprintf do and what does it return?
+    38.9:sort::Variant signature: var Variant { Name: "interface", Path: "zsortinterface.go", Package: "sort", Imports: "", FuncSuffix: "", TypeParam: "", ExtraParam: "", ExtraArg: "", DataType: "Interface", Funcs: template.FuncMap{ "Less": func(name, i, j string) string { return fmt.Sprintf("%s.Less(%s, %s)", name, i, j) }, "Swap": func(name, i, j string) string { return fmt.Sprintf("%s.Swap(%s, %s)", name, i, j) }, }, },.
+    38.9:sort::Variant signature: var Variant { Name: "func", Path: "zsortfunc.go", Package: "sort", Imports: "", FuncSuffix: "_func", TypeParam: "", ExtraParam: "", ExtraArg: "", DataType: "lessSwap", Funcs: template.FuncMap{ "Less": func(name, i, j string) string { return fmt.Sprintf("%s.Less(%s, %s)", name, i, j) }, "Swap": func(name, i, j string) string { return fmt.Sprintf("%s.Swap(%s, %s)", name, i, j) }, }, },.
+    36.4:database/sql/driver::String purpose: String is a ValueConverter that converts its input to a string. If the value is already a string or []byte, it's unchanged. If the value is of another type, conversion to string is done with fmt.Sprintf("%v", v).
+[named] cand=3653 seeds=64 gold_rank=Some(22) best_gate=0.0 q=What does strings.Contains check?
+    15.6:go/build.Context::HasSubdir purpose: HasSubdir reports whether dir is lexically a subdirectory of root, perhaps multiple levels below. It does not try to check whether dir exists. If so, HasSubdir sets rel to a slash-separated path that can be joined to root to produce a path equivalent to dir. If HasSubdir is nil, Import uses an implementation built on filepath.EvalSymlinks.
+    15.6:net/smtp.Client::Noop purpose: Noop sends the NOOP command to the server. It does nothing but check that the connection to the server is okay.
+    15.6:database/sql.Rows::Close purpose: Close closes the Rows, preventing further enumeration. If Rows.Next is called and returns false and there are no further result sets, the Rows are closed automatically and it will suffice to check the result of Rows.Err. Close is idempotent and does not affect the result of Rows.Err.
+[named] cand=4172 seeds=64 gold_rank=Some(23) best_gate=20.8 q=How do I create a new error with errors.New?
+    31.0:log/syslog::NewLogger purpose: NewLogger creates a log.Logger whose output is written to the system log service with the specified priority, a combination of the syslog facility and severity. The logFlag argument is the flag set passed through to log.New to create the Logger.
+    29.9:log/slog.Logger::WithGroup purpose: WithGroup returns a Logger that starts a group, if name is non-empty. The keys of all attributes added to the Logger will be qualified by the given name. (How that qualification happens depends on the Handler.WithGroup method of the Logger's Handler.).
+    27.5:log/slog::Record purpose: A Record holds information about a log event. Copies of a Record share state. Do not modify a Record after handing out a copy to it. Call NewRecord to create a new Record. Use Record.Clone to create a copy with no shared state.
+[named] cand=4514 seeds=64 gold_rank=Some(13) best_gate=17.9 q=What does time.Now return?
+    28.7:time::Since purpose: Since returns the time elapsed since t. It is shorthand for time.Now().Sub(t).
+    28.7:crypto/tls.Config::Time purpose: Time returns the current time as the number of seconds since the epoch. If Time is nil, TLS uses time.Now.
+    28.7:context::WithTimeout purpose: WithTimeout returns WithDeadline(parent, time.Now().Add(timeout)).
+[named] cand=2403 seeds=64 gold_rank=Some(29) best_gate=20.6 q=What does os.Open do to a file?
+    28.8:go/build.Context::OpenFile purpose: OpenFile opens a file (not a directory) for reading. If OpenFile is nil, Import uses os.Open.
+    28.8:debug/pe::Open purpose: Open opens the named file using os.Open and prepares it for use as a PE binary.
+    28.8:debug/macho::Open purpose: Open opens the named file using os.Open and prepares it for use as a Mach-O binary.
+[named] cand=4095 seeds=64 gold_rank=Some(140) best_gate=17.3 q=What does json.Marshal do to a Go value?
+    25.5:encoding/json::MarshalerError purpose: A MarshalerError represents an error from calling a Marshaler.MarshalJSON or encoding.TextMarshaler.MarshalText method.
+    25.5:log/slog.Level::UnmarshalJSON purpose: UnmarshalJSON implements encoding/json.Unmarshaler It accepts any string produced by Level.MarshalJSON, ignoring case. It also accepts numeric offsets that would result in a different string on output. For example, "Error-8" would marshal as "INFO".
+    24.2:fmt::GoStringer purpose: GoStringer is implemented by any value that has a GoString method, which defines the Go syntax for that value. The GoString method is used to print values passed as an operand to a %#v format.
+[named] cand=3671 seeds=64 gold_rank=Some(0) best_gate=0.0 q=What does strconv.Atoi convert?
+    20.4:strconv::Atoi purpose: Atoi is equivalent to ParseInt(s, 10, 0), converted to type int.
+    20.4:strconv::Atoi is a function in package strconv.
+    20.4:strconv::Atoi signature: func Atoi(s string) (int, error).
+[named] cand=2518 seeds=64 gold_rank=Some(2) best_gate=27.7 q=What does context.WithCancel return?
+    32.4:net/http.Transport::CancelRequest is deprecated. Use [Request.WithContext] to create a request with a cancelable context instead. CancelRequest cannot cancel HTTP/2 requests. This may become a no-op in a future release of Go.
+    31.8:context::WithCancelCause purpose: WithCancelCause behaves like WithCancel but returns a CancelCauseFunc instead of a CancelFunc. Calling cancel with a non-nil error (the "cause") records that error in ctx; it can then be retrieved using Cause(ctx). Calling cancel with nil sets the cause to Canceled.
+    31.8:context::WithCancel signature: func WithCancel(parent Context) (ctx Context, cancel CancelFunc).
+[symptom] cand=2119 seeds=64 gold_rank=Some(885) best_gate=17.9 q=How do I read an entire file into memory in Go?
+    28.9:mime/multipart.Reader::ReadForm purpose: ReadForm parses an entire multipart message whose parts have a Content-Disposition of "form-data". It stores up to maxMemory bytes + 10MB (reserved for non-file parts) in memory. File parts which can't be stored in memory will be stored on disk in temporary files. It returns ErrMessageTooLarge if all non-file parts can't be stored in memory.
+    28.0:go/format::Source purpose: Source formats src in canonical gofmt style and returns the result or an (I/O or syntax) error. src is expected to be a syntactically correct Go source file, or a list of Go declarations or statements.
+    24.6:go/types.Package::GoVersion purpose: GoVersion returns the minimum Go version required by this package. If the minimum version is unknown, GoVersion returns the empty string. Individual source files may specify a different minimum Go version, as reported in the go/ast.File.GoVersion field.
+[symptom] cand=3355 seeds=64 gold_rank=None best_gate=17.6 q=How do I sort a slice of integers in Go?
+    28.3:encoding/binary::AppendByteOrder purpose: AppendByteOrder specifies how to append 16-, 32-, or 64-bit unsigned integers into a byte slice.
+    26.8:log/slog.Logger::WithGroup purpose: WithGroup returns a Logger that starts a group, if name is non-empty. The keys of all attributes added to the Logger will be qualified by the given name. (How that qualification happens depends on the Handler.WithGroup method of the Logger's Handler.).
+    23.2:reflect.Value::IsNil purpose: IsNil reports whether its argument v is nil. The argument must be a chan, func, interface, map, pointer, or slice value; if it is not, IsNil panics. Note that IsNil is not always equivalent to a regular comparison with nil in Go. For example, if v was created by calling ValueOf with an uninitialized interface variable i, i==nil will be true but v.IsNil will panic as v will be the zero Value.
+[symptom] cand=1965 seeds=64 gold_rank=Some(17) best_gate=25.2 q=How do I make an HTTP GET request in Go?
+    34.8:net/http::ReadResponse purpose: ReadResponse reads and returns an HTTP response from r. The req parameter optionally specifies the Request that corresponds to this Response. If nil, a GET request is assumed. Clients must call resp.Body.Close when finished reading resp.Body. After that call, clients can inspect resp.Trailer to find key/value pairs included in the response trailer.
+    33.6:net/http.Request::Method purpose: Method specifies the HTTP method (GET, POST, PUT, etc.). For client requests, an empty string means GET.
+    32.3:net/url.URL::RequestURI purpose: RequestURI returns the encoded path?query or opaque?query string that would be used in an HTTP request for u.
+[symptom] cand=1719 seeds=64 gold_rank=None best_gate=11.6 q=How do I split a string by commas in Go?
+    29.9:log/slog.Logger::WithGroup purpose: WithGroup returns a Logger that starts a group, if name is non-empty. The keys of all attributes added to the Logger will be qualified by the given name. (How that qualification happens depends on the Handler.WithGroup method of the Logger's Handler.).
+    28.8:go/types.Package::GoVersion purpose: GoVersion returns the minimum Go version required by this package. If the minimum version is unknown, GoVersion returns the empty string. Individual source files may specify a different minimum Go version, as reported in the go/ast.File.GoVersion field.
+    27.6:go/build/constraint::GoVersion purpose: GoVersion returns the minimum Go version implied by a given build expression. If the expression can be satisfied without any Go version tags, GoVersion returns an empty string.
+[symptom] cand=2471 seeds=64 gold_rank=None best_gate=20.3 q=How do I pause execution for two seconds in Go?
+    25.7:net/http/pprof::Trace purpose: Trace responds with the execution trace in binary form. Tracing lasts for duration specified in seconds GET parameter, or for 1 second if not specified. The package initialization registers it as /debug/pprof/trace.
+    25.7:go/build.Package::EmbedPatterns purpose: //go:embed patterns found in Go source files For example, if a source file says //go:embed a* b.c then the list will contain those two strings as separate entries. (See package embed for more details about //go:embed.).
+    24.2:log/slog.Logger::WithGroup purpose: WithGroup returns a Logger that starts a group, if name is non-empty. The keys of all attributes added to the Logger will be qualified by the given name. (How that qualification happens depends on the Handler.WithGroup method of the Logger's Handler.).
+[symptom] cand=3459 seeds=64 gold_rank=Some(307) best_gate=16.4 q=How do I generate a random integer below 100 in Go?
+    27.0:debug/elf.R_390::GoString signature: func (i R_390) GoString() string.
+    27.0:debug/elf.R_386::GoString signature: func (i R_386) GoString() string.
+    27.0:debug/elf.R_X86_64::GoString signature: func (i R_X86_64) GoString() string.
+[symptom] cand=3825 seeds=64 gold_rank=Some(30) best_gate=22.4 q=How do I compute the SHA-256 hash of some bytes in Go?
+    43.8:crypto/sha512::New512_256 purpose: New512_256 returns a new hash.Hash computing the SHA-512/256 checksum. The Hash also implements encoding.BinaryMarshaler, encoding.BinaryAppender and encoding.BinaryUnmarshaler to marshal and unmarshal the internal state of the hash.
+    38.9:crypto/sha3::Sum256 purpose: Sum256 returns the SHA3-256 hash of data.
+    38.9:crypto/sha3::SHA3 purpose: SHA3 is an instance of a SHA-3 hash. It implements hash.Hash. The zero value is a usable SHA3-256 hash.
+[symptom] cand=3890 seeds=64 gold_rank=Some(0) best_gate=47.0 q=How do I wait for a group of goroutines to finish?
+    57.4:sync::WaitGroup purpose: A WaitGroup is a counting semaphore typically used to wait for a group of goroutines or tasks to finish.
+    42.7:context::CancelFunc purpose: A CancelFunc tells an operation to abandon its work. A CancelFunc does not wait for the work to stop. A CancelFunc may be called by multiple goroutines simultaneously. After the first call, subsequent calls to a CancelFunc do nothing.
+    39.4:log/slog.Logger::WithGroup purpose: WithGroup returns a Logger that starts a group, if name is non-empty. The keys of all attributes added to the Logger will be qualified by the given name. (How that qualification happens depends on the Handler.WithGroup method of the Logger's Handler.).
+[constraint] cand=1808 seeds=64 gold_rank=Some(0) best_gate=36.8 q=Is io/ioutil.ReadFile deprecated in Go?
+    66.3:io/ioutil::ReadFile is deprecated. As of Go 1.16, this function simply calls [os.ReadFile].
+    53.6:io/ioutil::ReadAll is deprecated. As of Go 1.16, this function simply calls [io.ReadAll].
+    53.0:io/ioutil::WriteFile is deprecated. As of Go 1.16, this function simply calls [os.WriteFile].
+[constraint] cand=2581 seeds=64 gold_rank=Some(0) best_gate=21.0 q=Is math/rand.Seed deprecated in Go?
+    47.0:math/rand::Seed purpose: Seed uses the provided seed value to initialize the default Source to a deterministic state. Seed values that have the same remainder when divided by 2³¹-1 generate the same pseudo-random sequence. Seed, unlike the Rand.Seed method, is safe for concurrent use.
+    46.6:math/rand::Seed is deprecated. As of Go 1.20 there is no reason to call Seed with a random value. Programs that call Seed with a known value to get a specific sequence of results should use New(NewSource(seed)) to obtain a local random generator.
+    32.4:math/rand/v2.ChaCha8::Seed is a method of the ChaCha8 type in package math/rand/v2.
+[constraint] cand=1940 seeds=64 gold_rank=Some(256) best_gate=31.0 q=Does sort.Slice guarantee a stable ordering of equal elements?
+    40.0:slices::SortFunc purpose: SortFunc sorts the slice x in ascending order as determined by the cmp function. This sort is not guaranteed to be stable. cmp(a, b) should return a negative number when a < b, a positive number when a > b and zero when a == b or a and b are incomparable in the sense of a strict weak ordering.
+    36.5:sort::Stable purpose: Stable sorts data in ascending order as determined by the Less method, while keeping the original order of equal elements.
+    31.3:slices::SortStableFunc purpose: SortStableFunc sorts the slice x while keeping the original order of equal elements, using cmp to compare elements in the same way as SortFunc.
+[constraint] cand=3112 seeds=64 gold_rank=Some(1) best_gate=28.6 q=What does io.Copy return when it finishes copying?
+    42.1:net/http/httputil.ReverseProxy::BufferPool purpose: BufferPool optionally specifies a buffer pool to get byte slices for use by io.CopyBuffer when copying HTTP response bodies.
+    31.6:io::Copy purpose: Copy copies from src to dst until either EOF is reached on src or an error occurs. It returns the number of bytes copied and the first error encountered while copying, if any.
+    31.2:io::CopyN purpose: CopyN copies n bytes (or until an error) from src to dst. It returns the number of bytes copied and the earliest error encountered while copying. On return, written == n if and only if err == nil.
+[constraint] cand=3470 seeds=64 gold_rank=Some(0) best_gate=23.4 q=What happens when regexp.MustCompile is given an invalid pattern?
+    35.8:regexp::MustCompile purpose: MustCompile is like Compile but panics if the expression cannot be parsed. It simplifies safe initialization of global variables holding compiled regular expressions.
+    35.8:regexp::MustCompilePOSIX is a function in package regexp.
+    35.8:regexp::MustCompilePOSIX purpose: MustCompilePOSIX is like CompilePOSIX but panics if the expression cannot be parsed. It simplifies safe initialization of global variables holding compiled regular expressions.
+[constraint] cand=1343 seeds=64 gold_rank=Some(0) best_gate=29.9 q=Does strings.TrimSpace remove leading and trailing whitespace?
+    55.8:strings::TrimSpace purpose: TrimSpace returns a slice (substring) of the string s, with all leading and trailing white space removed, as defined by Unicode.
+    49.6:bytes::TrimSpace purpose: TrimSpace returns a subslice of s by slicing off all leading and trailing white space, as defined by Unicode.
+    47.0:strings::Fields purpose: Fields splits the string s around each instance of one or more consecutive white space characters, as defined by unicode.IsSpace, returning a slice of substrings of s or an empty slice if s contains only white space. Every element of the returned slice is non-empty. Unlike Split, leading and trailing runs of white space characters are discarded.
+[constraint] cand=3312 seeds=64 gold_rank=None best_gate=30.9 q=What does errors.Is check about an error chain?
+    36.2:io/fs.DirEntry::Info purpose: Info returns the FileInfo for the file or subdirectory described by the entry. The returned FileInfo may be from the time of the original directory read or from the time of the call to Info. If the file has been removed or renamed since the directory read, Info may return an error satisfying errors.Is(err, ErrNotExist). If the entry denotes a symbolic link, Info reports the information about the.
+    27.2:go/parser::ParseDir is deprecated. ParseDir does not consider build tags when associating files with packages. For precise information about the relationship between packages and files, use golang.org/x/tools/go/packages, which can also optionally parse and type-check the files too.
+    27.1:net::ErrClosed purpose: ErrClosed is the error returned by an I/O call on a network connection that has already been closed, or that is closed by another goroutine before the I/O is completed. This may be wrapped in another error, and should normally be tested using errors.Is(err, net.ErrClosed).
+[constraint] cand=3368 seeds=64 gold_rank=Some(2) best_gate=33.3 q=What does time.After return after the duration elapses?
+    46.9:time.Ticker::Reset purpose: Reset stops a ticker and resets its period to the specified duration. The next tick will arrive after the new period elapses. The duration d must be greater than zero; if not, Reset will panic.
+    32.4:time::AfterFunc purpose: AfterFunc waits for the duration to elapse and then calls f in its own goroutine. It returns a Timer that can be used to cancel the call using its Stop method. The returned Timer's C field is not used and will be nil.
+    32.4:time::After purpose: After waits for the duration to elapse and then sends the current time on the returned channel. It is equivalent to NewTimer(d).C.

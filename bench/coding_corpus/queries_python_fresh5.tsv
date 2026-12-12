@@ -1,0 +1,8 @@
+symptom	How can I delete a file from disk in Python?	os::remove
+symptom	How do I write a whole string into a text file in Python?	pathlib.Path::write_text
+symptom	How can I break a piece of text into pieces around a pattern in Python?	re::split
+symptom	How do I reorder the items of a list randomly in place in Python?	random::shuffle
+symptom	How can I find the largest whole number that divides both of two numbers in Python?	math::gcd
+symptom	How do I remove surrounding whitespace from both ends of a piece of text in Python?	str::strip
+symptom	How can I represent a span of time such as three days in Python?	datetime::timedelta
+symptom	How do I rename a file or folder in Python?	os::rename

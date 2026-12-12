@@ -1,0 +1,15 @@
+{"id": "direct-0", "category": "direct", "condition": "babelea", "gold": "Zorba", "model": "inkling-2-mini", "answer": "", "error": "DeepAICodeError: DeepAI Codeから空の回答が返りました。", "seconds": 71.28}
+{"id": "direct-0", "category": "direct", "condition": "raw", "gold": "Zorba", "model": "inkling-2-mini", "answer": "", "error": "DeepAICodeError: DeepAI Codeから空の回答が返りました。", "seconds": 71.29}
+{"id": "direct-1", "category": "direct", "condition": "babelea", "gold": "Yalba", "model": "inkling-2-mini", "answer": "Snack6", "error": "", "seconds": 81.4}
+{"id": "direct-0", "category": "direct", "condition": "none", "gold": "Zorba", "model": "inkling-2-mini", "answer": "Unknown", "error": "", "seconds": 157.18}
+{"id": "direct-1", "category": "direct", "condition": "raw", "gold": "Yalba", "model": "inkling-2-mini", "answer": "", "error": "DeepAICodeError: DeepAI Codeから空の回答が返りました。", "seconds": 158.99}
+{"id": "direct-1", "category": "direct", "condition": "none", "gold": "Yalba", "model": "inkling-2-mini", "answer": "Unknown", "error": "", "seconds": 165.68}
+{"id": "direct-2", "category": "direct", "condition": "raw", "gold": "Xenra", "model": "inkling-2-mini", "answer": "Xenra", "error": "", "seconds": 173.66}
+{"id": "direct-2", "category": "direct", "condition": "none", "gold": "Xenra", "model": "inkling-2-mini", "answer": "I don't know.", "error": "", "seconds": 181.15}
+{"id": "direct-2", "category": "direct", "condition": "babelea", "gold": "Xenra", "model": "inkling-2-mini", "answer": "", "error": "DeepAICodeError: DeepAI Codeから空の回答が返りました。", "seconds": 233.45}
+{"id": "direct-3", "category": "direct", "condition": "babelea", "gold": "Wilto", "model": "inkling-2-mini", "answer": "", "error": "DeepAICodeError: DeepAI Codeから空の回答が返りました。", "seconds": 253.45}
+{"id": "direct-3", "category": "direct", "condition": "none", "gold": "Wilto", "model": "inkling-2-mini", "answer": "Cannot be determined from the given evidence.", "error": "", "seconds": 260.94}
+{"id": "direct-3", "category": "direct", "condition": "raw", "gold": "Wilto", "model": "inkling-2-mini", "answer": "", "error": "DeepAICodeError: DeepAI Codeから空の回答が返りました。", "seconds": 307.17}
+{"id": "direct-4", "category": "direct", "condition": "babelea", "gold": "Vamra", "model": "inkling-2-mini", "answer": "", "error": "DeepAICodeError: DeepAI Codeから空の回答が返りました。", "seconds": 334.18}
+{"id": "direct-4", "category": "direct", "condition": "none", "gold": "Vamra", "model": "inkling-2-mini", "answer": "Unknown", "error": "", "seconds": 368.33}
+{"id": "direct-4", "category": "direct", "condition": "raw", "gold": "Vamra", "model": "inkling-2-mini", "answer": "", "error": "DeepAICodeError: DeepAI Codeから空の回答が返りました。", "seconds": 380.65}

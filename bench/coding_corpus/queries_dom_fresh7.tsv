@@ -1,0 +1,8 @@
+named	What does the click method on an HTMLDivElement do?	HTMLDivElement::click
+named	What arguments does CanvasRenderingContext2D.fillRect take?	CanvasRenderingContext2D::fillRect
+named	What does Element.querySelector return when no descendant matches?	Element::querySelector
+named	What does the classList property of an HTMLElement return?	HTMLElement::classList
+named	What does HTMLInputElement.focus do to keyboard input?	HTMLInputElement::focus
+named	What does AudioContext.createOscillator return?	AudioContext::createOscillator
+named	Is the textContent property of an HTMLElement writable?	HTMLElement::textContent
+named	What does the style property of an HTMLElement return?	HTMLElement::style

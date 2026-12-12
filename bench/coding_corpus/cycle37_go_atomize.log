@@ -1,0 +1,26 @@
+{
+  "patch": "coding-go-std-v1.27.5",
+  "source": "golang/go src/ (BSD-3-Clause)",
+  "version": "v1.27.5",
+  "target": {
+    "goos": "linux",
+    "goarch": "amd64"
+  },
+  "facts": 23164,
+  "facts_sha256": "f5a9253d536f6ddd823d468cc85731d224f27ddc20e127a132f0ef065076cfff",
+  "stats": {
+    "files": 1393,
+    "files_used": 1149,
+    "skipped_build_tags": 244,
+    "subjects": 8642,
+    "purpose": 5933,
+    "package_purpose": 147,
+    "deprecated": 128
+  },
+  "kinds": {
+    "purpose": 5933,
+    "kind": 8548,
+    "signature": 8555,
+    "deprecated": 128
+  }
+}

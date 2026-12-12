@@ -1,0 +1,27 @@
+budget=500
+coding-ts-dom-v7.0.2: 36107 statements, 756242 statement tokens (o200k, titles excluded)
+coding-ts-dom-v7.0.2-only store: facts=36107 active=36107 superseded=0 in 7.73s
+coding-ts-dom-v7.0.2 queries / coding-ts-dom-v7.0.2-only: gold reach 3/8 mean precision 0.134 owner precision 0.675 mean pack tokens 397 foreign facts 0/99 unrelated leaked 0/0
+  named: reach 3/8
+  MISS [named] pack=13 tok=411 What does the click method on an HTMLDivElement do?
+  MISS [named] pack=11 tok=316 What does the classList property of an HTMLElement return?
+  MISS [named] pack=13 tok=486 What does HTMLInputElement.focus do to keyboard input?
+  MISS [named] pack=12 tok=485 What does AudioContext.createOscillator return?
+  MISS [named] pack=15 tok=406 Is the textContent property of an HTMLElement writable?
+prod-only store: facts=20866 active=20701 superseded=165 in 2.00s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=56973 active=56808 superseded=165 in 9.52s
+coding-ts-dom-v7.0.2 queries / full-mix: gold reach 3/8 mean precision 0.132 owner precision 0.685 mean pack tokens 368 foreign facts 5/114 unrelated leaked 0/0
+  named: reach 3/8
+  MISS [named] pack=13 tok=339 What does the click method on an HTMLDivElement do?
+  MISS [named] pack=11 tok=256 What does the classList property of an HTMLElement return?
+  MISS [named] pack=17 tok=498 What does HTMLInputElement.focus do to keyboard input?
+  MISS [named] pack=13 tok=468 What does AudioContext.createOscillator return?
+  MISS [named] pack=15 tok=322 Is the textContent property of an HTMLElement writable?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.985 owner precision 0.985 mean pack tokens 146 foreign facts 0/200 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-ts-dom-v7.0.2): removed=36107 facts=20866 active=20701
+PROD queries / after coding-ts-dom-v7.0.2 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

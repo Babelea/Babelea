@@ -1,0 +1,37 @@
+== bench/coding_corpus/cycle40_phase3_fullmix.log
+PROD/prod-only [base]: reach 15/16 prec 0.991 foreign 0/209
+PROD/prod-only [adoptW1.25]: reach 15/16 prec 0.991 foreign 0/209
+PROD/prod-only [adoptW1.5]: reach 15/16 prec 0.991 foreign 0/209
+PROD/prod-only [adoptW2.0]: reach 15/16 prec 0.991 foreign 0/209
+PROD/prod-only [forceA1.25W1.25]: reach 15/16 prec 0.832 foreign 0/195
+PROD/prod-only [word2.0]: reach 15/16 prec 0.795 foreign 0/188
+PROD/fullmix [base]: reach 15/16 prec 0.981 foreign 0/203
+PROD/fullmix [adoptW1.25]: reach 15/16 prec 0.981 foreign 0/203
+PROD/fullmix [adoptW1.5]: reach 15/16 prec 0.981 foreign 0/203
+PROD/fullmix [adoptW2.0]: reach 15/16 prec 0.981 foreign 0/203
+PROD/fullmix [forceA1.25W1.25]: reach 15/16 prec 0.669 foreign 95/267
+PROD/fullmix [word2.0]: reach 15/16 prec 0.612 foreign 94/281
+allfresh fullmix adoptW1.25 30/112 prec~0.033 foreign 893/1906 leaked 0
+allfresh fullmix adoptW1.5 31/112 prec~0.035 foreign 909/1885 leaked 0
+allfresh fullmix adoptW2.0 31/112 prec~0.035 foreign 907/1877 leaked 0
+allfresh fullmix base 19/112 prec~0.021 foreign 875/2037 leaked 0
+allfresh fullmix forceA1.25W1.25 31/112 prec~0.034 foreign 1075/1725 leaked 0
+allfresh fullmix word2.0 32/112 prec~0.036 foreign 1152/1716 leaked 0
+inset fullmix adoptW1.25 115/168 prec~0.157 foreign 1351/3027 leaked 16
+inset fullmix adoptW1.5 109/168 prec~0.150 foreign 1356/2986 leaked 16
+inset fullmix adoptW2.0 108/168 prec~0.149 foreign 1361/2968 leaked 16
+inset fullmix base 116/168 prec~0.169 foreign 1184/3026 leaked 16
+inset fullmix forceA1.25W1.25 118/168 prec~0.121 foreign 1682/3093 leaked 16
+inset fullmix word2.0 106/168 prec~0.109 foreign 1818/3093 leaked 16
+newfresh fullmix adoptW1.25 17/56 prec~0.034 foreign 430/928 leaked 0
+newfresh fullmix adoptW1.5 17/56 prec~0.035 foreign 439/910 leaked 0
+newfresh fullmix adoptW2.0 17/56 prec~0.035 foreign 441/906 leaked 0
+newfresh fullmix base 10/56 prec~0.015 foreign 471/1025 leaked 0
+newfresh fullmix forceA1.25W1.25 17/56 prec~0.034 foreign 515/857 leaked 0
+newfresh fullmix word2.0 17/56 prec~0.034 foreign 563/849 leaked 0
+oldfresh fullmix adoptW1.25 13/56 prec~0.033 foreign 463/978 leaked 0
+oldfresh fullmix adoptW1.5 14/56 prec~0.036 foreign 470/975 leaked 0
+oldfresh fullmix adoptW2.0 14/56 prec~0.036 foreign 466/971 leaked 0
+oldfresh fullmix base 9/56 prec~0.028 foreign 404/1012 leaked 0
+oldfresh fullmix forceA1.25W1.25 14/56 prec~0.034 foreign 560/868 leaked 0
+oldfresh fullmix word2.0 15/56 prec~0.039 foreign 589/867 leaked 0

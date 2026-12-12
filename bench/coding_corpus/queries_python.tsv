@@ -1,0 +1,28 @@
+named	What does json.loads do and what does it return?	json::loads
+named	How do I join path components with os.path.join?	os.path::join
+named	What does collections.defaultdict do when a key is missing?	collections::defaultdict
+named	What arguments does re.sub take?	re::sub
+named	What does functools.lru_cache do to a function?	functools::lru_cache
+named	How do I create a directory with pathlib.Path.mkdir?	pathlib.Path::mkdir
+named	What does subprocess.run return?	subprocess::run
+named	What does str.join do with a list of strings?	str::join
+symptom	How do I parse a JSON string into a Python object?	json::loads
+symptom	How can I count how many times each word appears in a list?	collections::Counter
+symptom	How do I copy a file to another location in Python?	shutil::copy
+symptom	How do I get the current date and time in Python?	datetime.datetime::now
+symptom	How can I find all email addresses in a text using a regular expression?	re::findall
+symptom	How do I generate a random integer between 1 and 10 inclusive?	random::randint
+symptom	How do I encode bytes as a base64 string in Python?	base64::b64encode
+symptom	How can I make a deep copy of a nested list?	copy::deepcopy
+constraint	What does dict.get return when the key is missing?	dict::get
+constraint	What happens when list.pop is called on an empty list?	list::pop
+constraint	Does random.randint include both endpoints of the range?	random::randint
+constraint	What does os.path.exists return for a broken symbolic link?	os.path::exists
+constraint	What happens when str.index cannot find the substring?	str::index
+constraint	Is datetime.datetime.utcnow deprecated in Python?	datetime.datetime::utcnow
+constraint	What does math.floor return for a negative number?	math::floor
+constraint	Does re.match search anywhere in the string or only at the beginning?	re::match
+unrelated	How do I bake a chocolate cake?	
+unrelated	What is the capital of France?	
+unrelated	How can I improve my credit score?	
+unrelated	Who wrote the novel Pride and Prejudice?	

@@ -1,0 +1,31 @@
+budget=500
+coding-c-musl-v1.2.5: 10652 statements, 185865 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=10652 active=10652 superseded=0 in 0.93s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 1/8 mean precision 0.050 owner precision 0.050 mean pack tokens 84 foreign facts 0/34 unrelated leaked 0/0
+  symptom: reach 1/8
+  MISS [symptom] pack=3 tok=55 How do I convert epoch seconds into broken-down local time in C?
+  MISS [symptom] pack=3 tok=53 How can I convert epoch seconds into broken-down UTC time in C?
+  MISS [symptom] pack=7 tok=149 How do I read the next entry name from an open directory in C?
+  MISS [symptom] pack=8 tok=165 How can I get the current locale formatting conventions in C?
+  MISS [symptom] pack=3 tok=55 How can I look up a user account record by login name in C?
+  MISS [symptom] pack=2 tok=44 How do I terminate a program immediately without flushing stdio buffers in C?
+  MISS [symptom] pack=3 tok=68 How can I save a jump point that also saves the signal mask in C?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.00s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=31518 active=31353 superseded=165 in 2.26s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 1/8 mean precision 0.031 owner precision 0.031 mean pack tokens 110 foreign facts 10/50 unrelated leaked 0/0
+  symptom: reach 1/8
+  MISS [symptom] pack=4 tok=73 How do I convert epoch seconds into broken-down local time in C?
+  MISS [symptom] pack=4 tok=60 How can I convert epoch seconds into broken-down UTC time in C?
+  MISS [symptom] pack=13 tok=254 How do I read the next entry name from an open directory in C?
+  MISS [symptom] pack=11 tok=176 How can I get the current locale formatting conventions in C?
+  MISS [symptom] pack=3 tok=55 How can I look up a user account record by login name in C?
+  MISS [symptom] pack=4 tok=79 How do I terminate a program immediately without flushing stdio buffers in C?
+  MISS [symptom] pack=3 tok=68 How can I save a jump point that also saves the signal mask in C?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 154 foreign facts 0/210 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=10652 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

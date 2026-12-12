@@ -1,0 +1,8 @@
+symptom	How can I check whether a map already holds a given key in Rust?	HashMap::contains_key
+symptom	How do I test whether an optional value is empty in Rust?	Option::is_none
+symptom	How can I count how many items a sequence produces in Rust?	Iterator::count
+symptom	How do I load the raw bytes of a file into memory in Rust?	fs::read
+symptom	How can I get the file extension part of a path in Rust?	Path::extension
+symptom	How do I check whether a fallible operation succeeded without unwrapping it in Rust?	Result::is_ok
+symptom	How can I convert a piece of text to all capital letters in Rust?	str::to_uppercase
+symptom	How do I get the final item produced by a sequence in Rust?	Iterator::last

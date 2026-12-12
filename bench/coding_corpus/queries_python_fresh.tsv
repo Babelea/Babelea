@@ -1,0 +1,8 @@
+symptom	How do I run an external command and capture its output in Python?	subprocess::run
+symptom	How can I escape special characters so text is safe to put in HTML?	html::escape
+symptom	How do I list all files matching a pattern like *.txt in a directory?	glob::glob
+symptom	How can I safely evaluate a string containing a Python literal without using eval?	ast::literal_eval
+symptom	How do I compute the SHA-256 hash of some bytes?	hashlib::sha256
+symptom	How can I parse command line arguments for my script?	argparse::ArgumentParser
+symptom	How do I measure how much time a piece of code takes to run?	time::perf_counter
+symptom	How can I flatten a list of lists into a single list?	itertools::chain

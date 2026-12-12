@@ -1,0 +1,118 @@
+== coding-ts-es-v7.0.2 alone facts=6145
+coding-ts-es-v7.0.2 oldfresh/alone gold-rank/base: n=8 in_pack 5 gold_in_seeds 5 bridge_only 3 absent 0 median_best_rank 15
+coding-ts-es-v7.0.2 newfresh/alone gold-rank/base: n=8 in_pack 4 gold_in_seeds 6 bridge_only 2 absent 0 median_best_rank 26
+coding-ts-es-v7.0.2 newfresh/alone/w075 gold-rank/base: n=8 in_pack 3 gold_in_seeds 6 bridge_only 2 absent 0 median_best_rank 33
+coding-ts-es-v7.0.2 oldfresh/alone [w125]: reach 5/8 (symptom 5/8) prec 0.088 meantok 492 foreign 0/107 leaked 0/0
+coding-ts-es-v7.0.2 oldfresh/alone [w075]: reach 5/8 (symptom 5/8) prec 0.057 meantok 491 foreign 0/121 leaked 0/0
+coding-ts-es-v7.0.2 newfresh/alone [w125]: reach 4/8 (symptom 4/8) prec 0.089 meantok 444 foreign 0/99 leaked 0/0
+coding-ts-es-v7.0.2 newfresh/alone [w075]: reach 3/8 (symptom 3/8) prec 0.053 meantok 494 foreign 0/123 leaked 0/0
+coding-ts-es-v7.0.2 inset/alone [w125]: reach 24/24 (named 8/8 symptom 8/8 constraint 8/8) prec 0.573 meantok 356 foreign 0/272 leaked 0/4
+coding-ts-es-v7.0.2 inset/alone [w075]: reach 24/24 (named 8/8 symptom 8/8 constraint 8/8) prec 0.570 meantok 357 foreign 0/276 leaked 0/4
+== coding-ts-dom-v7.0.2 alone facts=30229
+coding-ts-dom-v7.0.2 oldfresh/alone gold-rank/base: n=8 in_pack 6 gold_in_seeds 8 bridge_only 0 absent 0 median_best_rank 12
+coding-ts-dom-v7.0.2 newfresh/alone gold-rank/base: n=8 in_pack 2 gold_in_seeds 2 bridge_only 5 absent 1 median_best_rank 1423
+coding-ts-dom-v7.0.2 newfresh/alone/w075 gold-rank/base: n=8 in_pack 2 gold_in_seeds 2 bridge_only 6 absent 0 median_best_rank 1390
+coding-ts-dom-v7.0.2 oldfresh/alone [w125]: reach 6/8 (symptom 6/8) prec 0.083 meantok 494 foreign 0/110 leaked 0/0
+coding-ts-dom-v7.0.2 oldfresh/alone [w075]: reach 6/8 (symptom 6/8) prec 0.077 meantok 499 foreign 0/106 leaked 0/0
+coding-ts-dom-v7.0.2 newfresh/alone [w125]: reach 2/8 (symptom 2/8) prec 0.025 meantok 496 foreign 0/107 leaked 0/0
+coding-ts-dom-v7.0.2 newfresh/alone [w075]: reach 2/8 (symptom 2/8) prec 0.036 meantok 496 foreign 0/103 leaked 0/0
+coding-ts-dom-v7.0.2 inset/alone [w125]: reach 21/24 (named 7/8 symptom 7/8 constraint 7/8) prec 0.211 meantok 436 foreign 0/336 leaked 1/4
+coding-ts-dom-v7.0.2 inset/alone [w075]: reach 21/24 (named 7/8 symptom 7/8 constraint 7/8) prec 0.247 meantok 420 foreign 0/320 leaked 1/4
+== coding-rust-std-v1.100.1 alone facts=17585
+coding-rust-std-v1.100.1 oldfresh/alone gold-rank/base: n=8 in_pack 2 gold_in_seeds 4 bridge_only 4 absent 0 median_best_rank 468
+coding-rust-std-v1.100.1 newfresh/alone gold-rank/base: n=8 in_pack 2 gold_in_seeds 2 bridge_only 6 absent 0 median_best_rank 1949
+coding-rust-std-v1.100.1 newfresh/alone/w075 gold-rank/base: n=8 in_pack 2 gold_in_seeds 3 bridge_only 5 absent 0 median_best_rank 1898
+coding-rust-std-v1.100.1 oldfresh/alone [w125]: reach 2/8 (symptom 2/8) prec 0.045 meantok 487 foreign 0/103 leaked 0/0
+coding-rust-std-v1.100.1 oldfresh/alone [w075]: reach 2/8 (symptom 2/8) prec 0.043 meantok 488 foreign 0/105 leaked 0/0
+coding-rust-std-v1.100.1 newfresh/alone [w125]: reach 2/8 (symptom 2/8) prec 0.017 meantok 494 foreign 0/101 leaked 0/0
+coding-rust-std-v1.100.1 newfresh/alone [w075]: reach 2/8 (symptom 2/8) prec 0.017 meantok 497 foreign 0/102 leaked 0/0
+coding-rust-std-v1.100.1 inset/alone [w125]: reach 17/24 (named 8/8 symptom 2/8 constraint 7/8) prec 0.300 meantok 393 foreign 0/252 leaked 0/4
+coding-rust-std-v1.100.1 inset/alone [w075]: reach 17/24 (named 8/8 symptom 2/8 constraint 7/8) prec 0.317 meantok 394 foreign 0/263 leaked 0/4
+== coding-python-stdlib-v3.12 alone facts=49156
+coding-python-stdlib-v3.12 oldfresh/alone gold-rank/base: n=8 in_pack 2 gold_in_seeds 3 bridge_only 3 absent 2 median_best_rank 7866
+coding-python-stdlib-v3.12 newfresh/alone gold-rank/base: n=8 in_pack 1 gold_in_seeds 3 bridge_only 3 absent 2 median_best_rank 91
+coding-python-stdlib-v3.12 newfresh/alone/w075 gold-rank/base: n=8 in_pack 0 gold_in_seeds 2 bridge_only 4 absent 2 median_best_rank 2452
+coding-python-stdlib-v3.12 oldfresh/alone [w125]: reach 2/8 (symptom 2/8) prec 0.021 meantok 495 foreign 0/138 leaked 0/0
+coding-python-stdlib-v3.12 oldfresh/alone [w075]: reach 1/8 (symptom 1/8) prec 0.007 meantok 497 foreign 0/139 leaked 0/0
+coding-python-stdlib-v3.12 newfresh/alone [w125]: reach 1/8 (symptom 1/8) prec 0.008 meantok 496 foreign 0/124 leaked 0/0
+coding-python-stdlib-v3.12 newfresh/alone [w075]: reach 0/8 (symptom 0/8) prec 0.000 meantok 497 foreign 0/127 leaked 0/0
+coding-python-stdlib-v3.12 inset/alone [w125]: reach 17/24 (named 8/8 symptom 2/8 constraint 7/8) prec 0.117 meantok 448 foreign 0/385 leaked 0/4
+coding-python-stdlib-v3.12 inset/alone [w075]: reach 16/24 (named 7/8 symptom 2/8 constraint 7/8) prec 0.108 meantok 442 foreign 0/375 leaked 0/4
+== coding-go-std-v1.27.5 alone facts=23017
+coding-go-std-v1.27.5 oldfresh/alone gold-rank/base: n=8 in_pack 3 gold_in_seeds 3 bridge_only 2 absent 3 median_best_rank 7
+coding-go-std-v1.27.5 newfresh/alone gold-rank/base: n=8 in_pack 2 gold_in_seeds 3 bridge_only 4 absent 1 median_best_rank 111
+coding-go-std-v1.27.5 newfresh/alone/w075 gold-rank/base: n=8 in_pack 1 gold_in_seeds 1 bridge_only 5 absent 2 median_best_rank 1460
+coding-go-std-v1.27.5 oldfresh/alone [w125]: reach 3/8 (symptom 3/8) prec 0.059 meantok 494 foreign 0/110 leaked 0/0
+coding-go-std-v1.27.5 oldfresh/alone [w075]: reach 1/8 (symptom 1/8) prec 0.028 meantok 495 foreign 0/121 leaked 0/0
+coding-go-std-v1.27.5 newfresh/alone [w125]: reach 2/8 (symptom 2/8) prec 0.022 meantok 494 foreign 0/108 leaked 0/0
+coding-go-std-v1.27.5 newfresh/alone [w075]: reach 1/8 (symptom 1/8) prec 0.007 meantok 494 foreign 0/128 leaked 0/0
+coding-go-std-v1.27.5 inset/alone [w125]: reach 17/24 (named 8/8 symptom 2/8 constraint 7/8) prec 0.151 meantok 494 foreign 0/321 leaked 1/4
+coding-go-std-v1.27.5 inset/alone [w075]: reach 17/24 (named 8/8 symptom 1/8 constraint 8/8) prec 0.150 meantok 494 foreign 0/362 leaked 1/4
+== coding-java-std-v21-ga alone facts=27934
+coding-java-std-v21-ga oldfresh/alone gold-rank/base: n=8 in_pack 1 gold_in_seeds 1 bridge_only 2 absent 5 median_best_rank 878
+coding-java-std-v21-ga newfresh/alone gold-rank/base: n=8 in_pack 0 gold_in_seeds 1 bridge_only 1 absent 6 median_best_rank 1210
+coding-java-std-v21-ga newfresh/alone/w075 gold-rank/base: n=8 in_pack 0 gold_in_seeds 0 bridge_only 2 absent 6 median_best_rank 1712
+coding-java-std-v21-ga oldfresh/alone [w125]: reach 1/8 (symptom 1/8) prec 0.015 meantok 223 foreign 0/79 leaked 0/0
+coding-java-std-v21-ga oldfresh/alone [w075]: reach 1/8 (symptom 1/8) prec 0.015 meantok 248 foreign 0/85 leaked 0/0
+coding-java-std-v21-ga newfresh/alone [w125]: reach 0/8 (symptom 0/8) prec 0.000 meantok 118 foreign 0/39 leaked 0/0
+coding-java-std-v21-ga newfresh/alone [w075]: reach 0/8 (symptom 0/8) prec 0.000 meantok 120 foreign 0/39 leaked 0/0
+coding-java-std-v21-ga inset/alone [w125]: reach 14/24 (named 8/8 symptom 1/8 constraint 5/8) prec 0.128 meantok 225 foreign 0/246 leaked 0/4
+coding-java-std-v21-ga inset/alone [w075]: reach 14/24 (named 8/8 symptom 1/8 constraint 5/8) prec 0.125 meantok 229 foreign 0/251 leaked 0/4
+== coding-cpp-stdlib-v20.1.0 alone facts=12915
+coding-cpp-stdlib-v20.1.0 oldfresh/alone gold-rank/base: n=8 in_pack 0 gold_in_seeds 0 bridge_only 4 absent 4 median_best_rank 1091
+coding-cpp-stdlib-v20.1.0 newfresh/alone gold-rank/base: n=8 in_pack 0 gold_in_seeds 1 bridge_only 4 absent 3 median_best_rank 617
+coding-cpp-stdlib-v20.1.0 newfresh/alone/w075 gold-rank/base: n=8 in_pack 0 gold_in_seeds 1 bridge_only 4 absent 3 median_best_rank 617
+coding-cpp-stdlib-v20.1.0 oldfresh/alone [w125]: reach 0/8 (symptom 0/8) prec 0.000 meantok 307 foreign 0/132 leaked 0/0
+coding-cpp-stdlib-v20.1.0 oldfresh/alone [w075]: reach 0/8 (symptom 0/8) prec 0.000 meantok 307 foreign 0/132 leaked 0/0
+coding-cpp-stdlib-v20.1.0 newfresh/alone [w125]: reach 0/8 (symptom 0/8) prec 0.000 meantok 331 foreign 0/144 leaked 0/0
+coding-cpp-stdlib-v20.1.0 newfresh/alone [w075]: reach 0/8 (symptom 0/8) prec 0.000 meantok 331 foreign 0/144 leaked 0/0
+coding-cpp-stdlib-v20.1.0 inset/alone [w125]: reach 11/24 (named 6/8 symptom 0/8 constraint 5/8) prec 0.120 meantok 234 foreign 0/302 leaked 0/4
+coding-cpp-stdlib-v20.1.0 inset/alone [w075]: reach 11/24 (named 6/8 symptom 0/8 constraint 5/8) prec 0.120 meantok 234 foreign 0/302 leaked 0/4
+== prod-only facts=20866
+PROD/prod-only [w125]: reach 15/16 prec 0.991 foreign 0/209
+PROD/prod-only [w075]: reach 15/16 prec 0.991 foreign 0/209
+== full-mix facts=187847
+coding-ts-es-v7.0.2 oldfresh/fullmix [w125]: reach 3/8 (symptom 3/8) prec 0.040 meantok 494 foreign 86/119 leaked 0/0
+coding-ts-es-v7.0.2 oldfresh/fullmix [w075]: reach 1/8 (symptom 1/8) prec 0.007 meantok 496 foreign 106/152 leaked 0/0
+coding-ts-es-v7.0.2 newfresh/fullmix [w125]: reach 2/8 (symptom 2/8) prec 0.043 meantok 496 foreign 86/101 leaked 0/0
+coding-ts-es-v7.0.2 newfresh/fullmix [w075]: reach 2/8 (symptom 2/8) prec 0.036 meantok 498 foreign 97/111 leaked 0/0
+coding-ts-es-v7.0.2 inset/fullmix [w125]: reach 23/24 (named 8/8 symptom 8/8 constraint 7/8) prec 0.331 meantok 433 foreign 218/407 leaked 2/4
+coding-ts-es-v7.0.2 inset/fullmix [w075]: reach 23/24 (named 8/8 symptom 8/8 constraint 7/8) prec 0.356 meantok 427 foreign 196/429 leaked 2/4
+coding-ts-dom-v7.0.2 oldfresh/fullmix [w125]: reach 7/8 (symptom 7/8) prec 0.108 meantok 494 foreign 24/139 leaked 0/0
+coding-ts-dom-v7.0.2 oldfresh/fullmix [w075]: reach 6/8 (symptom 6/8) prec 0.070 meantok 497 foreign 69/157 leaked 0/0
+coding-ts-dom-v7.0.2 newfresh/fullmix [w125]: reach 2/8 (symptom 2/8) prec 0.025 meantok 497 foreign 25/129 leaked 0/0
+coding-ts-dom-v7.0.2 newfresh/fullmix [w075]: reach 2/8 (symptom 2/8) prec 0.020 meantok 497 foreign 39/121 leaked 0/0
+coding-ts-dom-v7.0.2 inset/fullmix [w125]: reach 21/24 (named 7/8 symptom 7/8 constraint 7/8) prec 0.189 meantok 431 foreign 115/410 leaked 2/4
+coding-ts-dom-v7.0.2 inset/fullmix [w075]: reach 21/24 (named 7/8 symptom 7/8 constraint 7/8) prec 0.187 meantok 438 foreign 111/415 leaked 2/4
+coding-rust-std-v1.100.1 oldfresh/fullmix [w125]: reach 2/8 (symptom 2/8) prec 0.035 meantok 496 foreign 83/113 leaked 0/0
+coding-rust-std-v1.100.1 oldfresh/fullmix [w075]: reach 1/8 (symptom 1/8) prec 0.013 meantok 498 foreign 88/117 leaked 0/0
+coding-rust-std-v1.100.1 newfresh/fullmix [w125]: reach 2/8 (symptom 2/8) prec 0.018 meantok 496 foreign 88/106 leaked 0/0
+coding-rust-std-v1.100.1 newfresh/fullmix [w075]: reach 2/8 (symptom 2/8) prec 0.017 meantok 496 foreign 74/107 leaked 0/0
+coding-rust-std-v1.100.1 inset/fullmix [w125]: reach 17/24 (named 8/8 symptom 2/8 constraint 7/8) prec 0.238 meantok 433 foreign 193/387 leaked 2/4
+coding-rust-std-v1.100.1 inset/fullmix [w075]: reach 17/24 (named 8/8 symptom 2/8 constraint 7/8) prec 0.252 meantok 430 foreign 167/377 leaked 2/4
+coding-python-stdlib-v3.12 oldfresh/fullmix [w125]: reach 1/8 (symptom 1/8) prec 0.007 meantok 497 foreign 75/122 leaked 0/0
+coding-python-stdlib-v3.12 oldfresh/fullmix [w075]: reach 1/8 (symptom 1/8) prec 0.008 meantok 497 foreign 51/131 leaked 0/0
+coding-python-stdlib-v3.12 newfresh/fullmix [w125]: reach 0/8 (symptom 0/8) prec 0.000 meantok 496 foreign 65/101 leaked 0/0
+coding-python-stdlib-v3.12 newfresh/fullmix [w075]: reach 0/8 (symptom 0/8) prec 0.000 meantok 495 foreign 52/104 leaked 0/0
+coding-python-stdlib-v3.12 inset/fullmix [w125]: reach 14/24 (named 7/8 symptom 2/8 constraint 5/8) prec 0.068 meantok 494 foreign 233/446 leaked 2/4
+coding-python-stdlib-v3.12 inset/fullmix [w075]: reach 13/24 (named 6/8 symptom 1/8 constraint 6/8) prec 0.073 meantok 482 foreign 239/434 leaked 2/4
+coding-go-std-v1.27.5 oldfresh/fullmix [w125]: reach 3/8 (symptom 3/8) prec 0.030 meantok 495 foreign 23/120 leaked 0/0
+coding-go-std-v1.27.5 oldfresh/fullmix [w075]: reach 1/8 (symptom 1/8) prec 0.007 meantok 496 foreign 15/146 leaked 0/0
+coding-go-std-v1.27.5 newfresh/fullmix [w125]: reach 2/8 (symptom 2/8) prec 0.027 meantok 496 foreign 46/134 leaked 0/0
+coding-go-std-v1.27.5 newfresh/fullmix [w075]: reach 1/8 (symptom 1/8) prec 0.006 meantok 497 foreign 20/146 leaked 0/0
+coding-go-std-v1.27.5 inset/fullmix [w125]: reach 15/24 (named 7/8 symptom 1/8 constraint 7/8) prec 0.109 meantok 494 foreign 145/454 leaked 2/4
+coding-go-std-v1.27.5 inset/fullmix [w075]: reach 17/24 (named 8/8 symptom 1/8 constraint 8/8) prec 0.129 meantok 494 foreign 85/457 leaked 2/4
+coding-java-std-v21-ga oldfresh/fullmix [w125]: reach 1/8 (symptom 1/8) prec 0.015 meantok 497 foreign 115/129 leaked 0/0
+coding-java-std-v21-ga oldfresh/fullmix [w075]: reach 0/8 (symptom 0/8) prec 0.000 meantok 496 foreign 118/136 leaked 0/0
+coding-java-std-v21-ga newfresh/fullmix [w125]: reach 0/8 (symptom 0/8) prec 0.000 meantok 497 foreign 120/122 leaked 0/0
+coding-java-std-v21-ga newfresh/fullmix [w075]: reach 0/8 (symptom 0/8) prec 0.000 meantok 497 foreign 112/129 leaked 0/0
+coding-java-std-v21-ga inset/fullmix [w125]: reach 13/24 (named 8/8 symptom 0/8 constraint 5/8) prec 0.069 meantok 482 foreign 357/459 leaked 3/4
+coding-java-std-v21-ga inset/fullmix [w075]: reach 13/24 (named 8/8 symptom 0/8 constraint 5/8) prec 0.092 meantok 454 foreign 304/458 leaked 3/4
+coding-cpp-stdlib-v20.1.0 oldfresh/fullmix [w125]: reach 0/8 (symptom 0/8) prec 0.000 meantok 422 foreign 24/186 leaked 0/0
+coding-cpp-stdlib-v20.1.0 oldfresh/fullmix [w075]: reach 0/8 (symptom 0/8) prec 0.000 meantok 422 foreign 24/186 leaked 0/0
+coding-cpp-stdlib-v20.1.0 newfresh/fullmix [w125]: reach 0/8 (symptom 0/8) prec 0.000 meantok 406 foreign 24/189 leaked 0/0
+coding-cpp-stdlib-v20.1.0 newfresh/fullmix [w075]: reach 0/8 (symptom 0/8) prec 0.000 meantok 406 foreign 24/189 leaked 0/0
+coding-cpp-stdlib-v20.1.0 inset/fullmix [w125]: reach 12/24 (named 6/8 symptom 0/8 constraint 6/8) prec 0.097 meantok 311 foreign 90/464 leaked 3/4
+coding-cpp-stdlib-v20.1.0 inset/fullmix [w075]: reach 12/24 (named 6/8 symptom 0/8 constraint 6/8) prec 0.097 meantok 311 foreign 82/456 leaked 3/4
+PROD/fullmix [w125]: reach 15/16 prec 0.981 foreign 0/203
+PROD/fullmix [w075]: reach 15/16 prec 0.981 foreign 0/203

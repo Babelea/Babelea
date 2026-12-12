@@ -1,0 +1,28 @@
+named	What does document.querySelector return when no element matches the selector?	ParentNode::querySelector
+named	What does the classList property of an element return?	Element::classList
+named	What does the fetch function return?	fetch
+named	What does the once option of addEventListener do?	EventTarget::addEventListener
+named	How do I store a value with localStorage.setItem?	Storage::setItem
+named	What does requestAnimationFrame return?	requestAnimationFrame
+named	How do I read a query parameter with URLSearchParams.get?	URLSearchParams::get
+named	What arguments does fillRect take on a canvas 2d context?	CanvasRect::fillRect
+symptom	How can I run code after a delay of two seconds in the browser?	setTimeout
+symptom	How do I cancel an ongoing fetch request before it completes?	AbortController
+symptom	How can I watch for changes to the DOM tree and react when children are added?	MutationObserver
+symptom	How do I save data in the browser so it survives a page reload?	Storage
+symptom	How can I detect when an element becomes visible in the viewport while scrolling?	IntersectionObserver
+symptom	How do I copy text to the system clipboard from a web page?	Clipboard::writeText
+symptom	Which method scrolls an element into the visible area of the page?	Element::scrollIntoView
+symptom	How can I get the current geographic position of the user in the browser?	Geolocation::getCurrentPosition
+constraint	Is document.write deprecated?	Document::write
+constraint	What happens if I pass an invalid selector to querySelector?	ParentNode::querySelector
+constraint	Is the textContent property writable or read-only?	Node::textContent
+constraint	What does localStorage.getItem return for a missing key?	Storage::getItem
+constraint	Can I remove an event listener that was added with an anonymous function?	EventTarget::removeEventListener
+constraint	Is the innerHTML property available on all elements or only HTML elements?	Element::innerHTML
+constraint	Is window.innerWidth read-only?	Window::innerWidth
+constraint	Does history.pushState trigger a page load?	History::pushState
+unrelated	How do I bake a chocolate cake?	
+unrelated	What is the capital of France?	
+unrelated	How can I improve my credit score?	
+unrelated	Who wrote the novel Pride and Prejudice?	

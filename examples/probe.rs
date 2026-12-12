@@ -22,8 +22,8 @@
 //! - **bridge**: `Dish{i} chef` — shares tokens only with the bridge
 //!   seed fact, none with the gold fact, so lexical retrieval cannot
 //!   reach gold at all. Reports recall with bridge expansion off vs.
-//!   on (one `expand_bridge` round, bridge facts entering at half the
-//!   lowest seed score, the same draft rule as `lib::answer_query`).
+//!   on (one specificity-scored bridge round via
+//!   `candidates_for_query`, the same pipeline as `lib::answer_query`).
 //!
 //! Metrics: recall@budget (gold fact inside the pack) and, for the
 //! direct/paraphrased sections, mean per-query precision
@@ -41,7 +41,7 @@ use babelea::fact::FactId;
 use babelea::index::Index;
 use babelea::ingest::ingest;
 use babelea::pack::{pack, Pack, PackConfig};
-use babelea::retrieve::{expand_bridge, retrieve};
+use babelea::retrieve::{candidates_for_query, query_anchors, retrieve_with_anchors};
 use babelea::store::Store;
 use babelea::tokenizer::{NaiveTokenizer, Tokenizer};
 
@@ -178,7 +178,15 @@ fn build_corpus(tok: &NaiveTokenizer) -> Corpus {
         let b = VOCAB[rng.below(VOCAB.len())];
         let c = VOCAB[rng.below(VOCAB.len())];
         let fact = format!("{a} {b} {c} report");
-        ingest(&mut store, &mut index, &SentenceAtomizer, tok, &fact, "probe", 0);
+        ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            tok,
+            &fact,
+            "probe",
+            0,
+        );
     }
 
     Corpus { store, index, gold }
@@ -193,31 +201,59 @@ fn run_query(
     bridge: bool,
 ) -> Pack {
     let q = tok.encode_text(query);
-    let mut scored = retrieve(&c.index, &c.store, &q, 512);
-    if bridge {
-        let extra = expand_bridge(&c.store, &scored);
-        if !extra.is_empty() {
-            let floor = scored
-                .iter()
-                .map(|(_, s)| *s)
-                .fold(f64::INFINITY, f64::min);
-            let bridge_score = if floor.is_finite() { floor * 0.5 } else { 0.0 };
-            for id in extra {
-                scored.push((id, bridge_score));
-            }
+    let scored = if bridge {
+        candidates_for_query(&c.store, &c.index, tok, query, &[], 512).0
+    } else {
+        retrieve_with_anchors(&c.index, &c.store, &q, &query_anchors(tok, query), 512)
+    };
+    pack(&c.store, &c.index, tok, &q, &scored, cfg)
+}
+
+/// Cycle-4 sweep overrides (SPEC §12.7):
+/// BABELEA_ENTITY_SAT=<f>, BABELEA_MARGINAL_RATIO=<f>,
+/// BABELEA_PRED_EXEMPT=1 (before = ENTITY_SAT=1,
+/// MARGINAL_RATIO=0).
+fn cycle4_overrides(cfg: &mut PackConfig) {
+    if let Ok(v) = std::env::var("BABELEA_ENTITY_SAT") {
+        if let Ok(f) = v.parse::<f64>() {
+            cfg.entity_saturation = f;
         }
     }
-    pack(&c.store, &scored, cfg)
+    if std::env::var("BABELEA_MARGINAL_FLOOR").is_ok_and(|v| v == "1") {
+        cfg.min_marginal_gain_ratio = cfg.min_relative_score;
+    }
+    if let Ok(v) = std::env::var("BABELEA_MARGINAL_RATIO") {
+        if let Ok(f) = v.parse::<f64>() {
+            cfg.min_marginal_gain_ratio = f;
+        }
+    }
+    if std::env::var("BABELEA_PRED_EXEMPT").is_ok_and(|v| v == "1") {
+        cfg.predicate_evidence_exempt = true;
+    }
+    if std::env::var("BABELEA_DERIVED_EXEMPT").is_ok_and(|v| v == "0") {
+        cfg.derived_predicate_exempt = false;
+    }
+    if std::env::var("BABELEA_DERIVED_EXEMPT").is_ok_and(|v| v == "1") {
+        cfg.derived_predicate_exempt = true;
+    }
+    if std::env::var("BABELEA_SUBJECT_EXEMPT").is_ok_and(|v| v == "1") {
+        cfg.predicate_exempt_requires_subject_anchor = true;
+    }
+    if std::env::var("BABELEA_SUBJECT_EXEMPT").is_ok_and(|v| v == "0") {
+        cfg.predicate_exempt_requires_subject_anchor = false;
+    }
 }
 
 fn report_section(c: &Corpus, tok: &NaiveTokenizer, title: &str, queries: &[String]) {
     println!("== {title} ==");
     println!("budget\tqueries\thits\trecall\tprecision");
     for budget in [100usize, 250, 500] {
-        let cfg = PackConfig {
+        let mut cfg = PackConfig {
             budget_tokens: budget,
             saturation: 1.0,
+            ..PackConfig::default()
         };
+        cycle4_overrides(&mut cfg);
         let mut hits = 0usize;
         let mut precision_sum = 0.0f64;
         for (query, gold_id) in queries.iter().zip(&c.gold) {
@@ -249,7 +285,12 @@ fn main() {
     let paraphrased: Vec<String> = direct.iter().map(|q| paraphrase(q)).collect();
     let bridge_queries: Vec<String> = (0..ENTITIES).map(|i| format!("Dish{i} chef")).collect();
 
-    report_section(&corpus, &tok, "direct queries (full lexical overlap)", &direct);
+    report_section(
+        &corpus,
+        &tok,
+        "direct queries (full lexical overlap)",
+        &direct,
+    );
     report_section(
         &corpus,
         &tok,
@@ -260,10 +301,12 @@ fn main() {
     println!("== bridge queries (no lexical path to gold) ==");
     println!("budget\tqueries\trecall (bridge off)\trecall (bridge on)");
     for budget in [100usize, 250, 500] {
-        let cfg = PackConfig {
+        let mut cfg = PackConfig {
             budget_tokens: budget,
             saturation: 1.0,
+            ..PackConfig::default()
         };
+        cycle4_overrides(&mut cfg);
         let mut off = 0usize;
         let mut on = 0usize;
         for (query, gold_id) in bridge_queries.iter().zip(&corpus.gold) {

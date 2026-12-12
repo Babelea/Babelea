@@ -1,0 +1,33 @@
+   Compiling memchr v2.8.4
+   Compiling regex-syntax v0.8.12
+   Compiling anyhow v1.0.105
+   Compiling bit-vec v0.6.3
+   Compiling bit-set v0.5.3
+   Compiling aho-corasick v1.1.5
+   Compiling base64 v0.22.1
+   Compiling rustc-hash v1.1.0
+   Compiling lazy_static v1.5.1
+   Compiling regex-automata v0.4.19
+   Compiling fancy-regex v0.13.0
+   Compiling regex v1.13.2
+   Compiling bstr v1.14.0
+   Compiling tiktoken-rs v0.7.0
+   Compiling babelea v0.1.0 (/home/hatch/workspace/Babelea)
+warning: field `sentence_initial` is never read
+   --> src/entities.rs:293:5
+    |
+289 | struct Word {
+    |        ---- field in this struct
+...
+293 |     sentence_initial: bool,
+    |     ^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `babelea` (lib) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 45.60s
+     Running `target/release/examples/production_ingest bench/production/statements.txt bench/production/queries.txt`
+
+thread 'main' (22612) panicked at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/io/stdio.rs:1209:9:
+failed printing to stdout: Broken pipe (os error 32)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace

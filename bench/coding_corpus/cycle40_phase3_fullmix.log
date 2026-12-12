@@ -1,0 +1,140 @@
+== prod-only facts=20866
+PROD/prod-only [base]: reach 15/16 prec 0.991 foreign 0/209
+PROD/prod-only [adoptW1.25]: reach 15/16 prec 0.991 foreign 0/209
+PROD/prod-only [adoptW1.5]: reach 15/16 prec 0.991 foreign 0/209
+PROD/prod-only [adoptW2.0]: reach 15/16 prec 0.991 foreign 0/209
+PROD/prod-only [forceA1.25W1.25]: reach 15/16 prec 0.832 foreign 0/195
+PROD/prod-only [word2.0]: reach 15/16 prec 0.795 foreign 0/188
+== full-mix facts=187847
+coding-ts-es-v7.0.2 oldfresh/fullmix [base]: reach 6/8 (symptom 6/8) prec 0.160 meantok 496 foreign 83/149 leaked 0/0
+coding-ts-es-v7.0.2 oldfresh/fullmix [adoptW1.25]: reach 6/8 (symptom 6/8) prec 0.151 meantok 496 foreign 89/147 leaked 0/0
+coding-ts-es-v7.0.2 oldfresh/fullmix [adoptW1.5]: reach 6/8 (symptom 6/8) prec 0.151 meantok 497 foreign 89/146 leaked 0/0
+coding-ts-es-v7.0.2 oldfresh/fullmix [adoptW2.0]: reach 6/8 (symptom 6/8) prec 0.151 meantok 497 foreign 89/146 leaked 0/0
+coding-ts-es-v7.0.2 oldfresh/fullmix [forceA1.25W1.25]: reach 6/8 (symptom 6/8) prec 0.151 meantok 496 foreign 89/147 leaked 0/0
+coding-ts-es-v7.0.2 oldfresh/fullmix [word2.0]: reach 6/8 (symptom 6/8) prec 0.156 meantok 497 foreign 94/152 leaked 0/0
+coding-ts-es-v7.0.2 newfresh/fullmix [base]: reach 1/8 (symptom 1/8) prec 0.007 meantok 496 foreign 106/152 leaked 0/0
+coding-ts-es-v7.0.2 newfresh/fullmix [adoptW1.25]: reach 3/8 (symptom 3/8) prec 0.040 meantok 494 foreign 86/119 leaked 0/0
+coding-ts-es-v7.0.2 newfresh/fullmix [adoptW1.5]: reach 3/8 (symptom 3/8) prec 0.038 meantok 494 foreign 84/112 leaked 0/0
+coding-ts-es-v7.0.2 newfresh/fullmix [adoptW2.0]: reach 3/8 (symptom 3/8) prec 0.038 meantok 494 foreign 84/112 leaked 0/0
+coding-ts-es-v7.0.2 newfresh/fullmix [forceA1.25W1.25]: reach 3/8 (symptom 3/8) prec 0.040 meantok 494 foreign 86/119 leaked 0/0
+coding-ts-es-v7.0.2 newfresh/fullmix [word2.0]: reach 3/8 (symptom 3/8) prec 0.036 meantok 498 foreign 88/116 leaked 0/0
+coding-ts-es-v7.0.2 inset/fullmix [base]: reach 23/24 (named 8/8 symptom 8/8 constraint 7/8) prec 0.356 meantok 427 foreign 196/429 leaked 2/4
+coding-ts-es-v7.0.2 inset/fullmix [adoptW1.25]: reach 23/24 (named 8/8 symptom 8/8 constraint 7/8) prec 0.331 meantok 433 foreign 218/407 leaked 2/4
+coding-ts-es-v7.0.2 inset/fullmix [adoptW1.5]: reach 21/24 (named 7/8 symptom 7/8 constraint 7/8) prec 0.307 meantok 432 foreign 216/398 leaked 2/4
+coding-ts-es-v7.0.2 inset/fullmix [adoptW2.0]: reach 21/24 (named 7/8 symptom 7/8 constraint 7/8) prec 0.290 meantok 432 foreign 216/395 leaked 2/4
+coding-ts-es-v7.0.2 inset/fullmix [forceA1.25W1.25]: reach 23/24 (named 8/8 symptom 8/8 constraint 7/8) prec 0.249 meantok 479 foreign 242/444 leaked 2/4
+coding-ts-es-v7.0.2 inset/fullmix [word2.0]: reach 20/24 (named 6/8 symptom 7/8 constraint 7/8) prec 0.209 meantok 479 foreign 248/444 leaked 2/4
+coding-ts-dom-v7.0.2 oldfresh/fullmix [base]: reach 2/8 (symptom 2/8) prec 0.025 meantok 497 foreign 37/137 leaked 0/0
+coding-ts-dom-v7.0.2 oldfresh/fullmix [adoptW1.25]: reach 2/8 (symptom 2/8) prec 0.023 meantok 494 foreign 40/140 leaked 0/0
+coding-ts-dom-v7.0.2 oldfresh/fullmix [adoptW1.5]: reach 3/8 (symptom 3/8) prec 0.028 meantok 497 foreign 42/143 leaked 0/0
+coding-ts-dom-v7.0.2 oldfresh/fullmix [adoptW2.0]: reach 3/8 (symptom 3/8) prec 0.028 meantok 497 foreign 39/140 leaked 0/0
+coding-ts-dom-v7.0.2 oldfresh/fullmix [forceA1.25W1.25]: reach 2/8 (symptom 2/8) prec 0.023 meantok 494 foreign 40/140 leaked 0/0
+coding-ts-dom-v7.0.2 oldfresh/fullmix [word2.0]: reach 3/8 (symptom 3/8) prec 0.028 meantok 498 foreign 39/143 leaked 0/0
+coding-ts-dom-v7.0.2 newfresh/fullmix [base]: reach 6/8 (symptom 6/8) prec 0.070 meantok 497 foreign 69/157 leaked 0/0
+coding-ts-dom-v7.0.2 newfresh/fullmix [adoptW1.25]: reach 7/8 (symptom 7/8) prec 0.108 meantok 494 foreign 24/139 leaked 0/0
+coding-ts-dom-v7.0.2 newfresh/fullmix [adoptW1.5]: reach 7/8 (symptom 7/8) prec 0.116 meantok 496 foreign 19/140 leaked 0/0
+coding-ts-dom-v7.0.2 newfresh/fullmix [adoptW2.0]: reach 7/8 (symptom 7/8) prec 0.116 meantok 496 foreign 19/140 leaked 0/0
+coding-ts-dom-v7.0.2 newfresh/fullmix [forceA1.25W1.25]: reach 7/8 (symptom 7/8) prec 0.108 meantok 494 foreign 24/139 leaked 0/0
+coding-ts-dom-v7.0.2 newfresh/fullmix [word2.0]: reach 7/8 (symptom 7/8) prec 0.111 meantok 497 foreign 20/143 leaked 0/0
+coding-ts-dom-v7.0.2 inset/fullmix [base]: reach 21/24 (named 7/8 symptom 7/8 constraint 7/8) prec 0.187 meantok 438 foreign 111/415 leaked 2/4
+coding-ts-dom-v7.0.2 inset/fullmix [adoptW1.25]: reach 21/24 (named 7/8 symptom 7/8 constraint 7/8) prec 0.189 meantok 431 foreign 115/410 leaked 2/4
+coding-ts-dom-v7.0.2 inset/fullmix [adoptW1.5]: reach 21/24 (named 7/8 symptom 7/8 constraint 7/8) prec 0.187 meantok 432 foreign 117/410 leaked 2/4
+coding-ts-dom-v7.0.2 inset/fullmix [adoptW2.0]: reach 21/24 (named 7/8 symptom 7/8 constraint 7/8) prec 0.193 meantok 427 foreign 116/403 leaked 2/4
+coding-ts-dom-v7.0.2 inset/fullmix [forceA1.25W1.25]: reach 21/24 (named 7/8 symptom 7/8 constraint 7/8) prec 0.142 meantok 489 foreign 135/461 leaked 2/4
+coding-ts-dom-v7.0.2 inset/fullmix [word2.0]: reach 21/24 (named 7/8 symptom 7/8 constraint 7/8) prec 0.148 meantok 485 foreign 145/463 leaked 2/4
+coding-rust-std-v1.100.1 oldfresh/fullmix [base]: reach 1/8 (symptom 1/8) prec 0.008 meantok 497 foreign 75/110 leaked 0/0
+coding-rust-std-v1.100.1 oldfresh/fullmix [adoptW1.25]: reach 1/8 (symptom 1/8) prec 0.015 meantok 496 foreign 74/106 leaked 0/0
+coding-rust-std-v1.100.1 oldfresh/fullmix [adoptW1.5]: reach 1/8 (symptom 1/8) prec 0.016 meantok 496 foreign 73/105 leaked 0/0
+coding-rust-std-v1.100.1 oldfresh/fullmix [adoptW2.0]: reach 1/8 (symptom 1/8) prec 0.016 meantok 496 foreign 73/105 leaked 0/0
+coding-rust-std-v1.100.1 oldfresh/fullmix [forceA1.25W1.25]: reach 1/8 (symptom 1/8) prec 0.015 meantok 496 foreign 94/114 leaked 0/0
+coding-rust-std-v1.100.1 oldfresh/fullmix [word2.0]: reach 1/8 (symptom 1/8) prec 0.021 meantok 496 foreign 97/120 leaked 0/0
+coding-rust-std-v1.100.1 newfresh/fullmix [base]: reach 1/8 (symptom 1/8) prec 0.013 meantok 498 foreign 88/117 leaked 0/0
+coding-rust-std-v1.100.1 newfresh/fullmix [adoptW1.25]: reach 2/8 (symptom 2/8) prec 0.035 meantok 496 foreign 83/113 leaked 0/0
+coding-rust-std-v1.100.1 newfresh/fullmix [adoptW1.5]: reach 2/8 (symptom 2/8) prec 0.035 meantok 497 foreign 82/113 leaked 0/0
+coding-rust-std-v1.100.1 newfresh/fullmix [adoptW2.0]: reach 2/8 (symptom 2/8) prec 0.035 meantok 497 foreign 82/113 leaked 0/0
+coding-rust-std-v1.100.1 newfresh/fullmix [forceA1.25W1.25]: reach 2/8 (symptom 2/8) prec 0.035 meantok 496 foreign 83/113 leaked 0/0
+coding-rust-std-v1.100.1 newfresh/fullmix [word2.0]: reach 2/8 (symptom 2/8) prec 0.034 meantok 495 foreign 84/115 leaked 0/0
+coding-rust-std-v1.100.1 inset/fullmix [base]: reach 17/24 (named 8/8 symptom 2/8 constraint 7/8) prec 0.252 meantok 430 foreign 167/377 leaked 2/4
+coding-rust-std-v1.100.1 inset/fullmix [adoptW1.25]: reach 17/24 (named 8/8 symptom 2/8 constraint 7/8) prec 0.238 meantok 433 foreign 193/387 leaked 2/4
+coding-rust-std-v1.100.1 inset/fullmix [adoptW1.5]: reach 16/24 (named 8/8 symptom 2/8 constraint 6/8) prec 0.224 meantok 433 foreign 201/387 leaked 2/4
+coding-rust-std-v1.100.1 inset/fullmix [adoptW2.0]: reach 15/24 (named 7/8 symptom 2/8 constraint 6/8) prec 0.219 meantok 433 foreign 204/384 leaked 2/4
+coding-rust-std-v1.100.1 inset/fullmix [forceA1.25W1.25]: reach 17/24 (named 8/8 symptom 2/8 constraint 7/8) prec 0.116 meantok 486 foreign 238/429 leaked 2/4
+coding-rust-std-v1.100.1 inset/fullmix [word2.0]: reach 13/24 (named 7/8 symptom 2/8 constraint 4/8) prec 0.074 meantok 480 foreign 255/429 leaked 2/4
+coding-python-stdlib-v3.12 oldfresh/fullmix [base]: reach 0/8 (symptom 0/8) prec 0.000 meantok 497 foreign 47/122 leaked 0/0
+coding-python-stdlib-v3.12 oldfresh/fullmix [adoptW1.25]: reach 0/8 (symptom 0/8) prec 0.000 meantok 496 foreign 64/108 leaked 0/0
+coding-python-stdlib-v3.12 oldfresh/fullmix [adoptW1.5]: reach 0/8 (symptom 0/8) prec 0.000 meantok 498 foreign 68/109 leaked 0/0
+coding-python-stdlib-v3.12 oldfresh/fullmix [adoptW2.0]: reach 0/8 (symptom 0/8) prec 0.000 meantok 498 foreign 67/108 leaked 0/0
+coding-python-stdlib-v3.12 oldfresh/fullmix [forceA1.25W1.25]: reach 0/8 (symptom 0/8) prec 0.000 meantok 496 foreign 64/108 leaked 0/0
+coding-python-stdlib-v3.12 oldfresh/fullmix [word2.0]: reach 0/8 (symptom 0/8) prec 0.000 meantok 498 foreign 67/108 leaked 0/0
+coding-python-stdlib-v3.12 newfresh/fullmix [base]: reach 1/8 (symptom 1/8) prec 0.008 meantok 497 foreign 51/131 leaked 0/0
+coding-python-stdlib-v3.12 newfresh/fullmix [adoptW1.25]: reach 1/8 (symptom 1/8) prec 0.007 meantok 497 foreign 75/122 leaked 0/0
+coding-python-stdlib-v3.12 newfresh/fullmix [adoptW1.5]: reach 1/8 (symptom 1/8) prec 0.007 meantok 496 foreign 85/119 leaked 0/0
+coding-python-stdlib-v3.12 newfresh/fullmix [adoptW2.0]: reach 1/8 (symptom 1/8) prec 0.007 meantok 497 foreign 85/118 leaked 0/0
+coding-python-stdlib-v3.12 newfresh/fullmix [forceA1.25W1.25]: reach 1/8 (symptom 1/8) prec 0.007 meantok 497 foreign 75/122 leaked 0/0
+coding-python-stdlib-v3.12 newfresh/fullmix [word2.0]: reach 1/8 (symptom 1/8) prec 0.007 meantok 497 foreign 89/124 leaked 0/0
+coding-python-stdlib-v3.12 inset/fullmix [base]: reach 13/24 (named 6/8 symptom 1/8 constraint 6/8) prec 0.073 meantok 482 foreign 239/434 leaked 2/4
+coding-python-stdlib-v3.12 inset/fullmix [adoptW1.25]: reach 14/24 (named 7/8 symptom 2/8 constraint 5/8) prec 0.068 meantok 494 foreign 233/446 leaked 2/4
+coding-python-stdlib-v3.12 inset/fullmix [adoptW1.5]: reach 14/24 (named 7/8 symptom 2/8 constraint 5/8) prec 0.071 meantok 494 foreign 223/439 leaked 2/4
+coding-python-stdlib-v3.12 inset/fullmix [adoptW2.0]: reach 14/24 (named 7/8 symptom 2/8 constraint 5/8) prec 0.072 meantok 494 foreign 222/438 leaked 2/4
+coding-python-stdlib-v3.12 inset/fullmix [forceA1.25W1.25]: reach 15/24 (named 7/8 symptom 2/8 constraint 6/8) prec 0.073 meantok 494 foreign 234/448 leaked 2/4
+coding-python-stdlib-v3.12 inset/fullmix [word2.0]: reach 15/24 (named 7/8 symptom 2/8 constraint 6/8) prec 0.078 meantok 495 foreign 241/459 leaked 2/4
+coding-go-std-v1.27.5 oldfresh/fullmix [base]: reach 0/8 (symptom 0/8) prec 0.000 meantok 495 foreign 14/150 leaked 0/0
+coding-go-std-v1.27.5 oldfresh/fullmix [adoptW1.25]: reach 4/8 (symptom 4/8) prec 0.042 meantok 495 foreign 45/139 leaked 0/0
+coding-go-std-v1.27.5 oldfresh/fullmix [adoptW1.5]: reach 4/8 (symptom 4/8) prec 0.054 meantok 494 foreign 48/136 leaked 0/0
+coding-go-std-v1.27.5 oldfresh/fullmix [adoptW2.0]: reach 4/8 (symptom 4/8) prec 0.054 meantok 494 foreign 48/136 leaked 0/0
+coding-go-std-v1.27.5 oldfresh/fullmix [forceA1.25W1.25]: reach 5/8 (symptom 5/8) prec 0.049 meantok 497 foreign 58/119 leaked 0/0
+coding-go-std-v1.27.5 oldfresh/fullmix [word2.0]: reach 5/8 (symptom 5/8) prec 0.069 meantok 495 foreign 65/113 leaked 0/0
+coding-go-std-v1.27.5 newfresh/fullmix [base]: reach 1/8 (symptom 1/8) prec 0.007 meantok 496 foreign 15/146 leaked 0/0
+coding-go-std-v1.27.5 newfresh/fullmix [adoptW1.25]: reach 3/8 (symptom 3/8) prec 0.030 meantok 495 foreign 23/120 leaked 0/0
+coding-go-std-v1.27.5 newfresh/fullmix [adoptW1.5]: reach 3/8 (symptom 3/8) prec 0.032 meantok 495 foreign 31/112 leaked 0/0
+coding-go-std-v1.27.5 newfresh/fullmix [adoptW2.0]: reach 3/8 (symptom 3/8) prec 0.032 meantok 495 foreign 34/110 leaked 0/0
+coding-go-std-v1.27.5 newfresh/fullmix [forceA1.25W1.25]: reach 3/8 (symptom 3/8) prec 0.030 meantok 496 foreign 36/113 leaked 0/0
+coding-go-std-v1.27.5 newfresh/fullmix [word2.0]: reach 3/8 (symptom 3/8) prec 0.032 meantok 496 foreign 50/101 leaked 0/0
+coding-go-std-v1.27.5 inset/fullmix [base]: reach 17/24 (named 8/8 symptom 1/8 constraint 8/8) prec 0.129 meantok 494 foreign 85/457 leaked 2/4
+coding-go-std-v1.27.5 inset/fullmix [adoptW1.25]: reach 15/24 (named 7/8 symptom 1/8 constraint 7/8) prec 0.109 meantok 494 foreign 145/454 leaked 2/4
+coding-go-std-v1.27.5 inset/fullmix [adoptW1.5]: reach 13/24 (named 6/8 symptom 1/8 constraint 6/8) prec 0.099 meantok 486 foreign 147/434 leaked 2/4
+coding-go-std-v1.27.5 inset/fullmix [adoptW2.0]: reach 13/24 (named 6/8 symptom 1/8 constraint 6/8) prec 0.101 meantok 486 foreign 150/429 leaked 2/4
+coding-go-std-v1.27.5 inset/fullmix [forceA1.25W1.25]: reach 16/24 (named 7/8 symptom 2/8 constraint 7/8) prec 0.113 meantok 490 foreign 164/422 leaked 2/4
+coding-go-std-v1.27.5 inset/fullmix [word2.0]: reach 15/24 (named 6/8 symptom 3/8 constraint 6/8) prec 0.122 meantok 478 foreign 185/392 leaked 2/4
+coding-java-std-v21-ga oldfresh/fullmix [base]: reach 0/8 (symptom 0/8) prec 0.000 meantok 495 foreign 120/133 leaked 0/0
+coding-java-std-v21-ga oldfresh/fullmix [adoptW1.25]: reach 0/8 (symptom 0/8) prec 0.000 meantok 496 foreign 123/127 leaked 0/0
+coding-java-std-v21-ga oldfresh/fullmix [adoptW1.5]: reach 0/8 (symptom 0/8) prec 0.000 meantok 495 foreign 122/125 leaked 0/0
+coding-java-std-v21-ga oldfresh/fullmix [adoptW2.0]: reach 0/8 (symptom 0/8) prec 0.000 meantok 494 foreign 122/125 leaked 0/0
+coding-java-std-v21-ga oldfresh/fullmix [forceA1.25W1.25]: reach 0/8 (symptom 0/8) prec 0.000 meantok 496 foreign 123/127 leaked 0/0
+coding-java-std-v21-ga oldfresh/fullmix [word2.0]: reach 0/8 (symptom 0/8) prec 0.000 meantok 495 foreign 125/128 leaked 0/0
+coding-java-std-v21-ga newfresh/fullmix [base]: reach 0/8 (symptom 0/8) prec 0.000 meantok 496 foreign 118/136 leaked 0/0
+coding-java-std-v21-ga newfresh/fullmix [adoptW1.25]: reach 1/8 (symptom 1/8) prec 0.015 meantok 497 foreign 115/129 leaked 0/0
+coding-java-std-v21-ga newfresh/fullmix [adoptW1.5]: reach 1/8 (symptom 1/8) prec 0.015 meantok 496 foreign 114/128 leaked 0/0
+coding-java-std-v21-ga newfresh/fullmix [adoptW2.0]: reach 1/8 (symptom 1/8) prec 0.015 meantok 496 foreign 113/127 leaked 0/0
+coding-java-std-v21-ga newfresh/fullmix [forceA1.25W1.25]: reach 1/8 (symptom 1/8) prec 0.015 meantok 497 foreign 115/129 leaked 0/0
+coding-java-std-v21-ga newfresh/fullmix [word2.0]: reach 1/8 (symptom 1/8) prec 0.015 meantok 498 foreign 118/132 leaked 0/0
+coding-java-std-v21-ga inset/fullmix [base]: reach 13/24 (named 8/8 symptom 0/8 constraint 5/8) prec 0.092 meantok 454 foreign 304/458 leaked 3/4
+coding-java-std-v21-ga inset/fullmix [adoptW1.25]: reach 13/24 (named 8/8 symptom 0/8 constraint 5/8) prec 0.069 meantok 482 foreign 357/459 leaked 3/4
+coding-java-std-v21-ga inset/fullmix [adoptW1.5]: reach 12/24 (named 8/8 symptom 1/8 constraint 3/8) prec 0.063 meantok 483 foreign 361/453 leaked 3/4
+coding-java-std-v21-ga inset/fullmix [adoptW2.0]: reach 12/24 (named 8/8 symptom 1/8 constraint 3/8) prec 0.068 meantok 482 foreign 362/454 leaked 3/4
+coding-java-std-v21-ga inset/fullmix [forceA1.25W1.25]: reach 11/24 (named 8/8 symptom 0/8 constraint 3/8) prec 0.064 meantok 476 foreign 357/429 leaked 3/4
+coding-java-std-v21-ga inset/fullmix [word2.0]: reach 10/24 (named 7/8 symptom 1/8 constraint 2/8) prec 0.062 meantok 476 foreign 380/437 leaked 3/4
+coding-cpp-stdlib-v20.1.0 oldfresh/fullmix [base]: reach 0/8 (symptom 0/8) prec 0.000 meantok 452 foreign 28/211 leaked 0/0
+coding-cpp-stdlib-v20.1.0 oldfresh/fullmix [adoptW1.25]: reach 0/8 (symptom 0/8) prec 0.000 meantok 452 foreign 28/211 leaked 0/0
+coding-cpp-stdlib-v20.1.0 oldfresh/fullmix [adoptW1.5]: reach 0/8 (symptom 0/8) prec 0.000 meantok 452 foreign 28/211 leaked 0/0
+coding-cpp-stdlib-v20.1.0 oldfresh/fullmix [adoptW2.0]: reach 0/8 (symptom 0/8) prec 0.000 meantok 452 foreign 28/211 leaked 0/0
+coding-cpp-stdlib-v20.1.0 oldfresh/fullmix [forceA1.25W1.25]: reach 0/8 (symptom 0/8) prec 0.000 meantok 497 foreign 92/113 leaked 0/0
+coding-cpp-stdlib-v20.1.0 oldfresh/fullmix [word2.0]: reach 0/8 (symptom 0/8) prec 0.000 meantok 497 foreign 102/103 leaked 0/0
+coding-cpp-stdlib-v20.1.0 newfresh/fullmix [base]: reach 0/8 (symptom 0/8) prec 0.000 meantok 422 foreign 24/186 leaked 0/0
+coding-cpp-stdlib-v20.1.0 newfresh/fullmix [adoptW1.25]: reach 0/8 (symptom 0/8) prec 0.000 meantok 422 foreign 24/186 leaked 0/0
+coding-cpp-stdlib-v20.1.0 newfresh/fullmix [adoptW1.5]: reach 0/8 (symptom 0/8) prec 0.000 meantok 422 foreign 24/186 leaked 0/0
+coding-cpp-stdlib-v20.1.0 newfresh/fullmix [adoptW2.0]: reach 0/8 (symptom 0/8) prec 0.000 meantok 422 foreign 24/186 leaked 0/0
+coding-cpp-stdlib-v20.1.0 newfresh/fullmix [forceA1.25W1.25]: reach 0/8 (symptom 0/8) prec 0.000 meantok 495 foreign 96/122 leaked 0/0
+coding-cpp-stdlib-v20.1.0 newfresh/fullmix [word2.0]: reach 0/8 (symptom 0/8) prec 0.000 meantok 496 foreign 114/118 leaked 0/0
+coding-cpp-stdlib-v20.1.0 inset/fullmix [base]: reach 12/24 (named 6/8 symptom 0/8 constraint 6/8) prec 0.097 meantok 311 foreign 82/456 leaked 3/4
+coding-cpp-stdlib-v20.1.0 inset/fullmix [adoptW1.25]: reach 12/24 (named 6/8 symptom 0/8 constraint 6/8) prec 0.097 meantok 311 foreign 90/464 leaked 3/4
+coding-cpp-stdlib-v20.1.0 inset/fullmix [adoptW1.5]: reach 12/24 (named 6/8 symptom 0/8 constraint 6/8) prec 0.097 meantok 311 foreign 91/465 leaked 3/4
+coding-cpp-stdlib-v20.1.0 inset/fullmix [adoptW2.0]: reach 12/24 (named 6/8 symptom 0/8 constraint 6/8) prec 0.097 meantok 311 foreign 91/465 leaked 3/4
+coding-cpp-stdlib-v20.1.0 inset/fullmix [forceA1.25W1.25]: reach 15/24 (named 7/8 symptom 0/8 constraint 8/8) prec 0.092 meantok 491 foreign 312/460 leaked 3/4
+coding-cpp-stdlib-v20.1.0 inset/fullmix [word2.0]: reach 12/24 (named 6/8 symptom 0/8 constraint 6/8) prec 0.067 meantok 495 foreign 364/469 leaked 3/4
+PROD/fullmix [base]: reach 15/16 prec 0.981 foreign 0/203
+PROD/fullmix [adoptW1.25]: reach 15/16 prec 0.981 foreign 0/203
+PROD/fullmix [adoptW1.5]: reach 15/16 prec 0.981 foreign 0/203
+PROD/fullmix [adoptW2.0]: reach 15/16 prec 0.981 foreign 0/203
+PROD/fullmix [forceA1.25W1.25]: reach 15/16 prec 0.669 foreign 95/267
+PROD/fullmix [word2.0]: reach 15/16 prec 0.612 foreign 94/281

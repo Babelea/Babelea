@@ -6,16 +6,457 @@
 //! accounted in exact tokens (block length + 1 delimiter token), never
 //! estimated.
 
-use crate::fact::FactId;
+use crate::fact::{Day, Fact, FactId, RelationKind, TokenId};
+
+/// Whether a derived fact is an emergence-algebra conclusion
+/// (cycle 18, §12.18): its edge is an algebra kind, or it is the
+/// terminal cannot-be-satisfied conclusion. Place-propagation
+/// and §9.6 composition conclusions are excluded — exempting
+/// those from the pack floors was measured to grow production
+/// person packs (+6% average tokens) with no gold change, while
+/// algebra conclusions are the ones the floors cut behind their
+/// own premises.
+fn is_algebra_derived(fact: &Fact) -> bool {
+    if fact.derived_from.is_empty() {
+        return false;
+    }
+    match &fact.relation {
+        Some(rel) => matches!(
+            rel.kind,
+            RelationKind::SubclassOf
+                | RelationKind::PartOf
+                | RelationKind::DependsOn
+                | RelationKind::Requires
+                | RelationKind::Before
+                | RelationKind::Comparative
+                | RelationKind::UniversalIsA
+                | RelationKind::NoIsA
+        ),
+        None => fact
+            .predicate
+            .as_deref()
+            .is_some_and(|p| p.starts_with("cannot be satisfied")),
+    }
+}
+use crate::index::Index;
+use crate::retrieve::{
+    contains_at_word_boundary, contains_sequence, content_query_tokens, gate_evidence,
+};
 use crate::store::Store;
+use crate::tokenizer::Tokenizer;
+
+/// Default relevance-gate threshold on a candidate's content score
+/// (SPEC §8).
+///
+/// Calibration (measured 2026-12-10, `examples/score_distribution.rs`,
+/// naive tokenizer): on the probe corpus (1,219 facts) relevant queries
+/// score at least 5.86 at the top (worst case: a paraphrased query
+/// sharing only the entity token), while generic-token-only queries
+/// score 0.55–9.33 (median 2.90, the top case being function-word-only); on the 56-fact coding corpus of
+/// `examples/repack_demo.rs`, relevant repack queries score at least
+/// 9.62 and an unrelated state text scores 0.14. 3.0 sits above the
+/// measured weak band and below every measured relevant minimum.
+///
+/// Production recalibration (same day, `examples/production_gate.rs`,
+/// o200k, batch-1 Wikidata store, 5,832 active facts): relevant
+/// queries' top content scores are 8.06–14.81 (median 12.96), so 3.0
+/// keeps a wide margin on real data too. The batch-1 gate failures
+/// were not threshold failures: unrelated queries reached ranking
+/// scores of 10.27–14.22 — above every relevant minimum — through
+/// single rare tokens (" I" at 11.66; the content token "good" at
+/// 12.59). No threshold separates those from relevant hits, which is
+/// why the gate also requires the evidence condition (at least two
+/// shared content tokens, or a shared entity token; see
+/// `PackConfig::min_top_score`). With it, unrelated packs leaked
+/// 0/10 on the production store. The threshold remains a parameter —
+/// recalibrate per store, especially for very small stores, where
+/// the surprisal ceiling log2(N) compresses the whole scale.
+pub const DEFAULT_MIN_TOP_SCORE: f64 = 3.0;
+
+/// Default relative score floor (see `PackConfig::min_relative_score`):
+/// 0.55 of the top candidate score. At 0.6 the coding bench's
+/// fix-fold-order repack collapsed to its single top fact (the
+/// argument-order gold fact fell under the floor); at 0.55 both
+/// measured surfaces keep their gold facts while the template /
+/// distractor bands are cut, and a specific-entity bridge fact
+/// (discount 0.65 × specificity) still clears it. Calibration
+/// in SPEC §12.5.
+pub const DEFAULT_MIN_RELATIVE_SCORE: f64 = 0.55;
+
+/// Default per-entity saturation (see
+/// `PackConfig::entity_saturation`): 0.98, calibrated in cycle 4
+/// (SPEC §12.7) with the marginal-gain floor at
+/// [`DEFAULT_MIN_RELATIVE_SCORE`] and the predicate-evidence
+/// exemption on. The knee is the probe's paraphrased section,
+/// where the gold fact is an indistinguishable member of a
+/// 22-fact same-entity band: at 0.98 the band's last facts still
+/// clear the marginal floor (0.98^21 ≈ 0.65 > 0.55) and recall
+/// is unchanged (1.000 at budgets 250/500); at 0.97 they fall
+/// under it (0.97^21 ≈ 0.53) and recall drops to 0.958. A hard
+/// per-entity cap was measured and rejected on the same
+/// evidence (cap 12: paraphrased recall 0.729, production gold
+/// 15/16 -> 9/16 without the exemption).
+pub const DEFAULT_ENTITY_SATURATION: f64 = 0.98;
+
+/// Default stage-boundary reserve fraction / floor ratio
+/// (cycle 9, SPEC §12.9; swept on the coding bench's recorded
+/// stage-2 jobs before adoption — see the SPEC table).
+pub const DEFAULT_NEXT_TASK_RESERVE_FRACTION: f64 = 0.20;
+pub const DEFAULT_NEXT_TASK_RESERVE_FLOOR_RATIO: f64 = 0.50;
+
+/// Default anchor-band retention floor ratio (cycle 12, SPEC
+/// §12.12): swept on the cycle-11 recorded jobs — gold
+/// presence is full on the plateau 0.31-0.37, distractor
+/// facts rise below it (23 at 0.30 vs 14 at 0.35) and the
+/// qv_read retry band (0.379x top) falls out at 0.38. 0.35
+/// sits inside the plateau with margin on both sides.
+pub const DEFAULT_ANCHOR_RETENTION_FLOOR_RATIO: f64 = 0.35;
+
+/// Default shape-fact retention floor ratio (cycle 14, SPEC
+/// §12.14): swept on the 70 recorded repack jobs — shape-fact
+/// presence is full on the plateau at or below 0.25 (73/98,
+/// every miss an anchor the artefact had not named yet) and
+/// falls off above it (71/98 at 0.28, 65/98 at 0.30, 64/98 at
+/// 0.35, where the pair fact still returns on retries but
+/// other shape facts drop). 0.20 sits inside the plateau,
+/// byte-identical packs to 0.25 on the sweep population,
+/// with margin from the cliff and from zero.
+pub const DEFAULT_ANCHOR_SHAPE_RETENTION_FLOOR_RATIO: f64 = 0.20;
+
+/// Default pack gain length exponent (cycle 16, SPEC §12.16):
+/// greedy ratio is `gain / cost^alpha`. alpha=1 is gain-per-token,
+/// which measured on the HotpotQA corpus prefers short fragments
+/// over long supporting sentences (floors-off both-covered
+/// 16/100 at alpha=1, 29/100 at alpha=0.25, 23/100 at alpha=0).
+/// 0.25 is the sweep optimum and is internal-equivalent: probe,
+/// production gold/precision, Japanese gold/leak and two-hop
+/// headlines unchanged, coding pack fact sets identical 70/70
+/// (order only). `BABELEA_GAIN_ALPHA=<f>` overrides it in `pack`
+/// for same-binary before/after measurement (1.0 reproduces
+/// pre-cycle-16 packing).
+pub const DEFAULT_GAIN_LENGTH_EXPONENT: f64 = 0.25;
+
+/// Default prose-regime floor (cycle 16, SPEC §12.16): when the
+/// median fact length among the top-64 candidates reaches this
+/// many tokens, the relative/marginal floors drop to
+/// [`DEFAULT_PROSE_FLOOR_RATIO`]. The 0.55 floor is calibrated
+/// on atomic typed statements, whose score distribution has a
+/// gold band separated from a template band; prose sentences
+/// score continuously and the second supporting sentence sits
+/// at a median 0.32 of the top score, so the typed floor cuts
+/// it. Measured median top-64 fact lengths: HotpotQA prose 31
+/// (min 16 over 700 packs), coding spec 20, production 10,
+/// Japanese 10, two-hop 11.5, probe 5.5 — 22 separates the
+/// prose regime from every internal surface's median, and at
+/// ratio 0.35 HotpotQA both-covered rises 34 -> 42/100 @250
+/// with every internal headline unchanged. A per-fact long
+/// floor was measured and rejected (production related
+/// precision 0.990 -> 0.883: derived facts are long too).
+/// `BABELEA_FLOOR_REGIME_LEN=0` disables it for same-binary
+/// before/after measurement.
+pub const DEFAULT_PROSE_FLOOR_MEDIAN_LEN: usize = 22;
+pub const DEFAULT_PROSE_FLOOR_RATIO: f64 = 0.35;
+
+/// Prose-regime predicate saturation floor (cycle 20,
+/// SPEC §12.20): in the prose regime the effective saturation
+/// is at least a floor ramping 0.7 -> this over
+/// `retrieve::store_scale_ramp`, instead of the typed default
+/// 0.7 at every scale. A prose fact's predicate signature is
+/// its sentence frame words, not a registered relation, so
+/// per-signature saturation discounts supporting sentences
+/// that happen to share frame words with an already-packed
+/// fact — the typed band-cutting rule has no band to cut
+/// here. Swept pack-level (0.55/0.7/0.85/1.0 on HotpotQA
+/// small+large): at large, 0.85 alone moved both-covered
+/// 14/31/47 -> 13/32/48 (100/250/500); combined with the
+/// gamma rule it reaches 13/33/51 in the sweep; at
+/// small it cost 20/46/64 -> 18/46/66, which the scale ramp
+/// avoids. Typed surfaces keep the configured saturation by
+/// construction. `BABELEA_PROSE_SATURATION=<f>` overrides the
+/// ramp with a fixed floor (0.7 reproduces the pre-cycle-20
+/// rule).
+pub const DEFAULT_PROSE_SATURATION: f64 = 0.85;
+
+fn prose_saturation(store_len: usize) -> f64 {
+    use std::sync::OnceLock;
+    static SAT: OnceLock<Option<f64>> = OnceLock::new();
+    let fixed = *SAT.get_or_init(|| {
+        std::env::var("BABELEA_PROSE_SATURATION")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+    });
+    fixed.unwrap_or(
+        0.7 + (DEFAULT_PROSE_SATURATION - 0.7)
+            * crate::retrieve::store_scale_ramp(store_len),
+    )
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct PackConfig {
     /// Hard token budget for the serialized pack.
     pub budget_tokens: usize,
-    /// Per-source saturation: the n-th fact from one source pack yields
-    /// `saturation^n` of its score. 1.0 disables saturation.
+    /// Saturation: the n-th fact with the same predicate signature
+    /// (the statement's frame words; facts without one group by
+    /// source pack) yields `saturation^n` of its score. 1.0
+    /// disables saturation. Keying by predicate rather than source
+    /// pack is what makes the rule bite on a single-source store:
+    /// measured on batch 3 (SPEC §12.5), every fact shares one
+    /// source pack, so per-source saturation discounted all
+    /// candidates uniformly and the tied same-template band
+    /// ("X is a citizen of France" ×13) filled the budget ahead of
+    /// the gold capital fact; per-predicate saturation discounts
+    /// each repeated template against itself.
     pub saturation: f64,
+    /// Predicate-class saturation keying (cycle 13, SPEC
+    /// §12.13): group saturation counts by predicate *class*
+    /// instead of the full predicate signature. A signature is
+    /// the statement's frame words, but an untyped value leaks
+    /// into it — "Albert Einstein's occupation is inventor /
+    /// physicist / philosopher …" yields ten distinct
+    /// signatures, so per-signature saturation never discounts
+    /// the occupation band that dominates person-subject packs
+    /// (Einstein-born 21 facts / 253 tok, 10 of them occupation
+    /// facts). The class key is the registered predicate ids
+    /// when present, else the signature truncated after its
+    /// first non-initial copula ("s occupation is"), else its
+    /// first three words ("is a citizen"). `false` is the
+    /// pre-cycle-13 keying, kept for same-binary before/after.
+    pub predicate_class_saturation: bool,
+    /// Relevance gate threshold on a candidate's *content score*
+    /// (see `retrieve::content_score`): overlap made entirely of
+    /// function words or one-character tokens contributes nothing,
+    /// however rare those tokens are in the store. A candidate must
+    /// additionally share at least two distinct content tokens with
+    /// the query, or one that belongs to its typed entities. If no
+    /// candidate qualifies, the pack is empty — weakly related facts
+    /// are noise to a small reader, not supplementation, so the
+    /// structure packs nothing and the reader answers from its own
+    /// knowledge (SPEC §8). 0.0 disables the gate.
+    pub min_top_score: f64,
+    /// Reference day for validity priority (SPEC §11.6): when set,
+    /// a candidate whose source-stated validity interval does not
+    /// contain the day is *shadowed* — deferred behind every
+    /// unshadowed candidate — when another candidate of the same
+    /// assertion (same subject and predicate signature) has a
+    /// stated interval that does contain the day. The current
+    /// value of an assertion thus leads its pack's presentation
+    /// order, and its historical values fill only what budget
+    /// remains, while unrelated facts are ordered by score exactly
+    /// as before: validity arbitrates between values of one
+    /// assertion, never between assertions. `None` disables the
+    /// priority — the pre-existing behaviour, used by the probe and
+    /// the bench configs.
+    pub reference_day: Option<Day>,
+    /// Relative score floor for pack precision (SPEC §12.5):
+    /// candidates scoring below this fraction of the top candidate
+    /// score are not packed at all — the budget is a ceiling, not
+    /// a target to fill. Measured motivation: packing previously
+    /// filled the whole budget from the tied template band below
+    /// the gold fact (production packs ~49 facts at ~2–10% gold
+    /// precision; coding packs 12 facts, 27.5% distractor-library
+    /// facts), so most of what the reader saw was band noise the
+    /// structure itself scored far below its best evidence. The
+    /// floor is relative, not absolute, because score scale moves
+    /// with store size and query length; bridge facts are scored
+    /// in the same currency (`retrieve::expand_bridge_scored`), so
+    /// a specific-entity bridge fact can clear the floor while hub
+    /// bridge facts cannot. 0.0 disables it (the pre-cycle-2
+    /// behaviour, kept for reproducing recorded packs).
+    pub min_relative_score: f64,
+    /// Per-entity saturation (SPEC §12.7, cycle 4): the n-th
+    /// selected fact mentioning the same entity yields
+    /// `entity_saturation^n` of its score in the greedy gain,
+    /// where n is the largest already-selected mention count over
+    /// the candidate's entities. The related band that fills
+    /// country packs ("X is a citizen/commune of France" ×38 at
+    /// one tied score, capital-of-France pack 43 facts) shares
+    /// the query's subject entity, not a predicate — each fact's
+    /// subject differs — so per-predicate saturation cannot
+    /// discount it against itself. 1.0 disables.
+    pub entity_saturation: f64,
+    /// Marginal-gain floor (SPEC §12.7, cycle 4): a candidate is
+    /// packed only while its saturated gain (predicate × entity
+    /// saturation applied) stays at or above this fraction of
+    /// the top candidate score — the relative floor applied to
+    /// marginal gain instead of raw score, so saturation can
+    /// actually stop packing instead of only reordering a
+    /// budget-filling greedy. The default equals
+    /// `min_relative_score`: the same floor, in the same
+    /// currency. A higher ratio is just a higher raw floor and
+    /// was measured to break probe bridge recall (0.65: bridge
+    /// gold at ~0.6 × top falls under it, recall 1.000 -> 0.000).
+    /// 0.0 disables. The top-scored candidate is always packed
+    /// regardless.
+    pub min_marginal_gain_ratio: f64,
+    /// Predicate-evidence exemption (SPEC §12.7, cycle 4):
+    /// candidates carrying relation evidence for the query — a
+    /// shared registered predicate word, an
+    /// interrogative-matched property id, or a
+    /// predicate-signature content word shared with the query —
+    /// are exempt from per-entity saturation and the
+    /// marginal-gain floor, and do not count toward per-entity
+    /// volume. Measured motivation: gold facts often sit in the
+    /// tied anchor band and are selected late by gain-per-token
+    /// (short band facts win the race), so an unexempted volume
+    /// rule fills or closes on band facts first and then blocks
+    /// the gold fact itself — production gold 15/16 -> 13/16
+    /// under the marginal floor alone, 9/16 under a per-entity
+    /// cap; with the exemption every measured gold set is
+    /// unchanged.
+    pub predicate_evidence_exempt: bool,
+    /// Whether derived facts (write-time conclusions, §9.5/§9.6)
+    /// may claim the predicate-evidence exemption. Default
+    /// `true`: closing the exemption to derived facts was
+    /// measured in cycle 7 (SPEC §9.7) and rejected — it cuts
+    /// capital packs (498 -> 359 tok average over four capital
+    /// queries) but two-hop answer facts, which are derived by
+    /// construction and selected late from their premise band,
+    /// lose the protection the exemption exists for (reach
+    /// 20/20 -> 16/20). The band is instead cut by scoping the
+    /// exemption to subject-anchored facts (below) and by the
+    /// derived seed-score discount
+    /// (`retrieve::DERIVED_SCORE_DISCOUNT`). `false` remains
+    /// for same-binary reproduction of the rejected variant.
+    pub derived_predicate_exempt: bool,
+    /// Whether the predicate-evidence exemption additionally
+    /// requires the fact's subject to be named in the query
+    /// (subject surface at a word boundary, a whole registered
+    /// alias of the subject entity in the query tokens, or a
+    /// partial alias match preserving its first and last
+    /// tokens — transliteration variants). Default `true`
+    /// (cycle 7, SPEC §9.7): relation evidence alone also
+    /// matches band facts that merely mention the query entity
+    /// as object ("X is a prefectural capital of Japan", "Y
+    /// died in Paris", citizen∘capital conclusions on a
+    /// capital query), and every such fact was exempt from the
+    /// marginal-gain floor, so capital packs filled the budget
+    /// (37 facts / 498 tok) and Japanese relevant packs
+    /// averaged 278 tok. The query asks for a relation *of*
+    /// its subject entity, so the exemption — whose measured
+    /// purpose is protecting the gold fact selected late from
+    /// its band — is scoped to facts about that entity.
+    /// `false` is the cycle-4 rule, kept for same-binary
+    /// before/after.
+    pub predicate_exempt_requires_subject_anchor: bool,
+    /// Stage-boundary repack budget reserve (cycle 9, SPEC
+    /// §12.9): fraction of the pack budget reserved, in
+    /// `repack::repack`, for candidates anchored by the
+    /// next-task item but not by any state/spec identifier —
+    /// the new stage's evidence, which the previous stage's
+    /// error band otherwise crowds out of the budget (and
+    /// whose signature fact can sit just under the relative
+    /// floor: multi-read's qv_read at 0.532x top against the
+    /// 0.55 floor, its width fact cut by budget exhaustion).
+    /// `pack` itself ignores this field; only checkpoint
+    /// repacking has a next task to reserve for, so every
+    /// non-repack surface is unchanged by construction.
+    /// 0.0 disables the reserve (pre-cycle-9 behaviour).
+    pub next_task_reserve_fraction: f64,
+    /// Relative score floor for reserve candidates, as a
+    /// fraction of the global top candidate score (cycle 9):
+    /// lower than `min_relative_score`, because the reserve
+    /// exists exactly for new-spec facts the state band
+    /// outscores; the floor still keeps weak next-task-word
+    /// matches (a shared generic word) out of the reserve.
+    pub next_task_reserve_floor_ratio: f64,
+    /// Whether the stage-boundary reserve is spent only on
+    /// at-risk candidates — next-task-anchored candidates below
+    /// the ordinary relative floor, which the ordinary pack
+    /// would drop (cycle 12, SPEC §12.12). Without this the
+    /// reserve pre-spends its slice on new-spec facts that
+    /// clear the ordinary floor anyway, and the at-risk shape
+    /// fact it exists for (multi2-clamp-seal-list's seal pair
+    /// fact at 0.523x top) loses the reserve budget race to
+    /// them. `pack` ignores the field; repack-only.
+    pub next_task_reserve_at_risk_only: bool,
+    /// Anchor-band retention floor (cycle 12, SPEC §12.12): in
+    /// `repack::repack`, every anchor the artefact names — a
+    /// structured identifier from the state/spec texts, and
+    /// (when `anchor_retention_next_task`) a next-task content
+    /// word — keeps at least one packed fact matching it. When
+    /// the ordinary pack contains none, the anchor's
+    /// best-scoring candidate is retained exempt from the
+    /// relative/marginal floors, provided it scores at least
+    /// this fraction of the global top; budget room is made
+    /// by evicting band duplicates (never a sole anchor
+    /// representative, never the top fact). Measured
+    /// motivation: on retries the loud bands inflate the top
+    /// score until a named function's whole band falls under
+    /// the relative floor (multi2-merge-dedup-checksum stage 3:
+    /// qv_merge argument-order fact at 0.543x top against the
+    /// 0.55 floor, signature at 0.403x; the reader then
+    /// invents `quorvex.merge` — a note cannot supply a name
+    /// the pack lost), and a next-task word's only evidence
+    /// can sit far below it (multi2-dedup-fold-read's qv_read
+    /// signature, the best "reading" fact, at 0.379x top on
+    /// retry). The floor keeps weak generic-word matches out.
+    /// 0.0 disables retention (pre-cycle-12 behaviour,
+    /// kept for same-binary before/after). `pack` ignores
+    /// the field.
+    pub anchor_retention_floor_ratio: f64,
+    /// Whether anchor-band retention also covers next-task
+    /// content words, or only named structured identifiers.
+    pub anchor_retention_next_task: bool,
+    /// Shape-fact retention (cycle 14, SPEC §12.14): extend
+    /// anchor-band retention from "at least one packed fact per
+    /// named anchor" to "the anchor's return-shape fact, when a
+    /// candidate fact states one". A shape fact is a candidate
+    /// matching the anchor whose text carries a return verb
+    /// (`returns` / `yields`, closed list in `repack`). Measured
+    /// motivation: cycle 13 closed the flag coverage on
+    /// multi3-rank-seal-list, yet the task still failed at the
+    /// stage cap because no pack in any condition/stage carried
+    /// the seal pair fact ("qv_seal returns a pair of the sealed
+    /// byte list and an integer tag") — gold *name* presence
+    /// (22/22 in cycle 12) does not imply gold *shape-fact*
+    /// presence, and the reader believed the whole pair was the
+    /// byte list. The retained shape fact is exempt from the
+    /// relative/marginal floors like a band retention, rival-
+    /// guarded the same way, and protected from eviction by
+    /// later retentions. `pack` ignores the field; repack-only.
+    pub anchor_shape_retention: bool,
+    /// Floor for shape-fact retention, as a fraction of the
+    /// global top candidate score: a shape candidate below it
+    /// is not retained. Separate from
+    /// `anchor_retention_floor_ratio` because a shape fact's
+    /// score is not its band's score — the pair fact can sit
+    /// far below the signature fact that satisfies the band.
+    pub anchor_shape_retention_floor_ratio: f64,
+    /// Whether shape-fact retention also covers next-task
+    /// content words, or only named structured identifiers.
+    /// A next-task word has not named a function yet — the
+    /// stage-boundary reserve is its evidence route — so the
+    /// default is named anchors only.
+    pub anchor_shape_retention_next_task: bool,
+    /// Pack gain length exponent (cycle 16, SPEC §12.16): the
+    /// greedy pick maximises saturated gain divided by
+    /// `cost^gain_length_exponent` instead of by cost. Below 1.0
+    /// a long fact is penalised less than proportionally to its
+    /// length — gain-per-token calibrated on short typed
+    /// statements prefers short fragments over long supporting
+    /// sentences at equal score (cycle 15: floors-off filled
+    /// 249 tok with 18.8 facts at 13 tok/fact and both-covered
+    /// did not improve). 1.0 is the pre-cycle-16 rule.
+    pub gain_length_exponent: f64,
+    /// Prose-regime floor (cycle 16, SPEC §12.16): when the
+    /// median fact length among the top-64 candidates reaches
+    /// `prose_floor_median_len` tokens, both floor ratios are
+    /// replaced by `prose_floor_ratio` for this pack. 0
+    /// disables the regime rule.
+    pub prose_floor_median_len: usize,
+    pub prose_floor_ratio: f64,
+    /// Serialize each packed fact that carries a source title
+    /// (`SourceRef::title`, prose ingest) with a `"<title>: "`
+    /// prefix (cycle 16 opt-in, cycle 17 fact-field default,
+    /// SPEC §12.16/§12.17; see
+    /// `serialize::serialize_with_titles`), charging the prefix
+    /// tokens to the budget. Default `true`: the title field
+    /// exists only where ingest registered a human title, so
+    /// typed surfaces (batch-id source packs, no title field)
+    /// serialize exactly as before by construction. `false`
+    /// reproduces the untitled pack for same-binary
+    /// before/after measurement.
+    pub serialize_fact_titles: bool,
 }
 
 impl Default for PackConfig {
@@ -23,8 +464,37 @@ impl Default for PackConfig {
         Self {
             budget_tokens: 500,
             saturation: 0.7,
+            predicate_class_saturation: true,
+            min_top_score: DEFAULT_MIN_TOP_SCORE,
+            reference_day: None,
+            min_relative_score: DEFAULT_MIN_RELATIVE_SCORE,
+            entity_saturation: DEFAULT_ENTITY_SATURATION,
+            min_marginal_gain_ratio: DEFAULT_MIN_RELATIVE_SCORE,
+            predicate_evidence_exempt: true,
+            derived_predicate_exempt: true,
+            predicate_exempt_requires_subject_anchor: true,
+            next_task_reserve_fraction: DEFAULT_NEXT_TASK_RESERVE_FRACTION,
+            next_task_reserve_floor_ratio: DEFAULT_NEXT_TASK_RESERVE_FLOOR_RATIO,
+            next_task_reserve_at_risk_only: true,
+            anchor_retention_floor_ratio: DEFAULT_ANCHOR_RETENTION_FLOOR_RATIO,
+            anchor_retention_next_task: true,
+            anchor_shape_retention: true,
+            anchor_shape_retention_floor_ratio:
+                DEFAULT_ANCHOR_SHAPE_RETENTION_FLOOR_RATIO,
+            anchor_shape_retention_next_task: false,
+            gain_length_exponent: DEFAULT_GAIN_LENGTH_EXPONENT,
+            prose_floor_median_len: DEFAULT_PROSE_FLOOR_MEDIAN_LEN,
+            prose_floor_ratio: DEFAULT_PROSE_FLOOR_RATIO,
+            serialize_fact_titles: true,
         }
     }
+}
+
+/// Whether a fact's validity interval contains `day`. A missing
+/// start is unbounded below, a missing end unbounded above.
+fn valid_at(fact: &Fact, day: Day) -> bool {
+    fact.valid_from.map(|vf| vf <= day).unwrap_or(true)
+        && fact.valid_to.map(|vt| day <= vt).unwrap_or(true)
 }
 
 /// A packed set of facts, in presentation order.
@@ -40,7 +510,94 @@ pub struct Pack {
 /// Presentation order (draft rule, position bias): highest-scored fact
 /// first, second-highest last, the rest between them by score. Facts
 /// marked superseded are never packed.
-pub fn pack(store: &Store, scored: &[(FactId, f64)], cfg: &PackConfig) -> Pack {
+pub fn pack<T: Tokenizer>(
+    store: &Store,
+    index: &Index,
+    tokenizer: &T,
+    query_tokens: &[TokenId],
+    scored: &[(FactId, f64)],
+    cfg: &PackConfig,
+) -> Pack {
+    // Relevance gate (SPEC §8): a candidate is evidence only if its
+    // content score reaches the threshold AND the overlap is more
+    // than one stray word — at least two distinct shared content
+    // tokens, or a shared content token that belongs to one of the
+    // fact's typed entities (a lone entity name is a specific
+    // anchor; a lone generic word is not, however rare it is in the
+    // store). If no candidate qualifies, no hit is actually about
+    // the query: pack nothing rather than fill the budget with
+    // weakly related facts. The gate deliberately ignores the
+    // ranking score: a single rare function token can push a fact's
+    // score arbitrarily high (production batch 1: "World War I"
+    // answering a cake recipe query at 11.66 through " I"), and a
+    // single rare generic word can do the same to the content score
+    // ("good" at 12.59 through "Wikipedia is a digital public
+    // good."). Both failure modes are measured, not hypothetical.
+    if cfg.min_top_score > 0.0 {
+        let content_query = content_query_tokens(tokenizer, query_tokens);
+        // Japanese-side calibration (SPEC §11.7): on the batch-3
+        // alias store, Japanese relevant and unrelated queries are
+        // inseparable by content score (relevant median 24.0,
+        // entity-howto unrelated median 22.7) and by shared-token
+        // count, because the everyday things how-to questions name
+        // are themselves store entities with Japanese surfaces —
+        // entity overlap is exactly what they have. What they lack
+        // is relation overlap: a relevant Japanese query shares a
+        // whole registered predicate word with the fact it asks
+        // about （首都, 公用語, 職業, 生まれ), a how-to query shares
+        // only procedure vocabulary （作り方, コツ, 方法) that no
+        // stored relation is asserted through. So for a CJK query,
+        // a candidate carrying registered CJK predicate surfaces
+        // qualifies only with predicate-word evidence plus entity
+        // evidence (a shared entity token, or at least three shared
+        // content tokens where entity typing missed the name —
+        // measured shape: アイザック・ニュートンの職業）.
+        //
+        // Cycle 4 adds the second relation-evidence route: a query
+        // naming no predicate word still asks for a relation at
+        // the answer-type level （フランスの言語は？, パリはどこに
+        // ある？, 亡くなったのはいつ？, 誰が作った？ — measured 0/22
+        // packs before). Such a candidate qualifies when its
+        // registered property id matches the query's interrogative
+        // class (`retrieve::interrogative_properties`) AND a whole
+        // registered entity alias occurs in the query. The entity
+        // bar is higher than the predicate-word route's on
+        // purpose: answer-type evidence is weaker than a named
+        // relation, and the measured unrelated shape with an
+        // interrogative — 近くのコンビニはどこにある？ — names no
+        // whole alias, only an alias fragment. Candidates without
+        // registered predicate structure, and non-CJK queries,
+        // keep the token-evidence rule above unchanged.
+        let query_has_cjk = content_query.iter().any(|t| {
+            tokenizer
+                .decode(&[*t])
+                .chars()
+                .any(|c| ('\u{3040}'..='\u{30FF}').contains(&c) || ('\u{4E00}'..='\u{9FFF}').contains(&c))
+        });
+        let passes = scored
+            .iter()
+            .filter_map(|(id, _)| store.get(*id))
+            .filter(|f| f.superseded_by.is_none())
+            .any(|f| {
+                let ev = gate_evidence(index, f, &content_query, query_tokens, tokenizer);
+                if ev.content_score < cfg.min_top_score {
+                    return false;
+                }
+                if query_has_cjk && ev.predicate_applicable {
+                    (ev.predicate_word_shared && (ev.entity_shared || ev.shared_content >= 3))
+                        || (ev.interrogative_shared && ev.whole_entity_shared)
+                } else {
+                    ev.shared_content >= 2 || ev.entity_shared
+                }
+            });
+        if !passes {
+            return Pack {
+                facts: Vec::new(),
+                total_tokens: 0,
+            };
+        }
+    }
+
     // Candidates in deterministic order: score desc, id asc.
     let mut candidates: Vec<(FactId, f64)> = scored
         .iter()
@@ -58,10 +615,379 @@ pub fn pack(store: &Store, scored: &[(FactId, f64)], cfg: &PackConfig) -> Pack {
             .then(a.0.cmp(&b.0))
     });
 
+    // Relative score floor (SPEC §12.5): drop candidates the
+    // structure itself scores far below its best evidence, instead
+    // of filling the budget with them. The top candidate always
+    // survives (the floor is a fraction of its own score).
+    // Prose-regime floor (cycle 16, see
+    // DEFAULT_PROSE_FLOOR_MEDIAN_LEN): the effective floor
+    // ratios for this pack.
+    let regime_len: usize = std::env::var("BABELEA_FLOOR_REGIME_LEN")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(cfg.prose_floor_median_len);
+    let mut prose_regime = false;
+    let (eff_relative, eff_marginal) = if regime_len > 0 && !candidates.is_empty() {
+        let mut lens: Vec<usize> = candidates
+            .iter()
+            .take(64)
+            .filter_map(|(id, _)| store.get(*id).map(|f| f.token_len()))
+            .collect();
+        lens.sort_unstable();
+        // Cycle 36 (SPEC §12.36): the typed-evidence veto is
+        // retrieval-side only. Applying it here, over the
+        // score-sorted seed+bridge candidate list, was priced
+        // and rejected: it fired on one HotpotQA small query
+        // whose bridge candidates put short typed evidence at
+        // the top of the pack list and cost both-covered
+        // 20/46/64 -> 19/45/63, while the retrieval-side veto
+        // alone already removes the full-mix production tax
+        // (foreign 13/223 -> 0/204). The regime decision is
+        // made once, on the seed set it was measured on.
+        if lens[lens.len() / 2] >= regime_len {
+            prose_regime = true;
+            // The regime rule only lowers floors; a disabled
+            // floor (0.0, the ablation form) stays disabled.
+            let lower = |floor: f64| {
+                if floor > 0.0 {
+                    floor.min(cfg.prose_floor_ratio)
+                } else {
+                    floor
+                }
+            };
+            (lower(cfg.min_relative_score), lower(cfg.min_marginal_gain_ratio))
+        } else {
+            (cfg.min_relative_score, cfg.min_marginal_gain_ratio)
+        }
+    } else {
+        (cfg.min_relative_score, cfg.min_marginal_gain_ratio)
+    };
+    if eff_relative > 0.0 {
+        if let Some(top) = candidates.first().map(|(_, s)| *s) {
+            let floor = top * eff_relative;
+            // Derived-conclusion floor exemption (cycle 18,
+            // §12.18): a materialized conclusion whose subject
+            // the query names is answer-shaped evidence, but it
+            // scores below the floor by construction — the
+            // derived seed discount (0.70) plus an object the
+            // query does not name (the answer) price it under
+            // its own premises (measured 0.52x top on the
+            // emergence transitive set). The floor exists to cut
+            // band noise, not the structure's own conclusions
+            // about the asked entity; the greedy volume rules
+            // still decide whether it packs.
+            // `BABELEA_DERIVED_FLOOR_EXEMPT=0` disables it.
+            let exempt_enabled = !std::env::var("BABELEA_DERIVED_FLOOR_EXEMPT")
+                .is_ok_and(|v| v == "0");
+            let query_text = tokenizer.decode(query_tokens).to_lowercase();
+            candidates.retain(|(id, s)| {
+                *s >= floor
+                    || (exempt_enabled
+                        && store.get(*id).is_some_and(|f| {
+                            is_algebra_derived(f)
+                                && f.subject.as_ref().is_some_and(|subject| {
+                                    let surface = subject.to_lowercase();
+                                    (surface.chars().count() >= 2
+                                        && contains_at_word_boundary(&query_text, &surface))
+                                        || f.entities
+                                            .iter()
+                                            .filter(|e| &e.surface == subject)
+                                            .flat_map(|e| e.alias_token_seqs.iter())
+                                            .any(|seq| {
+                                                contains_sequence(query_tokens, seq)
+                                                    && tokenizer
+                                                        .decode(seq)
+                                                        .chars()
+                                                        .count()
+                                                        >= 2
+                                            })
+                                })
+                        }))
+            });
+        }
+    }
+
+    // Validity priority (SPEC §11.6): with a reference day set, a
+    // candidate is shadowed when its own stated interval misses
+    // the day but a sibling candidate — same subject, same
+    // predicate signature, i.e. another value of the same
+    // assertion — has a stated interval containing it. Shadowed
+    // candidates enter the greedy pick only once no unshadowed
+    // candidate can still be taken, and a selected candidate that
+    // did the shadowing (the assertion's current value) leads the
+    // presentation order.
+    let mut leaders: std::collections::HashSet<FactId> = std::collections::HashSet::new();
+    let shadowed: std::collections::HashSet<FactId> = match cfg.reference_day {
+        None => std::collections::HashSet::new(),
+        Some(day) => {
+            let group_of = |f: &Fact| -> Option<(String, String)> {
+                match (&f.subject, &f.predicate) {
+                    (Some(s), Some(p)) => Some((s.clone(), p.clone())),
+                    _ => None,
+                }
+            };
+            let mut current_groups: std::collections::HashSet<(String, String)> =
+                std::collections::HashSet::new();
+            for (id, _) in &candidates {
+                if let Some(f) = store.get(*id) {
+                    if f.validity_explicit && valid_at(f, day) {
+                        if let Some(g) = group_of(f) {
+                            current_groups.insert(g);
+                        }
+                    }
+                }
+            }
+            let shadowed: std::collections::HashSet<FactId> = candidates
+                .iter()
+                .filter(|(id, _)| {
+                    store
+                        .get(*id)
+                        .map(|f| {
+                            f.validity_explicit
+                                && !valid_at(f, day)
+                                && group_of(f)
+                                    .map(|g| current_groups.contains(&g))
+                                    .unwrap_or(false)
+                        })
+                        .unwrap_or(false)
+                })
+                .map(|(id, _)| *id)
+                .collect();
+            let shadowed_groups: std::collections::HashSet<(String, String)> = shadowed
+                .iter()
+                .filter_map(|id| store.get(*id))
+                .filter_map(group_of)
+                .collect();
+            leaders = candidates
+                .iter()
+                .filter(|(id, _)| {
+                    store
+                        .get(*id)
+                        .map(|f| {
+                            f.validity_explicit
+                                && valid_at(f, day)
+                                && group_of(f)
+                                    .map(|g| shadowed_groups.contains(&g))
+                                    .unwrap_or(false)
+                        })
+                        .unwrap_or(false)
+                })
+                .map(|(id, _)| *id)
+                .collect();
+            shadowed
+        }
+    };
+    let mut allow_shadowed = shadowed.is_empty();
+
+    // Predicate-evidence set for the cycle-4 exemption (see
+    // PackConfig::predicate_evidence_exempt): candidates whose
+    // relation the query actually names — registered predicate
+    // word shared, interrogative-matched property id, or a
+    // predicate-signature content word shared with the query
+    // (exact, or one word a prefix of the other with the shorter
+    // at least three characters: "die" in the query against
+    // "died in" in the signature). Computed only when an
+    // exemption-consuming rule is active.
+    let predicate_evidence: std::collections::HashSet<FactId> =
+        if cfg.predicate_evidence_exempt
+            && (cfg.entity_saturation < 1.0 || cfg.min_marginal_gain_ratio > 0.0)
+        {
+            let content_query = content_query_tokens(tokenizer, query_tokens);
+            let query_words: Vec<String> = tokenizer
+                .decode(query_tokens)
+                .to_lowercase()
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .filter(|w| w.chars().count() >= 3 && !crate::retrieve::is_function_word(w))
+                .map(|w| w.to_string())
+                .collect();
+            let query_text = tokenizer.decode(query_tokens).to_lowercase();
+            let derived_evidence = !std::env::var("BABELEA_DERIVED_EVIDENCE")
+                .is_ok_and(|v| v == "0");
+            candidates
+                .iter()
+                .filter_map(|(id, _)| store.get(*id).map(|f| (*id, f)))
+                .filter(|(_, f)| {
+                    // Cycle-7 scoping of the exemption (see the two
+                    // PackConfig fields): derived conclusions and
+                    // object-mention band facts carry predicate
+                    // evidence without being the gold fact the
+                    // exemption exists to protect.
+                    if !cfg.derived_predicate_exempt && !f.derived_from.is_empty() {
+                        return false;
+                    }
+                    let mut subject_named_flag = false;
+                    if cfg.predicate_exempt_requires_subject_anchor {
+                        let subject_named = match &f.subject {
+                            Some(subject) => {
+                                let surface = subject.to_lowercase();
+                                (surface.chars().count() >= 2
+                                    && contains_at_word_boundary(&query_text, &surface))
+                                    || f.entities
+                                        .iter()
+                                        .filter(|e| &e.surface == subject)
+                                        .flat_map(|e| e.alias_token_seqs.iter())
+                                        .any(|seq| {
+                                            // Whole alias in the query, or
+                                            // a partial alias match whose
+                                            // first and last tokens both
+                                            // occur in the query:
+                                            // transliteration variants
+                                            // （オディシャ州 in the query
+                                            // against the registered
+                                            // オリッサ州) preserve the
+                                            // head and tail fragments but
+                                            // no whole alias, and the gold
+                                            // fact is otherwise
+                                            // indistinguishable from its
+                                            // template band (measured
+                                            // cycle 7: Japanese gold
+                                            // 30/30 -> 29/30 without the
+                                            // partial route; a plain
+                                            // two-token overlap re-exempts
+                                            // band facts whose subject
+                                            // alias shares common kana).
+                                            (contains_sequence(query_tokens, seq)
+                                                && tokenizer.decode(seq).chars().count() >= 2)
+                                                || (seq.len() >= 3
+                                                    && query_tokens.contains(&seq[0])
+                                                    && query_tokens
+                                                        .contains(&seq[seq.len() - 1]))
+                                        })
+                            }
+                            None => false,
+                        };
+                        if !subject_named {
+                            return false;
+                        }
+                        subject_named_flag = true;
+                    }
+                    // Cycle 18 (§12.18): a derived conclusion
+                    // about the query's named subject is
+                    // predicate evidence by construction — the
+                    // structure materialized it for exactly this
+                    // subject, and its predicate words need not
+                    // match the query's form ("taller than"
+                    // against "tallest"). Without this the
+                    // marginal-gain floor cuts it behind its own
+                    // premises (comparison conclusion in pack
+                    // 5/12). Object-mention derived band facts
+                    // stay scoped out by the subject anchor
+                    // above (cycle 7).
+                    if subject_named_flag && is_algebra_derived(f) && derived_evidence {
+                        return true;
+                    }
+                    let ev = gate_evidence(index, f, &content_query, query_tokens, tokenizer);
+                    if ev.predicate_word_shared || ev.interrogative_shared {
+                        return true;
+                    }
+                    match &f.predicate {
+                        Some(sig) => sig.split_whitespace().any(|w| {
+                            let w = w.trim_matches(|c: char| !c.is_alphanumeric());
+                            w.chars().count() >= 3
+                                && !crate::retrieve::is_function_word(w)
+                                && query_words.iter().any(|q| {
+                                    q == w
+                                        || (q.chars().count() >= 3
+                                            && (w.starts_with(q.as_str())
+                                                || q.starts_with(w)))
+                                })
+                        }),
+                        None => false,
+                    }
+                })
+                .map(|(id, _)| id)
+                .collect()
+        } else {
+            std::collections::HashSet::new()
+        };
+
     let mut selected: Vec<(FactId, f64)> = Vec::new();
     let mut used = 0usize;
-    let mut source_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    // Saturation counts per predicate signature (see PackConfig).
+    let saturation_key = |fact: &Fact| -> String {
+        // Derived conclusions keep the full-signature key: their
+        // signature embeds the composed relation ("is a citizen
+        // of whose capital is"), and class truncation would
+        // merge them into their premise band (measured cycle 13:
+        // two-hop reach 20/20 -> 19/20 at saturation 0.7).
+        if cfg.predicate_class_saturation && fact.derived_from.is_empty() {
+            if !fact.predicate_ids.is_empty() {
+                return format!("pid:{}", fact.predicate_ids.join("+"));
+            }
+            if let Some(p) = &fact.predicate {
+                let words: Vec<&str> = p.split_whitespace().collect();
+                // Truncate after the first non-initial copula:
+                // what follows it is the value the frame was
+                // supposed to exclude ("s occupation is
+                // inventor"). An initial copula starts the
+                // frame itself ("is a citizen of …"), where the
+                // first three words name the class.
+                if let Some(i) = words.iter().position(|w| {
+                    matches!(*w, "is" | "are" | "was" | "were")
+                }) {
+                    if i >= 1 {
+                        return format!("pred:{}", words[..=i].join(" "));
+                    }
+                }
+                if words.len() > 3 {
+                    return format!("pred:{}", words[..3].join(" "));
+                }
+                return format!("pred:{p}");
+            }
+        }
+        match &fact.predicate {
+            Some(p) => format!("pred:{p}"),
+            None => format!("src:{}", fact.source.pack),
+        }
+    };
+    let mut source_counts: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    // Selected mention counts per entity surface (cycle 4
+    // per-entity saturation / cap).
+    let mut entity_counts: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    let top_score = candidates.first().map(|(_, s)| *s).unwrap_or(0.0);
+    // Same-binary sweep override (see DEFAULT_GAIN_LENGTH_EXPONENT).
+    let gain_alpha = std::env::var("BABELEA_GAIN_ALPHA")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(cfg.gain_length_exponent);
 
+    // The top-scored candidate is always packed first (when it fits
+    // and is not validity-shadowed): gain-per-token greedy otherwise
+    // drops exactly the best evidence when it is a few tokens longer
+    // than its template band — measured on フランスの公用語は？,
+    // where the gold fact was the top seed (65.16) yet fell out of
+    // a 51-fact pack behind shorter band facts at 45.54 (SPEC
+    // §11.7). A pack excluding its own top seed contradicts the
+    // structure's own ranking; the greedy race decides the rest.
+    // Titles already charged in this pack (cycle 20 title
+    // dedupe, see serialize::title_dedupe_enabled): a repeat
+    // title's prefix is neither serialized nor charged.
+    let mut selected_titles: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    let fact_cost = |fact: &Fact,
+                     selected_titles: &std::collections::HashSet<String>|
+     -> usize {
+        fact.token_len()
+            + 1
+            + if cfg.serialize_fact_titles
+                && !(crate::serialize::title_dedupe_enabled(store.len())
+                    && fact
+                        .source
+                        .title
+                        .as_ref()
+                        .map(|t| selected_titles.contains(t))
+                        .unwrap_or(false))
+            {
+                crate::serialize::title_prefix(fact, tokenizer)
+                    .map(|prefix| tokenizer.encode_text(&prefix).len())
+                    .unwrap_or(0)
+            } else {
+                0
+            }
+    };
+    let mut first_pick = true;
     loop {
         // Pick the remaining candidate with the best saturated gain/token.
         let mut best: Option<(usize, f64)> = None;
@@ -69,28 +995,95 @@ pub fn pack(store: &Store, scored: &[(FactId, f64)], cfg: &PackConfig) -> Pack {
             if selected.iter().any(|(sid, _)| sid == id) {
                 continue;
             }
+            if !allow_shadowed && shadowed.contains(id) {
+                continue;
+            }
             let fact = store.get(*id).expect("candidate fact exists");
-            let cost = fact.token_len() + 1; // +1 delimiter
+            let cost = fact_cost(fact, &selected_titles); // +1 delimiter
             if used + cost > cfg.budget_tokens {
                 continue;
             }
-            let n = *source_counts.get(&fact.source.pack).unwrap_or(&0);
-            let gain = s * cfg.saturation.powi(n as i32);
-            let ratio = gain / cost as f64;
+            if first_pick && i == 0 {
+                best = Some((i, f64::INFINITY));
+                break;
+            }
+            let n = *source_counts.get(&saturation_key(fact)).unwrap_or(&0);
+            // Per-entity volume (cycle 4): the largest
+            // already-selected mention count over this candidate's
+            // entities. The related band around a query subject
+            // shares that entity while differing in subject and
+            // predicate, so this is the count predicate saturation
+            // cannot see.
+            let entity_n = if cfg.predicate_evidence_exempt
+                && predicate_evidence.contains(id)
+            {
+                0
+            } else {
+                fact.entities
+                    .iter()
+                    .map(|e| entity_counts.get(&e.surface).copied().unwrap_or(0))
+                    .max()
+                    .unwrap_or(0)
+            };
+            let eff_saturation = if prose_regime {
+                cfg.saturation.max(prose_saturation(store.len()))
+            } else {
+                cfg.saturation
+            };
+            let gain = s
+                * eff_saturation.powi(n as i32)
+                * cfg.entity_saturation.powi(entity_n as i32);
+            if eff_marginal > 0.0
+                && gain < top_score * eff_marginal
+                && !(cfg.predicate_evidence_exempt && predicate_evidence.contains(id))
+            {
+                continue;
+            }
+            let ratio = gain / (cost as f64).powf(gain_alpha);
             if best.map(|(_, r)| ratio > r).unwrap_or(true) {
                 best = Some((i, ratio));
             }
         }
-        let Some((i, _)) = best else { break };
+        let Some((i, _)) = best else {
+            if !allow_shadowed {
+                allow_shadowed = true;
+                continue;
+            }
+            break;
+        };
+        first_pick = false;
         let (id, s) = candidates[i];
         let fact = store.get(id).expect("candidate fact exists");
-        used += fact.token_len() + 1;
-        *source_counts.entry(fact.source.pack.clone()).or_insert(0) += 1;
+        used += fact_cost(fact, &selected_titles);
+        if cfg.serialize_fact_titles
+            && crate::serialize::title_prefix(fact, tokenizer).is_some()
+        {
+            if let Some(title) = &fact.source.title {
+                selected_titles.insert(title.clone());
+            }
+        }
+        *source_counts.entry(saturation_key(fact)).or_insert(0) += 1;
+        let mut seen_entities = std::collections::HashSet::new();
+        let count_entities =
+            !(cfg.predicate_evidence_exempt && predicate_evidence.contains(&id));
+        for e in if count_entities { &fact.entities[..] } else { &[] } {
+            if seen_entities.insert(e.surface.as_str()) {
+                *entity_counts.entry(e.surface.clone()).or_insert(0) += 1;
+            }
+        }
         selected.push((id, s));
     }
 
     // Presentation order: top fact at the head, second at the tail.
+    // A selected leader (an assertion's current value, SPEC §11.6)
+    // is promoted to the head first.
     let mut ordered: Vec<FactId> = selected.iter().map(|(id, _)| *id).collect();
+    if !leaders.is_empty() {
+        let (lead, rest): (Vec<FactId>, Vec<FactId>) =
+            ordered.iter().partition(|id| leaders.contains(id));
+        ordered = lead;
+        ordered.extend(rest);
+    }
     if ordered.len() >= 3 {
         let second = ordered.remove(1);
         ordered.push(second);
@@ -99,5 +1092,871 @@ pub fn pack(store: &Store, scored: &[(FactId, f64)], cfg: &PackConfig) -> Pack {
     Pack {
         facts: ordered,
         total_tokens: used,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::atomize::SentenceAtomizer;
+    use crate::index::Index;
+    use crate::ingest::ingest;
+    use crate::retrieve::retrieve;
+    use crate::tokenizer::{NaiveTokenizer, Tokenizer};
+
+    fn store_with_facts() -> (Store, Index, NaiveTokenizer) {
+        let mut store = Store::new();
+        let mut index = Index::new();
+        let tok = NaiveTokenizer;
+        // Fillers make generic words ("the", "and") genuinely generic.
+        for i in 0..40 {
+            ingest(
+                &mut store,
+                &mut index,
+                &SentenceAtomizer,
+                &tok,
+                &format!("the topic{i} and the summary{i} cover the agenda{i} and the minutes{i}"),
+                "filler",
+                0,
+            );
+        }
+        ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "check_aabb_collision returns true when the hitbox of one entity overlaps the hitbox of another entity",
+            "code",
+            0,
+        );
+        (store, index, tok)
+    }
+
+    #[test]
+    fn gate_empties_pack_for_unrelated_query() {
+        let (store, index, tok) = store_with_facts();
+        // Shares only generic tokens ("the", "and") with the store.
+        let q = tok.encode_text("push the branch and rebase the remote");
+        let scored = retrieve(&index, &store, &q, 64);
+        assert!(
+            !scored.is_empty(),
+            "weak hits exist; the gate, not retrieval, must empty the pack"
+        );
+        let p = pack(&store, &index, &tok, &q, &scored, &PackConfig::default());
+        assert!(p.facts.is_empty());
+        assert_eq!(p.total_tokens, 0);
+    }
+
+    #[test]
+    fn relative_floor_stops_pack_below_half_top_score() {
+        // Pack precision (SPEC §12.5): candidates far below the top
+        // score are not packed even with budget to spare; disabling
+        // the floor reproduces the fill-the-budget behaviour.
+        let (store, index, tok) = store_with_facts();
+        let q = tok.encode_text("check_aabb_collision hitbox cover");
+        let scored = retrieve(&index, &store, &q, 64);
+        let top = scored.first().map(|(_, s)| *s).unwrap_or(0.0);
+        assert!(top > 0.0);
+        let cfg = PackConfig {
+            budget_tokens: 2000,
+            ..PackConfig::default()
+        };
+        let p = pack(&store, &index, &tok, &q, &scored, &cfg);
+        let score_of = |id: &FactId| {
+            scored
+                .iter()
+                .find(|(sid, _)| sid == id)
+                .map(|(_, s)| *s)
+                .unwrap_or(0.0)
+        };
+        assert!(!p.facts.is_empty());
+        assert!(
+            p.facts.iter().all(|id| score_of(id) >= top * cfg.min_relative_score),
+            "no packed fact below the relative floor"
+        );
+        let cfg_off = PackConfig {
+            budget_tokens: 2000,
+            min_relative_score: 0.0,
+            // The marginal-gain floor is the same floor applied
+            // to saturated gain (cycle 4); disabling the floor
+            // means disabling both.
+            min_marginal_gain_ratio: 0.0,
+            entity_saturation: 1.0,
+            ..PackConfig::default()
+        };
+        let p_off = pack(&store, &index, &tok, &q, &scored, &cfg_off);
+        assert!(
+            p_off.facts.len() > p.facts.len(),
+            "floor off fills more of the budget ({} vs {})",
+            p_off.facts.len(),
+            p.facts.len()
+        );
+    }
+
+    #[test]
+    fn gate_disabled_packs_the_weak_hits() {
+        let (store, index, tok) = store_with_facts();
+        let q = tok.encode_text("push the branch and rebase the remote");
+        let scored = retrieve(&index, &store, &q, 64);
+        let cfg = PackConfig {
+            min_top_score: 0.0,
+            ..PackConfig::default()
+        };
+        let p = pack(&store, &index, &tok, &q, &scored, &cfg);
+        assert!(
+            !p.facts.is_empty(),
+            "with the gate off the weak hits are packed"
+        );
+    }
+
+    #[test]
+    fn gate_keeps_pack_for_related_query() {
+        let (store, index, tok) = store_with_facts();
+        let q = tok.encode_text("check_aabb_collision hitbox");
+        let scored = retrieve(&index, &store, &q, 64);
+        let p = pack(&store, &index, &tok, &q, &scored, &PackConfig::default());
+        assert_eq!(p.facts.len(), 1);
+    }
+
+    #[test]
+    fn reference_day_prioritizes_currently_valid_fact() {
+        // Production capital case (SPEC §11.6): the historical and
+        // current capital facts tie on retrieval score. With a
+        // reference day, the currently-valid one is packed first —
+        // and alone when the budget fits only one fact.
+        use crate::resolve::days_from_civil;
+        let mut store = Store::new();
+        let mut index = Index::new();
+        let tok = NaiveTokenizer;
+        for i in 0..40 {
+            ingest(
+                &mut store,
+                &mut index,
+                &SentenceAtomizer,
+                &tok,
+                &format!("the topic{i} and the summary{i} cover the agenda{i} and the minutes{i}"),
+                "filler",
+                0,
+            );
+        }
+        let vichy = ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "The capital of France is Vichy (from 1940 to 1944).",
+            "wikidata",
+            0,
+        )[0];
+        let paris = ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "The capital of France is Paris (from 1945).",
+            "wikidata",
+            0,
+        )[0];
+        let q = tok.encode_text("What is the capital of France?");
+        let scored = retrieve(&index, &store, &q, 64);
+        assert!(scored.iter().any(|(id, _)| *id == vichy));
+        assert!(scored.iter().any(|(id, _)| *id == paris));
+
+        let day = days_from_civil(2026, 12, 10);
+        // Room for everything: the current capital leads the pack,
+        // the historical one is still packed (last phase).
+        let cfg = PackConfig {
+            budget_tokens: 2000,
+            reference_day: Some(day),
+            ..PackConfig::default()
+        };
+        let p = pack(&store, &index, &tok, &q, &scored, &cfg);
+        assert_eq!(p.facts.first(), Some(&paris));
+        assert!(p.facts.contains(&vichy));
+        // Room for one: it is the current capital, not the
+        // historical one.
+        let cfg_one = PackConfig {
+            budget_tokens: 12,
+            reference_day: Some(day),
+            ..PackConfig::default()
+        };
+        let p_one = pack(&store, &index, &tok, &q, &scored, &cfg_one);
+        assert_eq!(p_one.facts, vec![paris]);
+        // Without a reference day both still pack (no priority).
+        let p_none = pack(&store, &index, &tok, &q, &scored, &PackConfig::default());
+        assert!(p_none.facts.contains(&paris) && p_none.facts.contains(&vichy));
+    }
+
+    #[test]
+    fn validity_priority_does_not_override_relevance() {
+        // Regression (production batch 3, SPEC §11.6): validity
+        // priority must arbitrate between values of one assertion,
+        // never between assertions. A store full of low-scoring
+        // currently-valid facts must not crowd out the query's
+        // high-scoring undated gold fact.
+        use crate::resolve::days_from_civil;
+        let mut store = Store::new();
+        let mut index = Index::new();
+        let tok = NaiveTokenizer;
+        for i in 0..40 {
+            ingest(
+                &mut store,
+                &mut index,
+                &SentenceAtomizer,
+                &tok,
+                &format!("City{i} was founded in Region{i} (from 1990)."),
+                "wikidata",
+                0,
+            );
+        }
+        let gold = ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "Albert Einstein was born on 1879-03-14.",
+            "wikidata",
+            0,
+        )[0];
+        let q = tok.encode_text("When was Albert Einstein born?");
+        let scored = retrieve(&index, &store, &q, 64);
+        assert!(scored.iter().any(|(id, _)| *id == gold));
+        let cfg = PackConfig {
+            budget_tokens: 30,
+            reference_day: Some(days_from_civil(2026, 12, 10)),
+            ..PackConfig::default()
+        };
+        let p = pack(&store, &index, &tok, &q, &scored, &cfg);
+        assert_eq!(
+            p.facts.first(),
+            Some(&gold),
+            "the gold fact leads despite the crowd of currently-valid facts"
+        );
+    }
+
+    #[test]
+    fn gate_blocks_single_rare_function_token_match_o200k() {
+        // Regression (production batch 1, SPEC §11.4): with o200k,
+        // the unrelated query "How do I bake a chocolate cake?"
+        // scored 11.66 against "World War I is a historical period."
+        // through the single rare token " I" (plus " a") and passed
+        // the score-only gate. Neither token is a content token, so
+        // the content-score gate must empty the pack.
+        use crate::tokenizer::O200kTokenizer;
+        let tok = O200kTokenizer::new();
+        let mut store = Store::new();
+        let mut index = Index::new();
+        for i in 0..40 {
+            ingest(
+                &mut store,
+                &mut index,
+                &SentenceAtomizer,
+                &tok,
+                &format!("the topic{i} and the summary{i} cover the agenda{i} and the minutes{i}"),
+                "filler",
+                0,
+            );
+        }
+        ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "World War I is a historical period.",
+            "wikidata",
+            0,
+        );
+        let q = tok.encode_text("How do I bake a chocolate cake?");
+        let scored = retrieve(&index, &store, &q, 64);
+        assert!(
+            !scored.is_empty(),
+            "the weak hit exists; the gate, not retrieval, must empty the pack"
+        );
+        let p = pack(&store, &index, &tok, &q, &scored, &PackConfig::default());
+        assert!(p.facts.is_empty());
+        // A genuinely related query still passes the gate.
+        let q2 = tok.encode_text("World War I historical period");
+        let scored2 = retrieve(&index, &store, &q2, 64);
+        let p2 = pack(&store, &index, &tok, &q2, &scored2, &PackConfig::default());
+        assert_eq!(p2.facts.len(), 1);
+    }
+
+    #[test]
+    fn gate_blocks_single_generic_content_token_o200k() {
+        // Regression (production batch 1, SPEC §11.4): "What is a
+        // good recipe for pancakes?" reached content score 12.59
+        // against "Wikipedia is a digital public good." through the
+        // single shared content token "good" (df 1 in the store).
+        // One generic word is not evidence: the pack must be empty.
+        use crate::tokenizer::O200kTokenizer;
+        let tok = O200kTokenizer::new();
+        let mut store = Store::new();
+        let mut index = Index::new();
+        for i in 0..40 {
+            ingest(
+                &mut store,
+                &mut index,
+                &SentenceAtomizer,
+                &tok,
+                &format!("the topic{i} and the summary{i} cover the agenda{i} and the minutes{i}"),
+                "filler",
+                0,
+            );
+        }
+        ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "Wikipedia is a digital public good.",
+            "wikidata",
+            0,
+        );
+        let q = tok.encode_text("What is a good recipe for pancakes?");
+        let scored = retrieve(&index, &store, &q, 64);
+        assert!(!scored.is_empty());
+        let p = pack(&store, &index, &tok, &q, &scored, &PackConfig::default());
+        assert!(p.facts.is_empty());
+        // Two or more shared content tokens pass as before.
+        let q2 = tok.encode_text("Wikipedia digital public good");
+        let scored2 = retrieve(&index, &store, &q2, 64);
+        let p2 = pack(&store, &index, &tok, &q2, &scored2, &PackConfig::default());
+        assert_eq!(p2.facts.len(), 1);
+    }
+    #[test]
+    fn gate_japanese_howto_blocked_relevant_passes_o200k() {
+        // Japanese gate calibration (SPEC §11.7): with predicate
+        // surfaces registered, a Japanese how-to query naming a
+        // store entity （チョコレートケーキ) shares entity tokens
+        // but no registered predicate word, so the pack is empty;
+        // a relevant query sharing the predicate word 首都 packs.
+        use crate::ingest::ingest_with_aliases;
+        use crate::retrieve::candidates_for_query;
+        use crate::tokenizer::O200kTokenizer;
+        let tok = O200kTokenizer::new();
+        let mut store = Store::new();
+        let mut index = Index::new();
+        for i in 0..40 {
+            ingest(
+                &mut store,
+                &mut index,
+                &SentenceAtomizer,
+                &tok,
+                &format!("the topic{i} and the summary{i} cover the agenda{i} and the minutes{i}"),
+                "filler",
+                0,
+            );
+        }
+        let capital_aliases = vec![
+            ("France".to_string(), "フランス".to_string()),
+            ("Paris".to_string(), "パリ".to_string()),
+            ("P36".to_string(), "首都".to_string()),
+        ];
+        ingest_with_aliases(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "The capital of France is Paris.",
+            &capital_aliases,
+            "wikidata",
+            0,
+        );
+        let cake_aliases = vec![
+            ("Chocolate cake".to_string(), "チョコレートケーキ".to_string()),
+            ("P31".to_string(), "分類".to_string()),
+        ];
+        ingest_with_aliases(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "Chocolate cake is a dessert.",
+            &cake_aliases,
+            "wikidata",
+            0,
+        );
+
+        let run = |q: &str| {
+            let qt = tok.encode_text(q);
+            let (scored, _) = candidates_for_query(&store, &index, &tok, q, &[], 64);
+            pack(&store, &index, &tok, &qt, &scored, &PackConfig::default())
+        };
+        assert!(
+            run("チョコレートケーキの作り方は？").facts.is_empty(),
+            "how-to query must not pack entity facts"
+        );
+        assert_eq!(run("フランスの首都は？").facts.len(), 1);
+    }
+
+    #[test]
+    fn gate_japanese_interrogative_route_o200k() {
+        // Interrogative-to-property mapping (SPEC §11.7, cycle 4):
+        // a relevant Japanese query naming no predicate word packs
+        // when its interrogative class matches a candidate's
+        // registered property id and a whole entity alias occurs
+        // in the query; an unrelated interrogative query naming
+        // only an alias fragment （コンビニ for
+        // コンビニエンスストア) stays empty.
+        use crate::ingest::ingest_with_aliases;
+        use crate::retrieve::candidates_for_query;
+        use crate::tokenizer::O200kTokenizer;
+        let tok = O200kTokenizer::new();
+        let mut store = Store::new();
+        let mut index = Index::new();
+        for i in 0..40 {
+            ingest(
+                &mut store,
+                &mut index,
+                &SentenceAtomizer,
+                &tok,
+                &format!("the topic{i} and the summary{i} cover the agenda{i}"),
+                "filler",
+                0,
+            );
+        }
+        let facts: [(&str, Vec<(&str, &str)>); 4] = [
+            (
+                "The official language of France is French.",
+                vec![("France", "フランス"), ("P37", "公用語")],
+            ),
+            (
+                "Paris is located in France.",
+                vec![("Paris", "パリ"), ("France", "フランス"), ("P131", "所在地")],
+            ),
+            (
+                "Wikipedia was created by Jimmy Wales.",
+                vec![("Wikipedia", "ウィキペディア"), ("P170", "作成者")],
+            ),
+            (
+                "Convenience store is located in Japan.",
+                vec![
+                    ("Convenience store", "コンビニエンスストア"),
+                    ("Japan", "日本"),
+                    ("P131", "所在地"),
+                ],
+            ),
+        ];
+        for (statement, aliases) in facts {
+            let aliases: Vec<(String, String)> = aliases
+                .into_iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect();
+            ingest_with_aliases(
+                &mut store,
+                &mut index,
+                &SentenceAtomizer,
+                &tok,
+                statement,
+                &aliases,
+                "wikidata",
+                0,
+            );
+        }
+        let run = |q: &str| {
+            let qt = tok.encode_text(q);
+            let (scored, _) = candidates_for_query(&store, &index, &tok, q, &[], 64);
+            pack(&store, &index, &tok, &qt, &scored, &PackConfig::default())
+        };
+        // No predicate word （公用語/所在地/作成者 absent), yet the
+        // interrogative class + whole alias qualifies the gold.
+        assert!(!run("フランスの言語は？").facts.is_empty());
+        assert!(!run("パリはどこにある？").facts.is_empty());
+        assert!(!run("ウィキペディアは誰が作った？").facts.is_empty());
+        // Alias fragment only: no whole alias, no pack.
+        assert!(
+            run("近くのコンビニはどこにある？").facts.is_empty(),
+            "alias-fragment interrogative query must not pack"
+        );
+        // Whole alias but no relation evidence at all: no pack.
+        assert!(run("フランスの作り方は？").facts.is_empty());
+    }
+
+    #[test]
+    fn marginal_gain_floor_cuts_band_but_exempts_gold() {
+        // Per-entity volume rules (SPEC §12.7): a tied band of
+        // same-entity facts with no relation evidence stops
+        // packing once its saturated gain falls under the
+        // marginal floor, while the predicate-evidence gold fact
+        // is exempt and always packs. With the rules off the
+        // whole band fills the budget.
+        let mut store = Store::new();
+        let mut index = Index::new();
+        let tok = NaiveTokenizer;
+        for i in 0..40 {
+            ingest(
+                &mut store,
+                &mut index,
+                &SentenceAtomizer,
+                &tok,
+                &format!("the topic{i} and the summary{i} cover the agenda{i}"),
+                "filler",
+                0,
+            );
+        }
+        let gold = ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "The capital of France is Paris.",
+            "wikidata",
+            0,
+        )[0];
+        let mut scored: Vec<(FactId, f64)> = vec![(gold, 10.0)];
+        for i in 0..30 {
+            let id = ingest(
+                &mut store,
+                &mut index,
+                &SentenceAtomizer,
+                &tok,
+                &format!("Person{i} is a citizen of France."),
+                "wikidata",
+                0,
+            )[0];
+            scored.push((id, 10.0));
+        }
+        let q = tok.encode_text("capital of France");
+        let cfg = PackConfig {
+            budget_tokens: 2000,
+            ..PackConfig::default()
+        };
+        let p = pack(&store, &index, &tok, &q, &scored, &cfg);
+        assert!(p.facts.contains(&gold), "exempt gold must pack");
+        assert!(
+            p.facts.len() < 10,
+            "band must stop at the marginal floor, got {} facts",
+            p.facts.len()
+        );
+        let cfg_off = PackConfig {
+            budget_tokens: 2000,
+            entity_saturation: 1.0,
+            min_marginal_gain_ratio: 0.0,
+            predicate_evidence_exempt: false,
+            ..PackConfig::default()
+        };
+        let p_off = pack(&store, &index, &tok, &q, &scored, &cfg_off);
+        assert!(
+            p_off.facts.len() > 20,
+            "rules off fills the budget with the band, got {}",
+            p_off.facts.len()
+        );
+    }
+
+    #[test]
+    fn top_seed_is_always_packed() {
+        // Gain-per-token greedy must not drop the top-scored fact
+        // for being longer than its band (SPEC §11.7).
+        let (store, index, tok) = store_with_facts();
+        let mut ids: Vec<FactId> = store.active_facts().map(|f| f.id).collect();
+        ids.sort_unstable();
+        // Top candidate: the long collision fact; band: short
+        // fillers at a slightly lower score. Budget fits the band
+        // many times over but greedy ratio would skip the top fact
+        // until the budget is gone.
+        // The collision fact is the longest in the store.
+        let top_id = store
+            .active_facts()
+            .max_by_key(|f| f.token_len())
+            .map(|f| f.id)
+            .expect("collision fact");
+        let mut scored: Vec<(FactId, f64)> = vec![(top_id, 100.0)];
+        for id in ids.iter().filter(|id| **id != top_id).take(10) {
+            scored.push((*id, 99.0));
+        }
+        let q = tok.encode_text("check_aabb_collision hitbox");
+        let cfg = PackConfig {
+            budget_tokens: 60,
+            min_relative_score: 0.0,
+            ..PackConfig::default()
+        };
+        let p = pack(&store, &index, &tok, &q, &scored, &cfg);
+        assert!(p.facts.contains(&top_id), "top seed must be packed: {:?}", p.facts);
+    }
+
+    #[test]
+    fn derived_band_does_not_claim_predicate_exemption() {
+        // Cycle 7: a citizen∘capital conclusion's predicate
+        // signature embeds "capital", so with the exemption open
+        // to derived facts the whole conclusion band packs on a
+        // capital query (the marginal-gain floor never applies
+        // to it). Closing the exemption to derived facts subjects
+        // the band to the volume rules; the direct gold fact
+        // keeps its exemption and packs either way. Scored
+        // candidates are given directly (as in the cycle-4
+        // marginal-floor test) to isolate the pack rule from
+        // small-store score compression.
+        let mut store = Store::new();
+        let mut index = Index::new();
+        let tok = crate::tokenizer::O200kTokenizer::new();
+        for i in 0..40 {
+            ingest(
+                &mut store,
+                &mut index,
+                &SentenceAtomizer,
+                &tok,
+                &format!("the topic{i} and the summary{i} cover the agenda{i}"),
+                "filler",
+                0,
+            );
+        }
+        let gold = ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "The capital of France is Paris.",
+            "wikidata",
+            0,
+        )[0];
+        for i in 0..30 {
+            ingest(
+                &mut store,
+                &mut index,
+                &SentenceAtomizer,
+                &tok,
+                &format!("Person{i} is a citizen of France."),
+                "wikidata",
+                0,
+            );
+        }
+        let derived_total = store
+            .active_facts()
+            .filter(|f| !f.derived_from.is_empty())
+            .count();
+        assert_eq!(derived_total, 30, "citizen conclusions materialized");
+        let query = "capital of France";
+        let qt = tok.encode_text(query);
+        let mut scored: Vec<(FactId, f64)> = vec![(gold, 10.0)];
+        scored.extend(
+            store
+                .active_facts()
+                .filter(|f| !f.derived_from.is_empty())
+                .map(|f| (f.id, 10.0)),
+        );
+        let derived_in = |cfg: &PackConfig| {
+            let p = pack(&store, &index, &tok, &qt, &scored, cfg);
+            assert!(p.facts.contains(&gold), "gold packs under {cfg:?}");
+            p.facts
+                .iter()
+                .filter(|id| {
+                    store
+                        .get(**id)
+                        .map(|f| !f.derived_from.is_empty())
+                        .unwrap_or(false)
+                })
+                .count()
+        };
+        let open = PackConfig {
+            budget_tokens: 2000,
+            min_top_score: 0.0,
+            derived_predicate_exempt: true,
+            predicate_exempt_requires_subject_anchor: false,
+            ..PackConfig::default()
+        };
+        let closed = PackConfig {
+            derived_predicate_exempt: false,
+            ..open
+        };
+        let open_n = derived_in(&open);
+        assert!(
+            open_n > 10,
+            "exemption open: conclusion band fills the pack, got {open_n}"
+        );
+        assert!(
+            derived_in(&closed) <= 3,
+            "exemption closed to derived: volume rules cut the band"
+        );
+    }
+
+    #[test]
+    fn object_mention_band_does_not_claim_predicate_exemption() {
+        // Cycle 7: predicate evidence alone also matches band
+        // facts mentioning the query entity as object ("City{i}
+        // is a prefectural capital of Japan" on a capital-of-
+        // Japan query). Requiring the fact's subject to be named
+        // in the query scopes the exemption to facts about the
+        // query entity; the direct gold fact (subject Japan)
+        // keeps it. Scored candidates are given directly, as
+        // above.
+        let mut store = Store::new();
+        let mut index = Index::new();
+        let tok = crate::tokenizer::O200kTokenizer::new();
+        for i in 0..40 {
+            ingest(
+                &mut store,
+                &mut index,
+                &SentenceAtomizer,
+                &tok,
+                &format!("the topic{i} and the summary{i} cover the agenda{i}"),
+                "filler",
+                0,
+            );
+        }
+        let gold = ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "The capital of Japan is Tokyo.",
+            "wikidata",
+            0,
+        )[0];
+        let mut band = Vec::new();
+        for i in 0..30 {
+            band.push(
+                ingest(
+                    &mut store,
+                    &mut index,
+                    &SentenceAtomizer,
+                    &tok,
+                    &format!("City{i} is a prefectural capital of Japan."),
+                    "wikidata",
+                    0,
+                )[0],
+            );
+        }
+        let query = "capital of Japan";
+        let qt = tok.encode_text(query);
+        let mut scored: Vec<(FactId, f64)> = vec![(gold, 10.0)];
+        scored.extend(band.iter().map(|id| (*id, 10.0)));
+        let band_in = |cfg: &PackConfig| {
+            let p = pack(&store, &index, &tok, &qt, &scored, cfg);
+            assert!(p.facts.contains(&gold), "gold packs under {cfg:?}");
+            p.facts.iter().filter(|id| band.contains(id)).count()
+        };
+        let open = PackConfig {
+            budget_tokens: 2000,
+            min_top_score: 0.0,
+            predicate_exempt_requires_subject_anchor: false,
+            ..PackConfig::default()
+        };
+        let scoped = PackConfig {
+            predicate_exempt_requires_subject_anchor: true,
+            ..open
+        };
+        let open_n = band_in(&open);
+        assert!(open_n > 10, "unscoped: object band fills the pack, got {open_n}");
+        assert!(
+            band_in(&scoped) <= 3,
+            "subject-scoped: volume rules cut the object band"
+        );
+    }
+
+    #[test]
+    fn predicate_class_saturation_cuts_value_leaked_band() {
+        // Cycle 13 (SPEC §12.13): an untyped value leaks into
+        // the predicate signature ("s occupation is inventor /
+        // physicist / …"), so per-signature saturation never
+        // discounts the band. Class keying truncates the
+        // signature after its copula and the band saturates
+        // against itself; the gold fact still packs.
+        let mut store = Store::new();
+        let mut index = Index::new();
+        let tok = NaiveTokenizer;
+        for i in 0..40 {
+            ingest(
+                &mut store,
+                &mut index,
+                &SentenceAtomizer,
+                &tok,
+                &format!("the topic{i} and the summary{i} cover the agenda{i}"),
+                "filler",
+                0,
+            );
+        }
+        let gold = ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "Albert Einstein was born in Ulm.",
+            "wikidata",
+            0,
+        )[0];
+        let mut band = Vec::new();
+        for occ in [
+            "inventor", "physicist", "philosopher", "professor",
+            "mathematician", "pacifist", "pedagogue", "writer",
+            "chemist", "poet",
+        ] {
+            band.push(
+                ingest(
+                    &mut store,
+                    &mut index,
+                    &SentenceAtomizer,
+                    &tok,
+                    &format!("Albert Einstein's occupation is {occ}."),
+                    "wikidata",
+                    0,
+                )[0],
+            );
+        }
+        let query = "Where was Albert Einstein born?";
+        let qt = tok.encode_text(query);
+        let mut scored: Vec<(FactId, f64)> = vec![(gold, 10.0)];
+        scored.extend(band.iter().map(|id| (*id, 10.0)));
+        let band_in = |cfg: &PackConfig| {
+            let p = pack(&store, &index, &tok, &qt, &scored, cfg);
+            assert!(p.facts.contains(&gold), "gold packs");
+            p.facts.iter().filter(|id| band.contains(id)).count()
+        };
+        let before = PackConfig {
+            budget_tokens: 2000,
+            min_top_score: 0.0,
+            predicate_class_saturation: false,
+            ..PackConfig::default()
+        };
+        let after = PackConfig {
+            predicate_class_saturation: true,
+            ..before.clone()
+        };
+        assert!(
+            band_in(&before) >= 8,
+            "per-signature keying leaves the band unsatured"
+        );
+        assert!(
+            band_in(&after) <= 3,
+            "class keying saturates the occupation band"
+        );
+    }
+    #[test]
+    fn prose_regime_floor_lowers_floors_for_long_candidates() {
+        // Cycle 16 (SPEC §12.16): with long (prose) candidates
+        // the floor ratio drops to prose_floor_ratio, so a
+        // candidate at 0.40 of the top score packs; with the
+        // regime rule off the typed 0.55 floor cuts it.
+        let tok = crate::tokenizer::O200kTokenizer::new();
+        let mut store = Store::new();
+        let mut index = Index::new();
+        let long = |tag: &str| {
+            format!(
+                "the {tag} committee reviewed the annual report concerning the budget for the coming year in considerable detail during the lengthy scheduled meeting session"
+            )
+        };
+        let top = ingest(&mut store, &mut index, &SentenceAtomizer, &tok, &long("alpha"), "t", 0)[0];
+        let second =
+            ingest(&mut store, &mut index, &SentenceAtomizer, &tok, &long("beta"), "t", 0)[0];
+        assert!(store.get(top).unwrap().token_len() >= 22);
+        let qt = tok.encode_text("committee report budget");
+        let scored = vec![(top, 100.0), (second, 40.0)];
+        let cfg = PackConfig {
+            budget_tokens: 500,
+            min_top_score: 0.0,
+            saturation: 1.0,
+            entity_saturation: 1.0,
+            ..PackConfig::default()
+        };
+        let p = pack(&store, &index, &tok, &qt, &scored, &cfg);
+        assert!(p.facts.contains(&second), "prose floor keeps 0.40 candidate");
+        let off = PackConfig {
+            prose_floor_median_len: 0,
+            ..cfg
+        };
+        let p_off = pack(&store, &index, &tok, &qt, &scored, &off);
+        assert!(
+            !p_off.facts.contains(&second),
+            "typed floor cuts 0.40 candidate"
+        );
     }
 }

@@ -4,12 +4,25 @@
 //!
 //! - **Dates**: spans found by [`crate::resolve::find_dates`].
 //! - **Numbers**: digit runs, including comma-grouped and decimal forms.
-//! - **English proper nouns**: runs of capitalized words. A single
-//!   capitalized word counts only when it is not sentence-initial
-//!   (draft rule: a lone sentence-initial capital is too ambiguous);
-//!   runs of 2+ count anywhere. Runs containing an organization word
-//!   (University, Inc, ...) are Organizations, otherwise Persons.
-//!   Month names are excluded (they belong to dates).
+//! - **English proper nouns**: runs of capitalized words. Runs of 2+
+//!   count anywhere. A single capitalized word counts when it is not
+//!   sentence-initial, and also at sentence start unless it is a
+//!   closed-class function word (determiner, pronoun, preposition,
+//!   auxiliary, conjunction — see [`FUNCTION_WORDS`]): in
+//!   fact-style statements a sentence-initial content word that is
+//!   capitalized is a proper noun, while ordinary sentence starts
+//!   are overwhelmingly function words (draft rule). Runs containing
+//!   an organization word (University, Inc, ...) are Organizations,
+//!   otherwise Persons. Month names are excluded (they belong to
+//!   dates).
+//! - **Qualified code paths**: `module::symbol` / `Type::method`
+//!   identifier paths (cycle 21, SPEC §12.21) are entities of kind
+//!   `Other`, so AST facts about one symbol bridge to each other
+//!   through the symbol surface and an issue naming the qualified
+//!   symbol anchors. A bare snake_case identifier is not an entity:
+//!   prose and the coding-spec surface use those as ordinary words,
+//!   and typing them would re-key subject/predicate derivation
+//!   there. The `::` separator is what marks a name as qualified.
 //! - **Japanese suffix patterns**: a CJK run before さん/氏/先生 is a
 //!   Person (surface excludes the honorific); before 県/市/区/町/村/駅
 //!   a Place (suffix included); before 株式会社/大学/学校 an
@@ -41,6 +54,42 @@ const ORG_WORDS: [&str; 10] = [
     "College",
     "Labs",
     "Systems",
+];
+
+/// Closed-class English function words. A lone sentence-initial
+/// capitalized word in this set is an ordinary sentence start, not a
+/// proper noun (draft rule, see module docs). Content words are
+/// deliberately absent: the set is closed-class only, so it does not
+/// grow with vocabulary.
+const FUNCTION_WORDS: [&str; 74] = [
+    "The", "A", "An", "This", "That", "These", "Those", "It", "Its",
+    "He", "She", "They", "We", "You", "His", "Her", "Their", "Our",
+    "My", "Your", "In", "On", "At", "By", "For", "With", "From", "To",
+    "Of", "And", "But", "Or", "If", "When", "While", "As", "After",
+    "Before", "During", "However", "Then", "There", "Here", "Not",
+    "No", "Do", "Does", "Did", "Is", "Are", "Was", "Were", "Be",
+    "Been", "Has", "Have", "Had", "Will", "Would", "Can", "Could",
+    "May", "Might", "Must", "Shall", "Should",
+    // Interrogatives (cycle 18): "Who is taller…", "How many…"
+    // opened entity runs and anchored nothing.
+    "Who", "Whom", "Whose", "What", "Where", "Why", "How", "Which",
+];
+
+/// Function words that can open a capitalized run without being
+/// part of the name ("Is Carol here?", "The Kyoto University ..."):
+/// leading occurrences are trimmed from a run before typing. Words
+/// that are also common name components ("Will", "May") are
+/// deliberately absent, so names like "Will Smith" stay intact.
+const RUN_TRIM_WORDS: [&str; 36] = [
+    "The", "A", "An", "This", "That", "It", "He", "She", "They", "We",
+    "Is", "Are", "Was", "Were", "Do", "Does", "Did", "Has", "Have",
+    "Had", "Been",
+    // Modals and interrogatives opening a question run (cycle
+    // 18: "Can Corridge Ithford be satisfied?" typed the whole
+    // run as one entity). "Will"/"May" stay absent (name
+    // components), as above.
+    "Can", "Could", "Would", "Should", "Must", "Might", "Shall",
+    "Who", "Whom", "Whose", "What", "Where", "Why", "How", "Which",
 ];
 
 const MONTH_WORDS: [&str; 23] = [
@@ -302,6 +351,16 @@ fn english_candidates(text: &str) -> Vec<Candidate> {
             let core = w
                 .text
                 .trim_end_matches(['.', ',', ';', ':', '!', '?', ')', '"']);
+            // Possessive: "Newton's occupation" names the entity
+            // Newton, not a distinct entity "Newton's" — without
+            // this, alias registration keyed by the plain surface
+            // never attaches to possessive-mention facts (measured:
+            // every occupation fact in the production store, SPEC
+            // §11.7).
+            let core = core
+                .strip_suffix("'s")
+                .or_else(|| core.strip_suffix("\u{2019}s"))
+                .unwrap_or(core);
             if core.len() >= 2
                 && core.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false)
                 && core.chars().any(|c| c.is_ascii_alphabetic())
@@ -322,20 +381,47 @@ fn english_candidates(text: &str) -> Vec<Candidate> {
             continue;
         }
         let mut j = i;
-        while j + 1 < words.len() && qualifies[j + 1].is_some() {
+        // A list separator or sentence terminator ends the run:
+        // "Caslith Drafield, Solfield Varcrest, and Yorford
+        // Gormore" names three entities, not one four-word
+        // entity (cycle 18: the merged surface matched no fact,
+        // so multi-entity questions anchored only their last
+        // named entity and the other premises never became
+        // candidates; likewise "…Mirridge? Answer" merged the
+        // next sentence's first word into the name).
+        while j + 1 < words.len()
+            && qualifies[j + 1].is_some()
+            && !words[j].text.ends_with([',', ';', '.', '!', '?'])
+        {
             j += 1;
         }
-        let run_len = j - i + 1;
-        let sentence_initial = words[i].sentence_initial;
-        if run_len >= 2 || !sentence_initial {
-            let parts: Vec<String> = (i..=j).map(|k| qualifies[k].clone().unwrap()).collect();
+        // Trim leading run-opener function words ("Is Carol" -> the
+        // entity is "Carol"); a run of nothing but openers is dropped.
+        let mut start = i;
+        while start < j
+            && RUN_TRIM_WORDS
+                .contains(&qualifies[start].as_deref().unwrap_or(""))
+        {
+            start += 1;
+        }
+        let run_len = j - start + 1;
+        // Accept a run of 2+ as-is. A lone word counts anywhere —
+        // including sentence-initially — unless it is itself a
+        // closed-class function word (an ordinary sentence start).
+        // "Will" is exempt: it is a common name component, and as a
+        // lone word it is far more often a name than a modal in
+        // fact-style statements (draft rule).
+        let first = qualifies[start].as_deref().unwrap_or("");
+        let lone_ok = first == "Will" || !FUNCTION_WORDS.contains(&first);
+        if run_len >= 2 || lone_ok {
+            let parts: Vec<String> = (start..=j).map(|k| qualifies[k].clone().unwrap()).collect();
             let kind = if parts.iter().any(|p| ORG_WORDS.contains(&p.as_str())) {
                 EntityKind::Organization
             } else {
                 EntityKind::Person
             };
             out.push(Candidate {
-                start: words[i].start,
+                start: words[start].start,
                 end: words[j].start + parts[run_len - 1].len(),
                 surface: parts.join(" "),
                 kind,
@@ -346,8 +432,58 @@ fn english_candidates(text: &str) -> Vec<Candidate> {
     out
 }
 
-/// Extract typed entities from statement text (post-normalization).
-pub fn extract_entities<T: Tokenizer>(text: &str, tokenizer: &T) -> Vec<Entity> {
+
+/// Qualified code paths (`module::symbol`, `Type::method`,
+/// `crate::pack::PackConfig`) as entities (cycle 21). Segments are
+/// ASCII identifiers; at least one `::` separator is required, and
+/// the path must not be glued to a preceding identifier character
+/// (so `xmodule::symbol` scans from its true start, and a longer
+/// path is one candidate, not a suffix of itself).
+fn path_candidates(text: &str) -> Vec<Candidate> {
+    let bytes = text.as_bytes();
+    let is_ident_start = |b: u8| b.is_ascii_alphabetic() || b == b'_';
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if !is_ident_start(bytes[i]) || (i > 0 && (is_ident(bytes[i - 1]) || bytes[i - 1] == b':')) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut segments = 0usize;
+        loop {
+            while i < bytes.len() && is_ident(bytes[i]) {
+                i += 1;
+            }
+            segments += 1;
+            // A further segment needs `::` followed by an identifier.
+            if i + 2 < bytes.len()
+                && bytes[i] == b':'
+                && bytes[i + 1] == b':'
+                && is_ident_start(bytes[i + 2])
+            {
+                i += 2;
+                continue;
+            }
+            break;
+        }
+        if segments >= 2 {
+            out.push(Candidate {
+                start,
+                end: i,
+                surface: text[start..i].to_string(),
+                kind: EntityKind::Other,
+            });
+        }
+    }
+    out
+}
+
+/// Accepted entity candidates for `text`, in text order, before
+/// surface deduplication. Shared by [`extract_entities`] and
+/// [`extract_entities_with_spans`] so both see identical spans.
+fn accepted_candidates(text: &str) -> Vec<Candidate> {
     let mut candidates: Vec<Candidate> = Vec::new();
 
     // Dates first: their spans are reserved.
@@ -364,6 +500,10 @@ pub fn extract_entities<T: Tokenizer>(text: &str, tokenizer: &T) -> Vec<Entity> 
 
     candidates.extend(japanese_candidates(text));
     candidates.extend(number_candidates(text, &taken));
+    // Path candidates before English ones: at an identical span
+    // ("Store::insert") the qualified-path typing wins over the
+    // capitalized-word typing in the overlap resolution below.
+    candidates.extend(path_candidates(text));
     candidates.extend(english_candidates(text));
 
     // Resolve overlaps: earliest start wins, then longest span.
@@ -379,16 +519,40 @@ pub fn extract_entities<T: Tokenizer>(text: &str, tokenizer: &T) -> Vec<Entity> 
         accepted.push(c);
     }
     accepted.sort_by_key(|c| c.start);
+    accepted
+}
 
+/// Extract typed entities from statement text (post-normalization).
+pub fn extract_entities<T: Tokenizer>(text: &str, tokenizer: &T) -> Vec<Entity> {
+    extract_entities_with_spans(text, tokenizer)
+        .into_iter()
+        .map(|(e, _)| e)
+        .collect()
+}
+
+/// Extract typed entities together with the byte span each surface
+/// was matched at (the span may cover more than the surface: a
+/// Japanese person span includes the honorific suffix). Same
+/// extraction and (surface, kind) deduplication as
+/// [`extract_entities`]; the span is that of the kept occurrence.
+pub fn extract_entities_with_spans<T: Tokenizer>(
+    text: &str,
+    tokenizer: &T,
+) -> Vec<(Entity, (usize, usize))> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
-    for c in accepted {
+    for c in accepted_candidates(text) {
         if seen.insert((c.surface.clone(), c.kind)) {
-            out.push(Entity {
-                token_ids: tokenizer.encode_text(&c.surface),
-                surface: c.surface,
-                kind: c.kind,
-            });
+            let span = (c.start, c.end);
+            out.push((
+                Entity {
+                    token_ids: tokenizer.encode_text(&c.surface),
+                    alias_token_seqs: Vec::new(),
+                    surface: c.surface,
+                    kind: c.kind,
+                },
+                span,
+            ));
         }
     }
     out
@@ -428,6 +592,65 @@ mod tests {
     }
 
     #[test]
+    fn sentence_initial_single_name_population() {
+        // Population matrix: position (initial / mid) x run length
+        // (1 / 2 words) x role, plus ordinary sentence starts that
+        // must NOT become entities.
+        let tok = NaiveTokenizer;
+        let cases: &[(&str, &[&str], &[&str])] = &[
+            // initial, 1 word, person name -> entity
+            ("Aria likes tea.", &["Aria"], &[]),
+            ("Zorba sells clocks.", &["Zorba"], &[]),
+            // initial, 1 word, after a sentence boundary -> entity
+            ("Bob left early. Aria stayed late.", &["Aria"], &[]),
+            // initial, 2 words -> entity (unchanged)
+            ("Alice Smith met Bob.", &["Alice Smith"], &[]),
+            // mid-sentence, 1 word -> entity (unchanged)
+            ("the report cites Carol today.", &["Carol"], &[]),
+            // initial function words -> NOT entities
+            ("The chef serves tea.", &[], &["The"]),
+            ("It rained yesterday.", &[], &["It"]),
+            ("In spring the park opens.", &[], &["In"]),
+            ("After lunch we left.", &[], &["After"]),
+            ("Is Carol here?", &["Carol"], &["Is"]),
+            // initial month name -> NOT an entity (dates own it)
+            ("May was warm this year.", &[], &["May"]),
+            // initial, 2 words with org word -> Organization
+            (
+                "Kyoto University announced results.",
+                &["Kyoto University"],
+                &[],
+            ),
+            // run-opener trimming must not break name components
+            ("Will Smith spoke first.", &["Will Smith"], &[]),
+            (
+                "The Kyoto University team won.",
+                &["Kyoto University"],
+                &["The"],
+            ),
+        ];
+        for (text, want, unwanted) in cases {
+            let es = extract_entities(text, &tok);
+            let surfaces: Vec<&str> = es.iter().map(|e| e.surface.as_str()).collect();
+            for w in *want {
+                assert!(
+                    surfaces.contains(w),
+                    "{text:?}: expected entity {w:?}, got {surfaces:?}"
+                );
+            }
+            for u in *unwanted {
+                assert!(
+                    !surfaces.contains(u),
+                    "{text:?}: unexpected entity {u:?}, got {surfaces:?}"
+                );
+            }
+        }
+        // The initial 1-word name is typed Person.
+        let es = extract_entities("Aria likes tea.", &tok);
+        assert!(kinds(&es).contains(&("Aria", EntityKind::Person)));
+    }
+
+    #[test]
     fn japanese_person_and_place() {
         let tok = NaiveTokenizer;
         let es = extract_entities("田中さんは京都市に行った", &tok);
@@ -451,5 +674,64 @@ mod tests {
         let tok = NaiveTokenizer;
         let es = extract_entities("私は東京駅で降りた", &tok);
         assert!(kinds(&es).contains(&("東京駅", EntityKind::Place)));
+    }
+    #[test]
+    fn comma_list_names_each_entity() {
+        // Cycle 18: a comma-separated list is several entities,
+        // not one merged run; a question opener is not part of
+        // the first name, and a sentence terminator ends a run.
+        let tok = NaiveTokenizer;
+        let es = extract_entities(
+            "How many tokens do Caslith Drafield, Solfield Varcrest, and Yorford Gormore contain?",
+            &tok,
+        );
+        let ks = kinds(&es);
+        assert!(ks.contains(&("Caslith Drafield", EntityKind::Person)), "{ks:?}");
+        assert!(ks.contains(&("Solfield Varcrest", EntityKind::Person)), "{ks:?}");
+        assert!(ks.contains(&("Yorford Gormore", EntityKind::Person)), "{ks:?}");
+        let es = extract_entities("Can Corridge Ithford be satisfied?", &tok);
+        assert!(
+            kinds(&es).contains(&("Corridge Ithford", EntityKind::Person)),
+            "{:?}",
+            kinds(&es)
+        );
+        let es = extract_entities("Is Xanridge Zanlith a member? Answer yes or no.", &tok);
+        assert!(
+            kinds(&es).contains(&("Xanridge Zanlith", EntityKind::Person)),
+            "{:?}",
+            kinds(&es)
+        );
+    }
+
+    #[test]
+    fn qualified_code_path_is_an_entity() {
+        let tok = NaiveTokenizer;
+        let es = extract_entities(
+            "retrieve::candidates_for_query calls pack::pack and Store::insert.",
+            &tok,
+        );
+        let ks = kinds(&es);
+        assert!(
+            ks.contains(&("retrieve::candidates_for_query", EntityKind::Other)),
+            "{ks:?}"
+        );
+        assert!(ks.contains(&("pack::pack", EntityKind::Other)), "{ks:?}");
+        assert!(ks.contains(&("Store::insert", EntityKind::Other)), "{ks:?}");
+        // A bare snake_case identifier is not an entity, and a
+        // sentence-initial qualified path still is.
+        let es = extract_entities("candidates_for_query is slow.", &tok);
+        assert!(es.is_empty(), "{es:?}");
+        let es = extract_entities("pack::pack fills the budget.", &tok);
+        assert!(kinds(&es).contains(&("pack::pack", EntityKind::Other)));
+    }
+
+    #[test]
+    fn possessive_mention_names_the_plain_entity() {
+        // "Newton's occupation" must extract Isaac Newton, not a
+        // distinct "Isaac Newton's": alias registration is keyed by
+        // the plain surface (SPEC §11.7).
+        let tok = NaiveTokenizer;
+        let es = extract_entities("Isaac Newton's occupation is physicist.", &tok);
+        assert!(kinds(&es).contains(&("Isaac Newton", EntityKind::Person)));
     }
 }

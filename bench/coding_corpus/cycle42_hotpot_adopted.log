@@ -1,0 +1,4 @@
+== /tmp/cycle42_hotpot_adopted.jsonl
+babelea100-base          both  20 cov 0.683 tok 93 br 16 cp 4 cand 1305
+babelea250-base          both  48 cov 0.844 tok 241 br 40 cp 8 cand 1305
+babelea500-base          both  67 cov 0.918 tok 478 br 58 cp 9 cand 1305

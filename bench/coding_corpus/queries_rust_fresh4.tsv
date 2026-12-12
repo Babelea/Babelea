@@ -1,0 +1,8 @@
+symptom	How can I swap every occurrence of one word for another in a piece of text in Rust?	str::replace
+symptom	How do I keep only the items from a sequence that pass a test in Rust?	Iterator::filter
+symptom	How can I insert a value into a map only if the key is not already there in Rust?	HashMap::entry
+symptom	How do I duplicate a file to a new location in Rust?	fs::copy
+symptom	How can I express a span of time as a whole number of seconds in Rust?	Duration::as_secs
+symptom	How do I check whether a list of numbers includes a particular value in Rust?	slice::contains
+symptom	How can I check whether an optional value is actually present in Rust?	Option::is_some
+symptom	How do I strip surrounding whitespace from both ends of text in Rust?	str::trim

@@ -1,0 +1,28 @@
+named	What does String.length return in Java?	java.lang.String::length
+named	What does ArrayList.add do in Java?	java.util.ArrayList::add
+named	What does HashMap.get return in Java?	java.util.HashMap::get
+named	What does Math.max compute in Java?	java.lang.Math::max
+named	How do I create an Optional with Optional.of in Java?	java.util.Optional::of
+named	What does Files.readString do in Java?	java.nio.file.Files::readString
+named	What does LocalDate.now return in Java?	java.time.LocalDate::now
+named	What does StringBuilder.append do in Java?	java.lang.StringBuilder::append
+symptom	How do I sort a list of numbers in Java?	java.util.Collections::sort
+symptom	How can I read all the lines of a text file in Java?	java.nio.file.Files::readAllLines
+symptom	How do I convert a string of digits into an integer in Java?	java.lang.Integer::parseInt
+symptom	How can I get the current time in milliseconds in Java?	java.lang.System::currentTimeMillis
+symptom	How do I generate a random whole number in Java?	java.util.Random::nextInt
+symptom	How can I break a string into pieces around a separator in Java?	java.lang.String::split
+symptom	How do I check whether a file is present on disk in Java?	java.nio.file.Files::exists
+symptom	How can I glue several strings together with a separator in Java?	java.lang.String::join
+constraint	Can a HashMap use null as a key in Java?	java.util.HashMap::put
+constraint	What happens when Optional.get is called on an empty Optional in Java?	java.util.Optional::get
+constraint	What is the largest value an int can hold in Java?	java.lang.Integer::MAX_VALUE
+constraint	Is the list returned by List.of modifiable in Java?	java.util.List::of
+constraint	Does Files.write create the file if it does not exist in Java?	java.nio.file.Files::write
+constraint	What type does Math.round return for a double in Java?	java.lang.Math::round
+constraint	Can StringBuilder be shared safely between threads in Java?	java.lang.StringBuilder::append
+constraint	Does ArrayList allow null elements in Java?	java.util.ArrayList::add
+unrelated	What is the capital of France?	
+unrelated	Who wrote the novel Pride and Prejudice?	
+unrelated	How do I boil an egg?	
+unrelated	What is the chemical symbol for gold?	

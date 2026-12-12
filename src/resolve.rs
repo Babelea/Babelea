@@ -56,7 +56,7 @@ fn days_in_month(y: i64, m: u32) -> u32 {
     }
 }
 
-fn valid_ymd(y: i64, m: u32, d: u32) -> Option<Day> {
+pub(crate) fn valid_ymd(y: i64, m: u32, d: u32) -> Option<Day> {
     if !(1..=12).contains(&m) || d == 0 || d > days_in_month(y, m) {
         return None;
     }
@@ -104,7 +104,7 @@ pub fn month_abbr(m: u32) -> &'static str {
     MONTHS[(m - 1) as usize].0
 }
 
-fn month_from_name(s: &str) -> Option<u32> {
+pub(crate) fn month_from_name(s: &str) -> Option<u32> {
     MONTHS
         .iter()
         .position(|(abbr, full)| *abbr == s || *full == s)

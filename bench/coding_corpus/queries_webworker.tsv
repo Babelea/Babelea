@@ -1,0 +1,14 @@
+named	What does Worker::postMessage do?	Worker::postMessage
+named	What does Worker::terminate do?	Worker::terminate
+named	What does importScripts do in a worker?	importScripts
+named	What does BroadcastChannel::postMessage do?	BroadcastChannel::postMessage
+symptom	How do I send a message from the main thread to a web worker?	Worker::postMessage
+symptom	How do I stop a web worker immediately from the main thread?	Worker::terminate
+symptom	How do I load an external script inside a web worker?	importScripts
+symptom	How do I open a cache storage cache from a service worker?	CacheStorage::open
+constraint	Can a web worker access the DOM document directly?	Worker
+constraint	Does DedicatedWorkerGlobalScope::close stop the worker?	DedicatedWorkerGlobalScope::close
+constraint	What does ServiceWorkerRegistration::update do?	ServiceWorkerRegistration::update
+constraint	What does IDBFactory::open return?	IDBFactory::open
+unrelated	How do I bake a chocolate cake?	
+unrelated	What is the capital of France?	

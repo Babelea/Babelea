@@ -1,0 +1,5 @@
+strict rows=4 with answer=4 done=0
+django__django-12155 hybrid-pin1000 apply True testapply True f2p True
+pydata__xarray-6992 hybrid-pin1000 apply True testapply True f2p False
+pytest-dev__pytest-7324 hybrid-pin1000 apply True testapply True f2p False
+scikit-learn__scikit-learn-14710 hybrid-pin1000 apply True testapply True f2p False

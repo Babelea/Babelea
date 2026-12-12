@@ -1,0 +1,8 @@
+symptom	How do I check whether a string begins with a given prefix in Python?	str::startswith
+symptom	How can I iterate over the key and value pairs of a dictionary in Python?	dict::items
+symptom	How do I add all the items of another list onto the end of a list in Python?	list::extend
+symptom	How can I check whether two floating-point numbers are nearly equal in Python?	math::isclose
+symptom	How do I turn a pattern into a reusable regular expression object in Python?	re::compile
+symptom	How can I group consecutive items that share a key in Python?	itertools::groupby
+symptom	How do I walk a directory tree top-down in Python?	os::walk
+symptom	How can I check whether a path exists on disk in Python?	pathlib.Path::exists

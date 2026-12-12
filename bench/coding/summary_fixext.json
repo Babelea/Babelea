@@ -1,0 +1,12 @@
+{
+  "fixext/repack": "6/10",
+  "fixext-stage1/repack": "3/10",
+  "calls/repack": 17,
+  "fixext/err-revision": "7/10",
+  "fixext-stage1/err-revision": "7/10",
+  "calls/err-revision": 13,
+  "fixext/err-fresh": "8/10",
+  "fixext-stage1/err-fresh": "7/10",
+  "calls/err-fresh": 13,
+  "actual_reader_calls": 33
+}

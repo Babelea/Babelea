@@ -1,0 +1,92 @@
+{
+  "bridge/babelea": {
+    "n": 8,
+    "correct": 3,
+    "errors": 0,
+    "acc": 0.375
+  },
+  "bridge/raw": {
+    "n": 8,
+    "correct": 0,
+    "errors": 0,
+    "acc": 0.0
+  },
+  "bridge/none": {
+    "n": 8,
+    "correct": 0,
+    "errors": 0,
+    "acc": 0.0
+  },
+  "direct/babelea": {
+    "n": 8,
+    "correct": 5,
+    "errors": 0,
+    "acc": 0.625
+  },
+  "direct/raw": {
+    "n": 8,
+    "correct": 3,
+    "errors": 0,
+    "acc": 0.375
+  },
+  "direct/none": {
+    "n": 8,
+    "correct": 0,
+    "errors": 0,
+    "acc": 0.0
+  },
+  "paraphrase/babelea": {
+    "n": 8,
+    "correct": 8,
+    "errors": 0,
+    "acc": 1.0
+  },
+  "paraphrase/raw": {
+    "n": 8,
+    "correct": 8,
+    "errors": 0,
+    "acc": 1.0
+  },
+  "paraphrase/none": {
+    "n": 8,
+    "correct": 0,
+    "errors": 0,
+    "acc": 0.0
+  },
+  "supersession/babelea": {
+    "n": 8,
+    "correct": 0,
+    "errors": 0,
+    "acc": 0.0
+  },
+  "supersession/raw": {
+    "n": 8,
+    "correct": 2,
+    "errors": 0,
+    "acc": 0.25
+  },
+  "supersession/none": {
+    "n": 8,
+    "correct": 0,
+    "errors": 0,
+    "acc": 0.0
+  },
+  "ALL/babelea": {
+    "n": 32,
+    "correct": 16,
+    "errors": 0,
+    "acc": 0.5
+  },
+  "ALL/raw": {
+    "n": 32,
+    "correct": 13,
+    "errors": 0,
+    "acc": 0.4062
+  },
+  "ALL/none": {
+    "n": 32,
+    "correct": 0,
+    "errors": 0,
+    "acc": 0.0
+  }
+}

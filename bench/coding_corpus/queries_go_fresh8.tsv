@@ -1,0 +1,8 @@
+symptom	How do I get a context that is never cancelled in Go?	context::Background
+symptom	How can I get the error wrapped inside another error in Go?	errors::Unwrap
+symptom	How do I make a reader that reads from a string in Go?	strings::NewReader
+symptom	How can I strip whitespace from both ends of a byte slice in Go?	bytes::TrimSpace
+symptom	How do I delete a directory together with everything inside it in Go?	os::RemoveAll
+symptom	How can I get the file extension of a path in Go?	path/filepath::Ext
+symptom	How do I raise a number to a power in Go?	math::Pow
+symptom	How can I read exactly enough bytes to fill a buffer in Go?	io::ReadFull

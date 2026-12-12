@@ -1,0 +1,13 @@
+== coding-python-stdlib-v3.12 alone facts=49156
+coding-python-stdlib-v3.12 oldfresh/alone gold-rank/base: n=8 in_pack 2 gold_in_seeds 2 bridge_only 4 absent 2 median_best_rank 1711 bridge_med_ratio 0.162 bridge_packed 0 bridge_below0.35 4 bridge_0.35_to_floor 0 bridge_above_floor_unpacked 0 own_word_med_ratio 0.389 own_bpe_med_ratio 0.393 own_tail_above_med 3411
+coding-python-stdlib-v3.12 oldfresh/alone [base]: reach 2/8 (symptom 2/8) prec 0.019 meantok 495 foreign 0/138 leaked 0/0
+coding-python-stdlib-v3.12 newfresh/alone gold-rank/base: n=8 in_pack 5 gold_in_seeds 5 bridge_only 2 absent 1 median_best_rank 7 bridge_med_ratio 0.080 bridge_packed 0 bridge_below0.35 2 bridge_0.35_to_floor 0 bridge_above_floor_unpacked 0 own_word_med_ratio 0.273 own_bpe_med_ratio 0.245 own_tail_above_med 1708
+coding-python-stdlib-v3.12 newfresh/alone [base]: reach 5/8 (symptom 5/8) prec 0.040 meantok 492 foreign 0/134 leaked 0/0
+coding-python-stdlib-v3.12 inset/alone [base]: reach 16/24 (named 8/8 symptom 1/8 constraint 7/8) prec 0.139 meantok 439 foreign 0/370 leaked 0/4
+== prod-only facts=20866
+PROD/prod-only [base]: reach 15/16 prec 0.991 foreign 0/209
+== full-mix facts=187847
+coding-python-stdlib-v3.12 oldfresh/fullmix [base]: reach 1/8 (symptom 1/8) prec 0.013 meantok 497 foreign 97/147 leaked 0/0
+coding-python-stdlib-v3.12 newfresh/fullmix [base]: reach 4/8 (symptom 4/8) prec 0.037 meantok 494 foreign 88/145 leaked 0/0
+coding-python-stdlib-v3.12 inset/fullmix [base]: reach 16/24 (named 8/8 symptom 2/8 constraint 6/8) prec 0.097 meantok 481 foreign 226/449 leaked 2/4
+PROD/fullmix [base]: reach 15/16 prec 0.981 foreign 0/203

@@ -30,6 +30,8 @@ impl SentenceAtomizer {
         out.push(RawFact {
             statement: trimmed.to_string(),
             source_span: (span_start, span_start + trimmed.len()),
+            aliases: Vec::new(),
+            title: None,
         });
     }
 }

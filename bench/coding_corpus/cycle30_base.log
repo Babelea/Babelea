@@ -1,0 +1,26 @@
+budget=500
+coding corpus: 6145 statements, 140102 statement tokens (o200k, titles excluded)
+ts-only store: ingested 6145 facts=6145 active=6145 superseded=0 in 1.09s
+TS queries / ts-only: gold reach 22/24 mean precision 0.578 owner precision 0.660 mean pack tokens 348 foreign facts 0/262 unrelated leaked 0/4
+  named: reach 8/8
+  symptom: reach 6/8
+  constraint: reach 8/8
+  MISS [symptom] pack=13 tok=495 How do I wait for the first promise to settle, whether it fulfills or rejects?
+  MISS [symptom] pack=15 tok=486 How do I get the current timestamp in milliseconds in JavaScript?
+prod-only store: facts=20866 active=20701 in 1.70s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+mixed store: facts=27011 active=26846 superseded=165 in 2.48s
+TS queries / mixed: gold reach 21/24 mean precision 0.525 owner precision 0.684 mean pack tokens 375 foreign facts 45/321 unrelated leaked 1/4
+  named: reach 8/8
+  symptom: reach 6/8
+  constraint: reach 7/8
+  MISS [symptom] pack=12 tok=493 How do I wait for the first promise to settle, whether it fulfills or rejects?
+  MISS [symptom] pack=24 tok=500 How do I get the current timestamp in milliseconds in JavaScript?
+  MISS [constraint] pack=24 tok=488 Is the escape function deprecated in JavaScript?
+  LEAK pack=17 tok=274 What is the capital of France?
+PROD queries / mixed: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 151 foreign facts 0/205 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding): removed=6145 facts=20866 active=20701          (prod-only facts=20866 active=20701) counts_equal=true
+PROD queries / after coding patch removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?

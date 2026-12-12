@@ -1,0 +1,8 @@
+symptom	How do I drop the last element from a vector in C++?	std.vector::pop_back
+symptom	How can I locate where a substring first occurs inside a string in C++?	std.basic_string::find
+symptom	How do I test whether a whole text matches a regular expression pattern in C++?	std::regex_match
+symptom	How can I let a thread run independently without waiting for it in C++?	std.thread::detach
+symptom	How do I pause the current thread for a given duration in C++?	std::this_thread::sleep_for
+symptom	How can I get the greatest common divisor of two integers in C++?	std::gcd
+symptom	How do I find out which folder the program is currently running in in C++?	std::filesystem::current_path
+symptom	How can I count how many bits are set in a bitset in C++?	std.bitset::count

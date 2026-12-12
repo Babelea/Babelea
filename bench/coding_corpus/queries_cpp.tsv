@@ -1,0 +1,28 @@
+named	What does std::vector::push_back do in C++?	std.vector::push_back
+named	What does std::string::size return in C++?	std.basic_string::size
+named	What does std::sort do to a range in C++?	std::sort
+named	What does std::make_unique create in C++?	std::make_unique
+named	What does std::unordered_map::find return in C++?	std.unordered_map::find
+named	What does std::thread::join do in C++?	std.thread::join
+named	What does std::optional::value return in C++?	std.optional::value
+named	What does std::filesystem::exists check in C++?	std::filesystem::exists
+symptom	How do I put a list of numbers into increasing order in C++?	std::sort
+symptom	How can I get the current point in time in C++?	std.chrono.system_clock::now
+symptom	How do I generate random whole numbers within a range in C++?	std::uniform_int_distribution
+symptom	How can I read a line of text from a stream in C++?	std::getline
+symptom	How do I check whether a map contains a given key in C++?	std.unordered_map::contains
+symptom	How can I convert a string of digits into an integer in C++?	std::stoi
+symptom	How do I remove consecutive duplicate values from a sequence in C++?	std::unique
+symptom	How can I find a particular value inside a sequence in C++?	std::find
+constraint	What happens when std::vector::at is given an out-of-range index in C++?	std.vector::at
+constraint	What happens when std::string::substr starts past the end in C++?	std.basic_string::substr
+constraint	What does std::shared_ptr::use_count report in C++?	std.shared_ptr::use_count
+constraint	Is std::stable_sort guaranteed to keep equal elements in their original order in C++?	std::stable_sort
+constraint	Does std::vector::reserve change the number of elements in C++?	std.vector::reserve
+constraint	What happens when std::optional::value is called on an empty optional in C++?	std.optional::value
+constraint	Can std::thread::join be called twice on the same thread in C++?	std.thread::join
+constraint	Does std::unordered_map::contains insert anything in C++?	std.unordered_map::contains
+unrelated	What is the capital of France?	
+unrelated	Who wrote the novel Pride and Prejudice?	
+unrelated	How do I boil an egg?	
+unrelated	What is the chemical symbol for gold?	

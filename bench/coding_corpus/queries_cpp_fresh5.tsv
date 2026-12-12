@@ -1,0 +1,8 @@
+symptom	How do I find the first position where a value could be inserted after existing equal values in a sorted range in C++?	std::upper_bound
+symptom	How can I check whether at least one element in a range satisfies a condition in C++?	std::any_of
+symptom	How do I check whether a range is already in sorted order in C++?	std::is_sorted
+symptom	How can I move elements satisfying a condition to the end of a range so they can be erased in C++?	std::remove_if
+symptom	How do I rearrange a range into its next lexicographic ordering in C++?	std::next_permutation
+symptom	How can I get the size of a file in bytes in C++?	std::filesystem::file_size
+symptom	How do I check whether a vector holds no elements in C++?	std.vector::empty
+symptom	How can I add text onto the end of a string in C++?	std.basic_string::append

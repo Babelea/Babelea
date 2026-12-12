@@ -1,0 +1,20 @@
+/home/hatch/workspace/Babelea/bench/coding_corpus/python_atomize.py:422: DeprecationWarning: ast.Bytes is deprecated and will be removed in Python 3.14; use ast.Constant instead
+  obj = getattr(obj, attr)
+/home/hatch/workspace/Babelea/bench/coding_corpus/python_atomize.py:422: DeprecationWarning: ast.Ellipsis is deprecated and will be removed in Python 3.14; use ast.Constant instead
+  obj = getattr(obj, attr)
+/home/hatch/workspace/Babelea/bench/coding_corpus/python_atomize.py:422: DeprecationWarning: ast.NameConstant is deprecated and will be removed in Python 3.14; use ast.Constant instead
+  obj = getattr(obj, attr)
+/home/hatch/workspace/Babelea/bench/coding_corpus/python_atomize.py:422: DeprecationWarning: ast.Num is deprecated and will be removed in Python 3.14; use ast.Constant instead
+  obj = getattr(obj, attr)
+/home/hatch/workspace/Babelea/bench/coding_corpus/python_atomize.py:422: DeprecationWarning: ast.Str is deprecated and will be removed in Python 3.14; use ast.Constant instead
+  obj = getattr(obj, attr)
+/home/hatch/workspace/Babelea/bench/coding_corpus/python_atomize.py:422: DeprecationWarning: 'importlib.abc.ResourceReader' is deprecated and slated for removal in Python 3.14
+  obj = getattr(obj, attr)
+/home/hatch/workspace/Babelea/bench/coding_corpus/python_atomize.py:422: DeprecationWarning: 'importlib.abc.Traversable' is deprecated and slated for removal in Python 3.14
+  obj = getattr(obj, attr)
+/home/hatch/workspace/Babelea/bench/coding_corpus/python_atomize.py:422: DeprecationWarning: 'importlib.abc.TraversableResources' is deprecated and slated for removal in Python 3.14
+  obj = getattr(obj, attr)
+/home/hatch/workspace/Babelea/bench/coding_corpus/python_atomize.py:422: DeprecationWarning: version is deprecated and will be removed in Python 3.14
+  obj = getattr(obj, attr)
+/home/hatch/workspace/Babelea/bench/coding_corpus/python_atomize.py:422: DeprecationWarning: version_info is deprecated and will be removed in Python 3.14
+  obj = getattr(obj, attr)

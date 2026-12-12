@@ -1,0 +1,33 @@
+budget=500
+coding-python-stdlib-v3.12: 49156 statements, 1041415 statement tokens (o200k, titles excluded)
+coding-python-stdlib-v3.12-only store: facts=49156 active=49156 superseded=0 in 4.25s
+coding-python-stdlib-v3.12 queries / coding-python-stdlib-v3.12-only: gold reach 0/8 mean precision 0.000 owner precision 0.008 mean pack tokens 493 foreign facts 0/127 unrelated leaked 0/0
+  symptom: reach 0/8
+  MISS [symptom] pack=15 tok=500 How do I read rows from a comma-separated file as dictionaries in Python?
+  MISS [symptom] pack=12 tok=492 How can I bundle several files into a single compressed archive in Python?
+  MISS [symptom] pack=17 tok=463 How do I pause my script for a few seconds in Python?
+  MISS [symptom] pack=16 tok=496 How can I look up a setting passed through the environment in Python?
+  MISS [symptom] pack=20 tok=499 How do I break a block of text into separate lines in Python?
+  MISS [symptom] pack=17 tok=500 How can I fetch the contents of a web page in Python?
+  MISS [symptom] pack=14 tok=492 How do I create a scratch file that cleans itself up in Python?
+  MISS [symptom] pack=16 tok=500 How can I check that every character in a string is a digit in Python?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.06s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=70022 active=69857 superseded=165 in 5.18s
+coding-python-stdlib-v3.12 queries / full-mix: gold reach 0/8 mean precision 0.000 owner precision 0.000 mean pack tokens 490 foreign facts 23/142 unrelated leaked 0/0
+  symptom: reach 0/8
+  MISS [symptom] pack=16 tok=499 How do I read rows from a comma-separated file as dictionaries in Python?
+  MISS [symptom] pack=14 tok=491 How can I bundle several files into a single compressed archive in Python?
+  MISS [symptom] pack=18 tok=471 How do I pause my script for a few seconds in Python?
+  MISS [symptom] pack=17 tok=487 How can I look up a setting passed through the environment in Python?
+  MISS [symptom] pack=21 tok=493 How do I break a block of text into separate lines in Python?
+  MISS [symptom] pack=20 tok=479 How can I fetch the contents of a web page in Python?
+  MISS [symptom] pack=18 tok=497 How do I create a scratch file that cleans itself up in Python?
+  MISS [symptom] pack=18 tok=500 How can I check that every character in a string is a digit in Python?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.982 owner precision 0.982 mean pack tokens 150 foreign facts 0/205 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-python-stdlib-v3.12): removed=49156 facts=20866 active=20701
+PROD queries / after coding-python-stdlib-v3.12 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

@@ -1,0 +1,174 @@
+{
+ "source": "Wikidata (CC0)",
+ "route": "sparql (QLever property-filtered statement extraction, temporal qualifiers placed)",
+ "patch": "wikidata-batch-003",
+ "selection": {
+  "criterion": "sitelink count, descending (domain-neutral importance)",
+  "route": "QLever public SPARQL endpoint (WDQS global sort times out)",
+  "limit": 5000,
+  "bands": [
+   0,
+   1000,
+   2000,
+   3000,
+   4000
+  ],
+  "top": [
+   {
+    "qid": "Q136746190",
+    "sitelinks": 935
+   },
+   {
+    "qid": "Q4847311",
+    "sitelinks": 896
+   },
+   {
+    "qid": "Q5296",
+    "sitelinks": 886
+   },
+   {
+    "qid": "Q135224352",
+    "sitelinks": 873
+   },
+   {
+    "qid": "Q5964",
+    "sitelinks": 768
+   },
+   {
+    "qid": "Q4844001",
+    "sitelinks": 749
+   },
+   {
+    "qid": "Q16503",
+    "sitelinks": 693
+   },
+   {
+    "qid": "Q4299475",
+    "sitelinks": 669
+   },
+   {
+    "qid": "Q20739451",
+    "sitelinks": 657
+   },
+   {
+    "qid": "Q124618855",
+    "sitelinks": 642
+   },
+   {
+    "qid": "Q4039395",
+    "sitelinks": 639
+   },
+   {
+    "qid": "Q15379728",
+    "sitelinks": 622
+   },
+   {
+    "qid": "Q4608595",
+    "sitelinks": 621
+   },
+   {
+    "qid": "Q15098140",
+    "sitelinks": 621
+   },
+   {
+    "qid": "Q3740",
+    "sitelinks": 610
+   },
+   {
+    "qid": "Q1281",
+    "sitelinks": 607
+   },
+   {
+    "qid": "Q136706729",
+    "sitelinks": 573
+   },
+   {
+    "qid": "Q136748236",
+    "sitelinks": 572
+   },
+   {
+    "qid": "Q3926051",
+    "sitelinks": 569
+   },
+   {
+    "qid": "Q4989282",
+    "sitelinks": 555
+   }
+  ]
+ },
+ "properties": {
+  "P31": "instance_of",
+  "P17": "country",
+  "P27": "citizenship",
+  "P36": "capital",
+  "P37": "official_language",
+  "P19": "place_of_birth",
+  "P20": "place_of_death",
+  "P50": "author",
+  "P106": "occupation",
+  "P131": "located_in",
+  "P159": "headquarters",
+  "P170": "creator",
+  "P495": "country_of_origin",
+  "P569": "date_of_birth",
+  "P570": "date_of_death",
+  "P571": "inception",
+  "P577": "publication_date"
+ },
+ "max_values_per_property": 10,
+ "stats": {
+  "selection_seconds": 6.09,
+  "selection_bytes": 836926,
+  "selected_entities": 5000,
+  "entity_fetch_seconds": 762.8,
+  "entity_fetch_bytes": 16324455,
+  "sparql_requests": 361,
+  "statement_rows": 22499,
+  "entities_fetched": 4905,
+  "labels_sanitized": 87,
+  "entities_without_en_label": 56,
+  "claims_seen": 21761,
+  "temporal_qualifier_values_seen": 4488,
+  "claims_with_qualifiers_ignored": 5153,
+  "claims_skipped_missing_value_label": 40,
+  "labels_with_sentence_punctuation": 6,
+  "claims_with_temporal_qualifiers": 2806,
+  "statements_with_validity_clause": 2598,
+  "claims_skipped_deprecated": 306,
+  "claims_skipped_value_cap": 1297,
+  "temporal_qualifier_values_shadowed_by_range": 1,
+  "claims_skipped_bce_or_unparsed_time": 213,
+  "claims_skipped_low_precision_time": 39,
+  "temporal_qualifier_values_unplaced_bce_or_unparsed_time": 47,
+  "temporal_qualifier_values_unplaced_low_precision_time": 48,
+  "claims_skipped_novalue": 59,
+  "entities_without_statements": 95,
+  "temporal_qualifier_values_placed": 4114,
+  "claims_with_qualifiers_still_dropped": 5150,
+  "entities_with_statements": 4849,
+  "conversion_seconds": 0.38,
+  "statements_emitted": 20113,
+  "total_seconds": 769.87,
+  "claims_with_qualifiers_fully_placed": 3
+ },
+ "per_property_statements": {
+  "P31": 8573,
+  "P17": 2366,
+  "P36": 506,
+  "P37": 930,
+  "P571": 820,
+  "P50": 26,
+  "P159": 74,
+  "P170": 54,
+  "P495": 63,
+  "P131": 1245,
+  "P27": 598,
+  "P19": 510,
+  "P20": 422,
+  "P106": 2973,
+  "P570": 428,
+  "P569": 509,
+  "P577": 16
+ },
+ "note": "Band directories band1000-band4000 also carry an aliases.jsonl sidecar from a parallel Japanese-alias workstream; statements are unaffected by it and its stats are excluded here."
+}

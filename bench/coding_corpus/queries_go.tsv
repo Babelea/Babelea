@@ -1,0 +1,28 @@
+named	What does fmt.Sprintf do and what does it return?	fmt::Sprintf
+named	What does strings.Contains check?	strings::Contains
+named	How do I create a new error with errors.New?	errors::New
+named	What does time.Now return?	time::Now
+named	What does os.Open do to a file?	os::Open
+named	What does json.Marshal do to a Go value?	encoding/json::Marshal
+named	What does strconv.Atoi convert?	strconv::Atoi
+named	What does context.WithCancel return?	context::WithCancel
+symptom	How do I read an entire file into memory in Go?	os::ReadFile
+symptom	How do I sort a slice of integers in Go?	slices::Sort
+symptom	How do I make an HTTP GET request in Go?	net/http::Get
+symptom	How do I split a string by commas in Go?	strings::Split
+symptom	How do I pause execution for two seconds in Go?	time::Sleep
+symptom	How do I generate a random integer below 100 in Go?	math/rand::Intn
+symptom	How do I compute the SHA-256 hash of some bytes in Go?	crypto/sha256::Sum256
+symptom	How do I wait for a group of goroutines to finish?	sync::WaitGroup
+constraint	Is io/ioutil.ReadFile deprecated in Go?	io/ioutil::ReadFile
+constraint	Is math/rand.Seed deprecated in Go?	math/rand::Seed
+constraint	Does sort.Slice guarantee a stable ordering of equal elements?	sort::Slice
+constraint	What does io.Copy return when it finishes copying?	io::Copy
+constraint	What happens when regexp.MustCompile is given an invalid pattern?	regexp::MustCompile
+constraint	Does strings.TrimSpace remove leading and trailing whitespace?	strings::TrimSpace
+constraint	What does errors.Is check about an error chain?	errors::Is
+constraint	What does time.After return after the duration elapses?	time::After
+unrelated	How do I bake a chocolate cake?	
+unrelated	What is the capital of France?	
+unrelated	How can I improve my credit score?	
+unrelated	Who wrote the novel Pride and Prejudice?	

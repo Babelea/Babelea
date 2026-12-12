@@ -1,0 +1,8 @@
+symptom	How do I check whether a string finishes with a given suffix in Rust?	str::ends_with
+symptom	How can I split a string wherever there is whitespace in Rust?	str::split_whitespace
+symptom	How do I check whether a string has no characters in Rust?	String::is_empty
+symptom	How can I supply a fallback computed by a closure when an optional value is empty in Rust?	Option::unwrap_or_else
+symptom	How do I get a duration as a whole number of milliseconds in Rust?	Duration::as_millis
+symptom	How can I create a single new directory in Rust?	fs::create_dir
+symptom	How do I list the entries inside a directory in Rust?	fs::read_dir
+symptom	How can I get the directory that contains a file path in Rust?	Path::parent

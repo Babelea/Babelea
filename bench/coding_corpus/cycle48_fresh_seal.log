@@ -1,0 +1,5 @@
+queries_cpp_fresh6.tsv a9fe566a4759fa2a04798a0e4a7f89d7236d005cc98f504171b88468f97958fa n= 8 disjoint= True ['std.vector::pop_back', 'std.basic_string::find', 'std::regex_match', 'std.thread::detach', 'std::this_thread::sleep_for', 'std::gcd', 'std::filesystem::current_path', 'std.bitset::count']
+cpp fresh6 subjects in patch: [True, True, True, True, True, True, True, True]
+queries_java_fresh8.tsv 6c0dca9eed4af9cca6f8dce1a656e6425dfb8d59271e1102ee04375f628b5be4 n= 8 disjoint= True ['java.lang.String::repeat', 'java.lang.String::format', 'java.lang.String::valueOf', 'java.lang.String::toCharArray', 'java.util.Collections::reverse', 'java.lang.String::transform', 'java.lang.String::chars', 'java.lang.StringBuilder::length']
+java fresh8 subjects in current patch (expect absent): [False, False, False, False, False, False, False, False]
+sealed before any gloss authoring or measurement, cycle 48

@@ -18,6 +18,14 @@ pub trait Tokenizer {
     /// Tokenize free text (queries, index surfaces).
     fn encode_text(&self, text: &str) -> Vec<TokenId>;
 
+    /// Decode a token sequence back to text, for inspection only
+    /// (e.g. the CLI's `--show-pack`). Decoding is not part of the
+    /// pipeline: the store stays in token space. A binding whose
+    /// encoding is not invertible (the naive test tokenizer, whose
+    /// tokens are word hashes) returns a placeholder representation
+    /// of the token ids instead of the original text.
+    fn decode(&self, tokens: &[TokenId]) -> String;
+
     /// The pack delimiter token for this tokenizer binding.
     ///
     /// The delimiter is declared by the binding, not by the serializer,
@@ -73,6 +81,21 @@ impl Tokenizer for O200kTokenizer {
         self.bpe.encode_ordinary(text)
     }
 
+    /// Decode via the BPE ranks. The delimiter is a special token,
+    /// and `CoreBPE::decode` resolves special tokens through its
+    /// special-token decoder, so a serialized pack decodes with the
+    /// literal text `<|endoftext|>` between fact blocks. If the whole
+    /// sequence fails UTF-8 validation, fall back to decoding token
+    /// by token and skipping the ones that fail on their own.
+    fn decode(&self, tokens: &[TokenId]) -> String {
+        self.bpe.decode(tokens.to_vec()).unwrap_or_else(|_| {
+            tokens
+                .iter()
+                .filter_map(|&t| self.bpe.decode(vec![t]).ok())
+                .collect()
+        })
+    }
+
     /// `<|endoftext|>` (199999). Collision is structurally impossible:
     /// fact text goes through `encode_ordinary`, which never emits
     /// special tokens — not even when the literal text `<|endoftext|>`
@@ -111,6 +134,24 @@ impl Tokenizer for NaiveTokenizer {
             .collect()
     }
 
+    /// Not invertible: tokens are word hashes, so the original text
+    /// cannot be recovered. Returns one placeholder per token
+    /// (`<tok:N>`, `<delimiter>` for the delimiter id), space-joined,
+    /// so a pack's token structure stays inspectable.
+    fn decode(&self, tokens: &[TokenId]) -> String {
+        tokens
+            .iter()
+            .map(|&t| {
+                if t == self.delimiter() {
+                    "<delimiter>".to_string()
+                } else {
+                    format!("<tok:{t}>")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
     fn delimiter(&self) -> TokenId {
         0
     }
@@ -145,6 +186,34 @@ mod tests {
                 block.tokens
             );
         }
+    }
+
+    #[test]
+    fn o200k_decode_roundtrips_fact_text() {
+        let tok = O200kTokenizer::new();
+        let text = "Ent0 likes Bev0 daily special";
+        let block = tok.encode_fact(text);
+        assert_eq!(tok.decode(&block.tokens), text);
+    }
+
+    #[test]
+    fn o200k_decode_renders_delimiter_as_endoftext() {
+        let tok = O200kTokenizer::new();
+        let mut tokens = tok.encode_text("first fact");
+        tokens.push(tok.delimiter());
+        tokens.extend(tok.encode_text("second fact"));
+        assert_eq!(tok.decode(&tokens), "first fact<|endoftext|>second fact");
+    }
+
+    #[test]
+    fn naive_decode_is_placeholder_per_token() {
+        let tok = NaiveTokenizer;
+        let block = tok.encode_fact("some fact");
+        let decoded = tok.decode(&block.tokens);
+        assert_eq!(decoded.split(' ').count(), block.tokens.len());
+        assert!(decoded.starts_with("<tok:"));
+        let with_delim = tok.decode(&[block.tokens[0], tok.delimiter(), block.tokens[1]]);
+        assert!(with_delim.contains("<delimiter>"));
     }
 
     #[test]

@@ -1,0 +1,32 @@
+budget=500
+coding-java-std-v21-ga: 27934 statements, 598024 statement tokens (o200k, titles excluded)
+coding-java-std-v21-ga-only store: facts=27934 active=27934 superseded=0 in 4.05s
+coding-java-std-v21-ga queries / coding-java-std-v21-ga-only: gold reach 1/8 mean precision 0.006 owner precision 0.039 mean pack tokens 336 foreign facts 0/117 unrelated leaked 0/0
+  symptom: reach 1/8
+  MISS [symptom] pack=3 tok=72 How do I extract the part of a text between two positions in Java?
+  MISS [symptom] pack=6 tok=149 How can I round a fractional number up to the next whole number in Java?
+  MISS [symptom] pack=22 tok=488 How do I turn the elements of an array into printable text in Java?
+  MISS [symptom] pack=21 tok=491 How can I get a view over a range of elements in a list in Java?
+  MISS [symptom] pack=0 tok=0 How do I create nested folders that do not exist yet in Java?
+  MISS [symptom] pack=19 tok=490 How do I move a date forward by a number of years in Java?
+  MISS [symptom] pack=23 tok=499 How can I compare two texts ignoring letter case in Java?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.02s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=48800 active=48635 superseded=165 in 5.06s
+coding-java-std-v21-ga queries / full-mix: gold reach 0/8 mean precision 0.000 owner precision 0.016 mean pack tokens 240 foreign facts 92/135 unrelated leaked 0/0
+  symptom: reach 0/8
+  MISS [symptom] pack=16 tok=194 How do I extract the part of a text between two positions in Java?
+  MISS [symptom] pack=19 tok=240 How can I round a fractional number up to the next whole number in Java?
+  MISS [symptom] pack=15 tok=212 How do I turn the elements of an array into printable text in Java?
+  MISS [symptom] pack=16 tok=189 How can I get a view over a range of elements in a list in Java?
+  MISS [symptom] pack=7 tok=103 How do I create nested folders that do not exist yet in Java?
+  MISS [symptom] pack=16 tok=189 How can I test whether a map holds a given key in Java?
+  MISS [symptom] pack=20 tok=293 How do I move a date forward by a number of years in Java?
+  MISS [symptom] pack=26 tok=496 How can I compare two texts ignoring letter case in Java?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.982 owner precision 0.982 mean pack tokens 147 foreign facts 0/201 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-java-std-v21-ga): removed=27934 facts=20866 active=20701
+PROD queries / after coding-java-std-v21-ga removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

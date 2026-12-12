@@ -1,0 +1,31 @@
+budget=500
+coding-cpp-stdlib-v20.1.0: 13476 statements, 280889 statement tokens (o200k, titles excluded)
+coding-cpp-stdlib-v20.1.0-only store: facts=13476 active=13476 superseded=0 in 3.47s
+coding-cpp-stdlib-v20.1.0 queries / coding-cpp-stdlib-v20.1.0-only: gold reach 19/24 mean precision 0.231 owner precision 0.384 mean pack tokens 190 foreign facts 0/240 unrelated leaked 0/4
+  named: reach 6/8
+  symptom: reach 6/8
+  constraint: reach 7/8
+  MISS [named] pack=8 tok=160 What does std::string::size return in C++?
+  MISS [named] pack=8 tok=157 What does std::optional::value return in C++?
+  MISS [symptom] pack=12 tok=235 How can I get the current point in time in C++?
+  MISS [symptom] pack=9 tok=158 How can I find a particular value inside a sequence in C++?
+  MISS [constraint] pack=5 tok=84 What happens when std::string::substr starts past the end in C++?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.57s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=34342 active=34177 superseded=165 in 4.32s
+coding-cpp-stdlib-v20.1.0 queries / full-mix: gold reach 20/24 mean precision 0.244 owner precision 0.399 mean pack tokens 187 foreign facts 18/255 unrelated leaked 1/4
+  named: reach 6/8
+  symptom: reach 6/8
+  constraint: reach 8/8
+  MISS [named] pack=8 tok=160 What does std::string::size return in C++?
+  MISS [named] pack=8 tok=157 What does std::optional::value return in C++?
+  MISS [symptom] pack=11 tok=217 How can I get the current point in time in C++?
+  MISS [symptom] pack=9 tok=158 How can I find a particular value inside a sequence in C++?
+  LEAK pack=18 tok=288 What is the capital of France?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 151 foreign facts 0/206 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-cpp-stdlib-v20.1.0): removed=13476 facts=20866 active=20701
+PROD queries / after coding-cpp-stdlib-v20.1.0 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

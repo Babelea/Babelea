@@ -1,0 +1,24 @@
+budget=500
+coding-python-stdlib-v3.12: 49522 statements, 1048783 statement tokens (o200k, titles excluded)
+coding-python-stdlib-v3.12-only store: facts=49522 active=49522 superseded=0 in 4.53s
+coding-python-stdlib-v3.12 queries / coding-python-stdlib-v3.12-only: gold reach 4/8 mean precision 0.077 owner precision 0.141 mean pack tokens 466 foreign facts 0/135 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=18 tok=498 How do I run an external command and capture its output in Python?
+  MISS [symptom] pack=16 tok=500 How do I list all files matching a pattern like *.txt in a directory?
+  MISS [symptom] pack=16 tok=498 How do I measure how much time a piece of code takes to run?
+  MISS [symptom] pack=13 tok=495 How can I flatten a list of lists into a single list?
+prod-only store: facts=20866 active=20701 superseded=165 in 0.99s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=70388 active=70223 superseded=165 in 5.75s
+coding-python-stdlib-v3.12 queries / full-mix: gold reach 5/8 mean precision 0.063 owner precision 0.120 mean pack tokens 495 foreign facts 16/157 unrelated leaked 0/0
+  symptom: reach 5/8
+  MISS [symptom] pack=25 tok=499 How do I run an external command and capture its output in Python?
+  MISS [symptom] pack=19 tok=499 How do I measure how much time a piece of code takes to run?
+  MISS [symptom] pack=13 tok=482 How can I flatten a list of lists into a single list?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.982 owner precision 0.982 mean pack tokens 150 foreign facts 0/205 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-python-stdlib-v3.12): removed=49522 facts=20866 active=20701
+PROD queries / after coding-python-stdlib-v3.12 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)
