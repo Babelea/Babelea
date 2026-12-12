@@ -11455,3 +11455,165 @@ with the updated materials (eight-patch full-mix 150/192,
 alone 167/192, coding-mix 149/192). (5) Reader A/B at large
 on HotpotQA after quota reset (§12.20). (6) LongMemEval for
 supersession.
+
+### 12.71 Cycle 71: Java lang class gloss adopted (107, fresh19 lang targets 0/2 -> 2/2, in-set flat; util 110 priced, in-set -1, not adopted), C tcp gloss adopted (121, fresh9 3/8 -> 8/8, in-set flat), Python duplicated-purpose alias/stub forms priced and not adopted, patch A/B auxiliary 93 -> 95/160 (2026-12-13)
+
+Roadmap: §12.70 next candidates (1) cf_r450 freeze after the
+auxiliary tier, (2) gloss expansion (Java lang/util class
+level, C nameser/tcp long tail, Python socket long tail) and
+a non-flipping form for the Python duplicated-purpose
+surface, (3) std::formatter / std::print library datapoints.
+Sealed fresh sets before any variant was built (sha256 in
+`cycle71_fresh_seal.log`): `queries_java_fresh19.tsv` (8
+symptom inside java.lang/java.util class level),
+`queries_c_fresh9.tsv` (8 symptom inside netinet/tcp socket
+options), `queries_python_fresh20.tsv` (8 symptom in
+int/str/bytes/enumeration vocabulary); gold subjects verified
+present. No library change; the formatter/print datapoints
+were not priced this cycle and remain library candidates.
+Bench additions: the query sets, `cycle71_audit.py` +
+`cycle71_audit.log` (mechanical enumeration),
+`cycle71_java_gloss.py`, `cycle71_c_gloss.py`,
+`cycle71_python.py`, cycle-71 pricing logs,
+`cycle71_price.sh`, `cycle71_price2.sh`, `cycle71_run.sh`,
+the adopted Java/C patches, and the synced patch A/B
+results/score. No push.
+
+**Patch A/B auxiliary tier.** 93 -> 95/160 rows at sync
+(hybrid1000 14 answered + 1 EMPTY); the Pi runner is alive,
+was not restarted, and TPD quota is still exhausted
+(200,000/200,000 at last check, 429 patient sleep), so the
+cf_r450 freeze (prepared §12.67, pin replication 40/40,
+sha256 recorded) was again not launched -- it would compete
+with the running tier for the same TPD quota. Headline
+unchanged and complete: paired n=40, gpt-oss-20b,
+reasoning_effort low, temperature 0, EMPTY 8 rows retained
+as failures, applies raw 0/40 vs 0/40, strict 5/40 vs 1/40,
+gold contact 26/40 vs 24/40 (hybrid-pin vs code-pin);
+scored 86 rows total (auxiliary hybrid1000 strict 2/14,
+gold 5/14). Resolved remains strict-applied,
+FAIL_TO_PASS only, PASS_TO_PASS unchecked (hybrid 1/5,
+code-pin 1/1); no resolved ranking claimed. No gold/test
+material ingested.
+
+**Gloss candidate enumeration (mechanical).**
+`cycle71_audit.py` counts class-level subjects without a
+purpose fact by package/header/module and re-audits
+kind/deprecated templates plus duplicated purpose texts
+across all eight patches. Java: java.util 110, java.lang
+107, java.security 76, java.net 64, java.util.concurrent 62
+(the §12.70 tranche, still unadopted), then smaller
+packages. C: elf 2,615, arpa/nameser 384, sys/socket 248,
+netinet/in 242, arpa/telnet 172, netinet/tcp 121. Python
+socket: 31 subjects without purpose, mostly RDS/SOL
+constants -- low value, not priced this cycle. Boilerplate
+re-audit: every kind template carries a discriminating
+package/namespace/header name and deprecated forms are bare
+everywhere; remaining duplicated purpose is TS-ES 484 facts
+in 38 texts (typed-array inherited docstrings), DOM 17,
+Go 54, Python 5,105. The TS-ES duplicated surface is
+recorded as a pricing candidate, not priced this cycle.
+
+**Java lang/util class gloss: split by dilution; lang
+adopted (107), util not adopted (110).**
+`cycle71_java_gloss.py` appends one self-authored purpose
+fact per class-level subject without one in java.lang (107)
++ java.util (110) = 217; no external text copied or
+consulted, OpenJDK prose still held. The full 217 price
+sealed fresh19 0/8 -> 7/8 alone (precision 0.000 -> 0.218)
+and 0/8 -> 7/8 prod mix, but in-set alone 22/24 -> 21/24
+(the Optional.get empty constraint query is crowded out,
+the same flip as the §12.70 concurrent tranche; prod-mix
+in-set flat 22/24). The util-only bounded form (110)
+prices fresh19 5/8 (5 of its 6 targets) and the same
+in-set 21/24, so it is not adopted. The lang-only bounded
+form (107) prices fresh19 2/8 alone and 2/8 prod mix (both
+lang targets reached, 0/2 -> 2/2), with in-set flat 22/24
+alone (precision 0.150 -> 0.153) and 22/24 prod mix;
+production unchanged (15/16); removal exact. Adopted: Java
+patch 29,360 -> 29,467 facts, glossed 806 -> 913 of
+13,115. Claim scope: fresh19 targets are inside the
+glossed scopes by construction, n=8; reader impact
+unpriced (quota).
+
+**C tcp gloss: adopted (121).** `cycle71_c_gloss.py`
+appends one self-authored purpose fact per netinet/tcp.h
+subject without one (121: socket options, connection
+states, header flags/options, diagnostic attributes, and
+the tcphdr/tcp_info structs); no external text copied or
+consulted. Pricing: sealed fresh9 3/8 -> 8/8 alone
+(precision 0.115 -> 0.164) and 3/8 -> 8/8 prod mix
+(0.104 -> 0.126); in-set flat 23/24 alone (0.453 ->
+0.464) and 23/24 prod mix; production unchanged (15/16);
+removal exact. Adopted: C patch 11,713 -> 11,834 facts,
+glossed 1,043 -> 1,164 of 9,075. Claim scope: fresh9
+targets are inside the glossed scope by construction,
+n=8; reader impact unpriced (quota).
+
+**Python duplicated purpose: two weaker forms priced, not
+adopted.** Cycle 70 deletion flipped in-set; this cycle
+prices two weaker general forms on the same population
+(text shared by >=10 subjects, instance subjects, 4,360
+facts, no name list). Alias stripping (keep the fact, empty
+its alias column): sealed fresh20 flat 3/8 alone and prod
+mix (precision identical to base), in-set alone 18/24 ->
+17/24 -- the alias path is not what ranks these facts, and
+the form still flips in-set. Stub replacement (keep fact
+and aliases, replace the duplicated body with "A value of
+its type."): fresh20 flat 3/8 alone (precision 0.033 ->
+0.044) and 3/8 -> 4/8 prod mix, in-set alone flat 18/24
+(0.152 -> 0.150) but prod-mix in-set 17/24 -> 16/24.
+Neither form gains on sealed fresh alone, and each flips
+an in-set query in some mix, so neither is adopted; the
+duplicated-purpose surface (5,105 facts) remains a
+recorded corpus defect. Three priced forms (deletion,
+alias, stub) now all fail the non-flipping requirement,
+which points at pack-margin competition rather than the
+duplicated text itself.
+
+**Eight-patch full mix, adopted forms** (205,318 facts with
+production, 184,452 coding): in-set alone 167/192 flat
+(TS 24, DOM 21, Rust 19, Python 18, Go 16, Java 22, C++
+24, C 23), coding-mix 149/192 flat, full-mix 150/192 ->
+151/192 (TS 23, DOM 21, Rust 18, Python 16, Go 16, Java
+21, C++ 20, C 16; the +1 is Python, from pack-margin
+reshuffling under the Java/C additions, not a Python
+change); production identical (15/16, 0.981, foreign
+0/203); patch removal exact in every mix, final counts
+equal prod-only. The coding-mix tax stays 18. All patches
+remain available, not default co-ingest; default co-ingest
+remains a user decision, as do the HTML/CSS MDN CC-BY-SA
+license and the Java/C++ purpose-prose questions.
+
+**Invariants.** Library source unchanged. Test suite
+127/127 (115+6+6) plus 12 atomizer unit tests; probe,
+Japanese gate (relevant 30/30, leaks 0/24) and English
+production gate (leaks 0/10) logs byte-identical to
+§12.70; production gold 15/16 prod-only (0.991) and in the
+eight-patch full mix (0.981, foreign 0/203); patch removal
+exact in every mix. Corpus totals: eight available coding
+patches (plus WebWorker and common core, also available),
+eight-patch coding mix 184,452 facts, in-set alone
+167/192, full-mix 151/192; common core 148 topics / 671
+facts; glossed C++ 958/5,029, Java 913/13,115, C
+1,164/9,075.
+
+**Next candidates**: (1) Launch the prepared cf_r450
+freeze (40 cf rows against the completed pin control) once
+the auxiliary tier stops competing for quota; then reader
+impact of the symptom packs. (2) Gloss scope expansion
+continues (Java util/concurrent tranches and their shared
+Optional.get in-set flip as a pack-margin datapoint, Java
+security/net class level, C nameser/sys-socket long tail,
+TS-ES duplicated-purpose surface pricing; self-authored,
+sealed fresh per tranche); the Python duplicated-purpose
+surface needs a form that survives pack-margin
+competition, or a library-side margin mechanism priced on
+sealed fresh. (3) std::formatter candidate-generation gap
+and std::print pack-saturation datapoint as library
+pricing candidates, sealed fresh first. (4) Coding corpus:
+HTML/CSS (MDN CC-BY-SA) license decision held; default
+co-ingest decision with the updated materials (eight-patch
+full-mix 151/192, alone 167/192, coding-mix 149/192).
+(5) Reader A/B at large on HotpotQA after quota reset
+(§12.20). (6) LongMemEval for supersession.

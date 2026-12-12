@@ -1,0 +1,27 @@
+budget=500
+coding-c-musl-v1.2.5: 11713 statements, 208281 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=11713 active=11713 superseded=0 in 5.82s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 3/8 mean precision 0.115 owner precision 0.000 mean pack tokens 77 foreign facts 0/28 unrelated leaked 0/0
+  symptom: reach 3/8
+  MISS [symptom] pack=3 tok=63 Which TCP socket option disables Nagle's algorithm so small writes are sent immediately without delay in C?
+  MISS [symptom] pack=4 tok=91 Which TCP socket option retrieves connection state and statistics such as round trip time in C?
+  MISS [symptom] pack=3 tok=70 Which TCP socket option enables sending data in the opening SYN packet to cut a round trip in C?
+  MISS [symptom] pack=4 tok=85 Which TCP socket option sets the maximum segment size announced to the peer in C?
+  MISS [symptom] pack=4 tok=93 Which TCP socket option bounds how long transmitted data may remain unacknowledged before the connection is dropped in C?
+prod-only store: facts=20866 active=20701 superseded=165 in 5.42s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=32579 active=32414 superseded=165 in 6.89s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 3/8 mean precision 0.104 owner precision 0.000 mean pack tokens 83 foreign facts 0/30 unrelated leaked 0/0
+  symptom: reach 3/8
+  MISS [symptom] pack=3 tok=63 Which TCP socket option disables Nagle's algorithm so small writes are sent immediately without delay in C?
+  MISS [symptom] pack=5 tok=113 Which TCP socket option retrieves connection state and statistics such as round trip time in C?
+  MISS [symptom] pack=3 tok=70 Which TCP socket option enables sending data in the opening SYN packet to cut a round trip in C?
+  MISS [symptom] pack=4 tok=85 Which TCP socket option sets the maximum segment size announced to the peer in C?
+  MISS [symptom] pack=4 tok=93 Which TCP socket option bounds how long transmitted data may remain unacknowledged before the connection is dropped in C?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=11713 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

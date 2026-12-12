@@ -1,0 +1,8 @@
+symptom	How do I parse a hexadecimal string into a whole number in Python?	int
+symptom	How do I get the text representation of a value for display in Python?	str
+symptom	How do I build an immutable bytes object from a list of byte values in Python?	bytes
+symptom	How do I make a mutable buffer of bytes that I can change byte by byte in Python?	bytearray
+symptom	How do I define a set of named constants as an enumeration type in Python?	enum::Enum
+symptom	How do I parse a decimal string into a floating point value in Python?	float
+symptom	How do I collect distinct values from a sequence dropping duplicates in Python?	set
+symptom	How do I test whether an object belongs to a given class in Python?	isinstance

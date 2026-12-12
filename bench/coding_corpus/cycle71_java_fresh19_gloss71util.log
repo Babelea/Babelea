@@ -1,0 +1,23 @@
+budget=500
+coding-java-std-v21-ga: 29470 statements, 630284 statement tokens (o200k, titles excluded)
+coding-java-std-v21-ga-only store: facts=29470 active=29470 superseded=0 in 13.34s
+coding-java-std-v21-ga queries / coding-java-std-v21-ga-only: gold reach 5/8 mean precision 0.080 owner precision 0.125 mean pack tokens 301 foreign facts 0/112 unrelated leaked 0/0
+  symptom: reach 5/8
+  MISS [symptom] pack=21 tok=493 Which Java type builds a mutable sequence of characters efficiently by appending pieces?
+  MISS [symptom] pack=22 tok=490 Which Java type gives each thread its own separate copy of a variable?
+  MISS [symptom] pack=16 tok=381 Which Java type parses text input into tokens such as integers and lines from a stream?
+prod-only store: facts=20866 active=20701 superseded=165 in 2.70s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=50336 active=50171 superseded=165 in 10.99s
+coding-java-std-v21-ga queries / full-mix: gold reach 5/8 mean precision 0.068 owner precision 0.117 mean pack tokens 325 foreign facts 10/123 unrelated leaked 0/0
+  symptom: reach 5/8
+  MISS [symptom] pack=17 tok=339 Which Java type builds a mutable sequence of characters efficiently by appending pieces?
+  MISS [symptom] pack=23 tok=498 Which Java type gives each thread its own separate copy of a variable?
+  MISS [symptom] pack=19 tok=432 Which Java type parses text input into tokens such as integers and lines from a stream?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.982 owner precision 0.982 mean pack tokens 147 foreign facts 0/201 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-java-std-v21-ga): removed=29470 facts=20866 active=20701
+PROD queries / after coding-java-std-v21-ga removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)
