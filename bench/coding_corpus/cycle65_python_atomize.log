@@ -1,0 +1,49 @@
+/home/hatch/workspace/Babelea/bench/coding_corpus/python_atomize.py:491: DeprecationWarning: ast.Bytes is deprecated and will be removed in Python 3.14; use ast.Constant instead
+  obj = getattr(obj, attr)
+/home/hatch/workspace/Babelea/bench/coding_corpus/python_atomize.py:491: DeprecationWarning: ast.Ellipsis is deprecated and will be removed in Python 3.14; use ast.Constant instead
+  obj = getattr(obj, attr)
+/home/hatch/workspace/Babelea/bench/coding_corpus/python_atomize.py:491: DeprecationWarning: ast.NameConstant is deprecated and will be removed in Python 3.14; use ast.Constant instead
+  obj = getattr(obj, attr)
+/home/hatch/workspace/Babelea/bench/coding_corpus/python_atomize.py:491: DeprecationWarning: ast.Num is deprecated and will be removed in Python 3.14; use ast.Constant instead
+  obj = getattr(obj, attr)
+/home/hatch/workspace/Babelea/bench/coding_corpus/python_atomize.py:491: DeprecationWarning: ast.Str is deprecated and will be removed in Python 3.14; use ast.Constant instead
+  obj = getattr(obj, attr)
+/home/hatch/workspace/Babelea/bench/coding_corpus/python_atomize.py:491: DeprecationWarning: 'importlib.abc.ResourceReader' is deprecated and slated for removal in Python 3.14
+  obj = getattr(obj, attr)
+/home/hatch/workspace/Babelea/bench/coding_corpus/python_atomize.py:491: DeprecationWarning: 'importlib.abc.Traversable' is deprecated and slated for removal in Python 3.14
+  obj = getattr(obj, attr)
+/home/hatch/workspace/Babelea/bench/coding_corpus/python_atomize.py:491: DeprecationWarning: 'importlib.abc.TraversableResources' is deprecated and slated for removal in Python 3.14
+  obj = getattr(obj, attr)
+/home/hatch/workspace/Babelea/bench/coding_corpus/python_atomize.py:491: DeprecationWarning: version is deprecated and will be removed in Python 3.14
+  obj = getattr(obj, attr)
+/home/hatch/workspace/Babelea/bench/coding_corpus/python_atomize.py:491: DeprecationWarning: version_info is deprecated and will be removed in Python 3.14
+  obj = getattr(obj, attr)
+{
+  "patch": "coding-python-stdlib-v3.12",
+  "structure_source": "python/typeshed stdlib stubs (Apache-2.0)",
+  "typeshed_commit": "6bdc5e9f89d36b2b4d4c25781709adc8c8591963",
+  "purpose_source": "CPython 3.12.3 docstrings (PSF)",
+  "target": {
+    "python": "3.12",
+    "platform": "linux"
+  },
+  "facts": 50744,
+  "facts_sha256": "1f8751c0988a57bd0d2fb59ac1bf292d1d5d1a0b591ae4ea5778c95dfe2d4014",
+  "stats": {
+    "files": 582,
+    "skipped_private_files": 90,
+    "subjects": 23426,
+    "purpose_found": 12440,
+    "purpose_missing": 10986,
+    "deprecated": 171,
+    "reexports": 2760,
+    "reexports_unresolved": 60,
+    "skipped_version_files": 81
+  },
+  "kinds": {
+    "deprecated": 160,
+    "kind": 23443,
+    "purpose": 12440,
+    "signature": 14701
+  }
+}

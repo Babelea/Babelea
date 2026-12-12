@@ -10507,3 +10507,170 @@ co-ingest decision with the updated materials (eight-patch
 full-mix 145/192, alone 162/192). (4) Reader A/B at large
 on HotpotQA after quota reset (§12.20). (5) LongMemEval
 for supersession.
+
+### 12.65 Cycle 65: cross-atomizer declaration-shape audit -- silent drops found and fixed in all five other atomizers (Java eq-in-annotation +128 subjects, Python class-body Assign +615, C enum constants +220, Go multi-name fields +83, Rust exported macros +36; bounded gloss 252, fresh 0/8 -> 8/8 in four languages and 7/8 Java coverage-only, in-set reach flat everywhere); patch A/B 76/160 unchanged (2026-12-12)
+
+Roadmap: §12.64 next candidate (2), the same declaration-shape
+coverage audit on the other atomizers, plus (1) patch A/B
+quota. Sealed fresh sets before any atomizer or gloss work
+(8 symptom queries each, sha256 in `cycle65_fresh_seal.log`;
+two Java gold subjects corrected and resealed before any fix
+after owner verification): `queries_python_fresh15.tsv`,
+`queries_go_fresh11.tsv`, `queries_rust_fresh11.tsv`,
+`queries_java_fresh12.tsv`, `queries_c_fresh8.tsv`. All five
+price 0/8 alone and in prod mix on the cycle-64 adopted
+patches. No library change. Bench additions: the query sets,
+`cycle65_audit.py`, `cycle65_gloss.py`, the five atomizer
+fixes, cycle-65 pricing logs, `cycle65_run.sh`, and the
+adopted patches. No push.
+
+**Patch A/B progress.** Unchanged at 76/160 rows: the Pi
+runner is alive, was not restarted, and TPD quota is still
+saturated (429 patient sleeps of roughly 9-12 minutes), so
+the headline keeps trickling and the symptom-pack reader
+measurement stays deferred rather than competing with it.
+Paired n=38 as in §12.64 (applies raw 0/38 vs 0/38, strict
+5/38 vs 0/38, gold contact 25/38 vs 22/38, hybrid-pin vs
+code-pin; EMPTY rows counted as recorded failures). No
+ranking claim at this n. 4 headline rows remain of 80; the
+cf_r450 freeze (§12.29) preparation waits on headline
+completion. Resolved remains FAIL_TO_PASS-only on the
+venv-feasible slice with PASS_TO_PASS unchecked (§12.23
+deviation; django-12155 the one pass); no gold/test material
+ingested.
+
+**Audit method.** `cycle65_audit.py` enumerates declaration
+shapes directly from each pinned source with independent
+patterns and asks whether the adopted patch carries a
+subject: Java generic-comma fields, annotation elements with
+defaults, annotation-with-parens in parameters, enum
+constants with class bodies; Go multi-name var/const/grouped/
+field specs and generic declarations (linux/amd64 build
+filters applied, experiment-gated packages out of scope);
+Python class-body plain assignment and tuple targets (AST);
+C enum constants, multi-declarator typedef/extern, typedef
+array/function types, _Capital macros; Rust #[macro_export]
+macro_rules, renamed pub-use re-exports, pub static mut.
+Every language had a silent-drop class. Remaining audit
+misses after the fixes are documented exclusions (private
+record, non-public owners, unexported struct fields,
+version/platform-gated Python members, _Capital feature-test
+macros, doc-hidden/unstable Rust macros).
+
+**Fixes, adopted (all general declaration-shape rules).**
+Java (`java_atomize.py`): the largest class was not in the
+audit shapes -- an `=` inside an annotation
+(@Deprecated(since="17", forRemoval=true)) was read as a
+field initializer and dropped the member; 128 subjects
+recovered (Thread.stop/suspend/resume, Boolean/Byte/...
+constructors, BigDecimal.ROUND_*, System.setSecurityManager
+and getSecurityManager, @Deprecated.since/forRemoval,
+SuppressWarnings.value, ...). Also: top-level-comma splitting
+for fields and record components (ZoneId.SHORT_IDS,
+StringTemplate.RAW/STR), parenthesized annotations in
+parameter lists, annotation-element defaults, @interface
+members counted public, and enum constants with class bodies
+(AccessFlag 17 of 20 -- ANNOTATION/ENUM/MANDATED still lost
+to brace-blanking depth asymmetry in a switch body,
+recorded; Locale.IsoCountryCode, IsoFields.Field). 41 junk
+subjects removed (enum-argument fragments ChronoField::DAYS,
+BasicType::int, MatchKind::true, private-enum constants).
+Net subjects 13,024 -> 13,111, facts 28,871 -> 29,192 after
+the split-alias and 47/48/57/60/62 gloss chain re-applied
+unchanged. Coverage alone prices fresh12 0/8 -> 7/8 alone
+(0.052) and 7/8 prod mix; in-set flat 22/24 alone with a
+precision cost recorded (0.184 -> 0.154, mean pack 230 ->
+293 tokens: the recovered deprecated surface matches more
+packs). No Java gloss this cycle.
+Python (`python_atomize.py`): class-body plain Assign is how
+typeshed declares enum members and class constants; only
+AnnAssign was emitted, so 615 subjects were absent
+(signal.Signals.SIGINT, socket.AddressFamily.AF_INET,
+re.RegexFlag.IGNORECASE, calendar.Month.JANUARY,
+http.HTTPStatus members via re-export, ...). Adopted as a
+delta on the adopted patch (the 51/53/54/55/56 alias chain
+is not idempotent under re-running trans2, +538 alias
+entries, so inherited-alias registration for the new members
+is unpriced and recorded); facts 49,595 -> 51,183 coverage,
+51,274 with gloss.
+Go (`go_atomize.py`): multi-name struct fields and grouped
+specs (image.Rectangle.Min/Max, color.RGBA.R/G/B/A,
+pkix.Name.Country/CommonName, x509.Certificate.NotBefore/
+NotAfter, xml.Name.Space/Local, tls.VersionTLS13) were
+dropped by the single-name patterns; 83 subjects recovered,
+facts 23,017 -> 23,187 coverage (cycle-53 transitive alias
+re-applied from the new base), 23,270 with gloss.
+Rust (`rust_atomize.py`): #[macro_export] macro_rules
+definitions are public API items and were never minted;
+36 stable non-hidden macros recovered under their written
+form (println!, vec!, format!, panic!, assert_eq!, matches!,
+todo!, thread_local!, env!, cfg!, ...; r! deprecated),
+facts 17,585 -> 17,703 coverage (cycle-52 Deref alias
+re-applied), 17,739 with gloss.
+C (`c_atomize.py`): enum constants were never emitted (209:
+thrd_success, mtx_recursive, P_PID, ENTER, ns_t_a, ...) and
+multi-declarator typedef/extern emitted only the last name
+(u_short, opterr, in6addr_any); 220 subjects recovered,
+facts 11,447 -> 11,671 coverage (59/61 gloss chain
+re-applied), 11,713 with gloss.
+
+**Bounded gloss: adopted (252).** `cycle65_gloss.py`
+appends one self-authored purpose fact per subject (no
+external text copied or consulted), scopes stated in the
+script: all 36 Rust macros (second, symptom-vocabulary
+purpose; the doc purpose stays), all 83 Go recovered
+subjects, Python signal/re/calendar enum members plus common
+socket.AddressFamily/SocketKind forms (91), C recovered
+subjects outside the nameser/tcp/elf long tails plus ten
+common DNS record types (42). Coverage alone prices fresh
+2/8 Python, 3/8 Go, 2/8 Rust, 0/8 C; with gloss all four
+price 8/8 alone and 8/8 prod mix (precision alone: Python
+0.113, Go 0.233, Rust 0.078, C 0.500). In-set reach flat
+everywhere alone (Python 18/24, Go 16/24, Rust 19/24,
+Java 22/24, C 23/24; precision Python 0.148 -> 0.151, Go
+0.146 flat, Rust 0.295 flat, C 0.439 -> 0.453, Java cost
+above). Claim scope: fresh targets are inside the recovered
+and glossed scopes by construction, n=8 per language; this
+prices coverage plus purpose surface, not reader impact
+(quota).
+
+**Eight-patch full mix, adopted forms** (204,498 facts with
+production, 183,632 coding): in-set alone 162/192 flat
+(TS 24, DOM 21, Rust 19, Python 18, Go 16, Java 22, C++ 19,
+C 23), coding-mix 147/192 -> 144/192 (TS 24 -> 23, Python
+17 -> 16, Java 21 -> 20; recorded), full-mix 145/192 flat
+(TS 23, DOM 21, Rust 18, Python 15, Go 16, Java 21, C++ 15,
+C 16); production identical (15/16, 0.981, foreign 0/203);
+patch removal exact in every mix, final counts equal
+prod-only. All patches remain available, not default
+co-ingest; if default co-ingest is ever adopted, the mix
+trade needs re-pricing at that budget (§12.56).
+
+**Invariants.** Library source unchanged. Test suite
+127/127 (115+6+6) plus 12 atomizer unit tests; probe,
+Japanese gate (relevant 30/30, leaks 0/24) and English
+production gate (leaks 0/10) logs byte-identical to §12.64;
+production gold 15/16 prod-only (0.991) and in the
+eight-patch full mix (0.981, foreign 0/203); patch removal
+exact in every mix. Corpus totals: eight available coding
+patches (plus WebWorker and common core, also available),
+eight-patch coding mix 183,632 facts, in-set alone 162/192,
+full-mix 145/192; common core 148 topics / 671 facts;
+glossed C++ 792/4,985, Java 642/13,111, C 1,043/9,075
+(1,001 + 42 cycle-65; denominator is recovered subjects).
+
+**Next candidates**: (1) Patch A/B headline completion as
+quota trickles (4 headline rows remain of 80; EMPTY rows
+stay recorded failures); then the cf_r450 freeze (§12.29),
+and reader impact of the symptom packs. (2) Gloss scope
+expansion continues (Java stream/time/io remainder and the
+128 recovered deprecated surface, C++ locale/regex/format
+remainder, Python ssl/http/tkinter recovered enum members,
+C nameser/tcp enum long tail; self-authored, sealed fresh
+per tranche); Python inherited-alias registration for the
+615 recovered members, priced as its own form. (3) Coding
+corpus: HTML/CSS (MDN CC-BY-SA) license decision held;
+default co-ingest decision with the updated materials
+(eight-patch full-mix 145/192, alone 162/192, coding-mix
+144/192). (4) Reader A/B at large on HotpotQA after quota
+reset (§12.20). (5) LongMemEval for supersession.

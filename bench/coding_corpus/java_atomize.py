@@ -39,8 +39,39 @@ TYPE_RE = re.compile(
 KEYWORDS = {"else", "if", "for", "while", "return", "new",
             "switch", "case", "default", "try", "catch", "finally",
             "do", "throw", "this", "super", "instanceof"}
-CALL_RE = re.compile(r"(?P<name>[A-Za-z_$][\w$]*)\s*\((?P<params>[^()]*)\)\s*"
-                     r"(?:throws\s+[\w.,\s]+)?$")
+# Cycle 65: params may contain a parenthesized annotation
+# (@SuppressWarnings("removal") SecurityManager sm -- System.
+# setSecurityManager was silently absent), and annotation
+# elements may carry a default (@Deprecated.since/forRemoval).
+CALL_RE = re.compile(r"(?P<name>[A-Za-z_$][\w$]*)\s*"
+                     r"\((?P<params>(?:[^()]|\([^()]*\))*)\)\s*"
+                     r"(?:throws\s+[\w.,\s]+)?"
+                     # default value is a constant expression, never
+                     # a declaration: excluding "(" and type words
+                     # keeps @SuppressWarnings("") default void
+                     # sort(...) matching sort, not the annotation.
+                     r"(?:default\s+(?![\w.]+\s+[\w$]+\s*\()"
+                     r"[^(){};]+)?$")
+
+
+def split_top_commas(s):
+    """Split on commas outside <>, (), [] (cycle 65: a field or
+    record component whose generic type contains a comma --
+    Map<String, String> SHORT_IDS -- was split inside the type
+    and silently dropped)."""
+    parts, depth, cur = [], 0, ""
+    for ch in s:
+        if ch in "<([":
+            depth += 1
+        elif ch in ">)]":
+            depth = max(0, depth - 1)
+        if ch == "," and depth == 0:
+            parts.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    parts.append(cur)
+    return [norm(p) for p in parts]
 
 
 def strip_source(text):
@@ -198,24 +229,58 @@ def handle_decl(patch, head, term, stack, pkg, title):
     mods, rest = split_mods(head)
     deprecated = any(m.startswith("@Deprecated") for m in mods)
     public = "public" in mods or (parent is not None
-                                   and parent[1] == "interface"
+                                   and parent[1] in ("interface",
+                                                     "@interface")
                                    and "private" not in mods)
     # Enum constants: bare identifiers (optional args/annotations)
     # before the first ';' inside an enum body.
-    if parent is not None and parent[1] == "enum" and parent[5] \
-            and not any(w in MODS for w in head.split()):
-        for part in head.split(","):
-            m = re.match(r"(?:@[\w.]+(?:\([^)]*\))?\s*)*"
-                         r"([A-Za-z_$][\w$]*)", part.strip())
-            if m and term == ";" and m.group(1) not in KEYWORDS:
-                subj = f"{parent[2].replace('::', '.')}::{m.group(1)}"
-                patch.emit(title, subj, "enum constant", "",
-                           f"of the {parent[0]} enum in package {pkg}.",
-                           deprecated)
-                patch.stats["members"] += 1
-        if term == ";":
+    if parent is not None and parent[1] == "enum" and parent[5]:
+        # Cycle 65: constants with class bodies
+        # (AccessFlag.PUBLIC(...) { ... }, Locale.IsoCountryCode.
+        # PART1_ALPHA2 { ... }) were dropped: the body braces
+        # are blanked inside the argument parens or terminate
+        # the head chunk at "{", and ";" chunks inside the body
+        # closed the constants region. While the constants
+        # region is open, only constants can appear at member
+        # depth; the region ends at the first member declaration
+        # (modifier-led or type-led head), which falls through.
+        first = re.sub(r"^(?:@[\w.]+(?:\([^)]*\))?\s*)+", "", head)
+        if first.split() and (first.split()[0] in MODS
+                              or TYPE_RE.match(head)
+                              or TYPE_RE.match(first)):
             stack[-1] = parent[:5] + (False,)
-        return
+        else:
+            parts = [p for p in (p.strip().lstrip(")},").strip()
+                                 for p in split_top_commas(head)) if p]
+            # A pure constants list: every part is NAME or
+            # NAME(args). Otherwise the chunk carries a constant
+            # class body; only its leading name is a constant
+            # (body statements must not mint subjects).
+            pure = bool(parts) and all(re.match(r"(?:@[\w.]+(?:\([^)]*\))?\s*)*"
+                                r"[A-Za-z_$][\w$]*\s*(?:\(.*\))?$",
+                                p, flags=re.S) for p in parts if p)
+            # Every part whose leading token is NAME( or a bare
+            # NAME is a constant start (a bodyless constant may
+            # precede a bodied one in the same chunk: SUPER(...),
+            # OPEN(... { ... }); body fragments start with a
+            # keyword, a dotted name, or NAME followed by an
+            # operator/type, none of which match.
+            for part in parts:
+                m = re.match(r"(?:@[\w.]+(?:\([^)]*\))?\s*)*"
+                             r"([A-Za-z_$][\w$]*)\s*(?:\(|$)", part)
+                if m and m.group(1) not in KEYWORDS \
+                        and m.group(1) not in MODS:
+                    subj = f"{parent[2].replace('::', '.')}::{m.group(1)}"
+                    if subj not in patch.subjects:
+                        patch.emit(title, subj, "enum constant", "",
+                                   f"of the {parent[0]} enum in package {pkg}.",
+                                   deprecated)
+                        patch.stats["members"] += 1
+            if pure and term == ";":
+                # Constants list proper ends here; what follows
+                # (constructor, fields, methods) is members.
+                stack[-1] = parent[:5] + (False,)
+            return
     tm = TYPE_RE.match(head) or TYPE_RE.match(rest)
     if tm and term == "{":
         name, kind = tm.group("name"), tm.group("kind")
@@ -233,9 +298,9 @@ def handle_decl(patch, head, term, stack, pkg, title):
                        deprecated)
             patch.stats["types"] += 1
             if kind == "record":
-                m = re.search(r"\(([^()]*)\)", head)
+                m = re.search(r"\((.*)\)\s*(?:implements\b.*)?$", head)
                 if m:
-                    for comp in m.group(1).split(","):
+                    for comp in split_top_commas(m.group(1)):
                         comp = norm(comp)
                         cm = re.match(r"(?:@[\w.]+(?:\([^)]*\))?\s*)*"
                                       r"(.+?)\s+([A-Za-z_$][\w$]*)$", comp)
@@ -261,8 +326,18 @@ def handle_decl(patch, head, term, stack, pkg, title):
     # AbstractStringBuilder and was absent from the patch).
     owner_subject = parent[2].replace("::", ".")
     owner_desc = f"of the {parent[0]} {parent[1]} in package {pkg}."
-    # Field with initializer: cut at top-level '='.
-    eq = head.find("=")
+    # Field with initializer: cut at top-level '='. An '=' inside
+    # an annotation (@Deprecated(since="17")) is not an
+    # initializer (cycle 65: setSecurityManager was dropped).
+    eq, _depth = -1, 0
+    for _i, _ch in enumerate(head):
+        if _ch in "(<[":
+            _depth += 1
+        elif _ch in ")>]":
+            _depth = max(0, _depth - 1)
+        elif _ch == "=" and _depth == 0:
+            eq = _i
+            break
     call = CALL_RE.search(head)
     if call and (eq == -1 or call.start() < eq) \
             and not re.search(r"\bnew\s*$", head[:call.start()]):
@@ -286,8 +361,9 @@ def handle_decl(patch, head, term, stack, pkg, title):
         return
     if term == ";":
         decl = head[:eq] if eq != -1 else head
-        # Possibly several fields: Type a, b;
-        parts = [norm(p) for p in decl.split(",")]
+        # Possibly several fields: Type a, b; (top-level commas
+        # only -- cycle 65 generic-comma fix).
+        parts = split_top_commas(decl)
         first = re.match(r"(?:@[\w.]+(?:\([^)]*\))?\s*)*"
                          r"(?:[\w-]+\s+)*(.+?)\s+([A-Za-z_$][\w$]*)"
                          r"(\[\])*$", parts[0])

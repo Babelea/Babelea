@@ -495,6 +495,19 @@ def classify(title, prefix, h, term, doc, attrs, ctx, frames, depth,
     # macro_rules / macro invocation at item level
     if re.match(r"^macro_rules!", h) or re.match(r"^[A-Za-z_][\w:]*!\s*[\(\{\[]", h):
         stats["macro_invocation"] += 1
+        # Cycle 65 coverage fix: a #[macro_export] macro_rules
+        # definition IS a public API item (println!, vec!,
+        # format!, panic!, assert_eq!, matches!, todo!,
+        # thread_local!); only macro-generated items are
+        # unexpanded. Mint stable, non-hidden exported macros
+        # under their written form `name!`.
+        mm = re.match(r"^macro_rules!\s*([A-Za-z_]\w*)", h)
+        joined_attrs = " ".join(attrs)
+        if mm and "macro_export" in joined_attrs and stable \
+                and not unstable and "doc(hidden" not in joined_attrs:
+            mint_item(title, f"{mm.group(1)}!", "macro",
+                      f"macro_rules! {mm.group(1)}", doc, attrs)
+            stats["macro_minted"] += 1
         push("macro", skip=True)
         return
     # modules

@@ -1,0 +1,20 @@
+{
+  "patch": "coding-java-std-v21-ga",
+  "source": "openjdk/jdk src/java.base (GPL-2.0 WITH Classpath-exception-2.0); structure/signatures only, javadoc purpose prose held (license decision)",
+  "version": "v21-ga",
+  "facts": 28550,
+  "facts_sha256": "1674193d6d59c16854b42f37f1ec50614513ffe342e526d4487a3f0f2735a2c9",
+  "stats": {
+    "files": 1395,
+    "subjects": 13111,
+    "deprecated": 198,
+    "types": 1350,
+    "members": 14473,
+    "inherited": 31
+  },
+  "kinds": {
+    "kind": 13111,
+    "signature": 15266,
+    "deprecated": 173
+  }
+}

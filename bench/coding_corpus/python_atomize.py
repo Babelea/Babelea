@@ -249,6 +249,36 @@ def emit_class(node, module, owner_chain, title, name=None):
             emit_class(item, module, chain, title)
         elif isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
             emit_variable(item.target.id, item.annotation, module, chain, title)
+        elif isinstance(item, ast.Assign):
+            # Cycle 65 coverage fix: plain class-body assignment is
+            # how typeshed declares enum members and class
+            # constants (signal.Signals.SIGINT, re.RegexFlag.
+            # IGNORECASE, calendar.Month.JANUARY); only AnnAssign
+            # was emitted, so 455 subjects were silently absent.
+            for t in item.targets:
+                if isinstance(t, ast.Name):
+                    emit_class_assign(t.id, item.value, bases, module,
+                                      chain, title)
+
+
+def emit_class_assign(name, value, bases, module, owner_chain, title):
+    if name.startswith("_"):
+        return
+    subject = subject_of(module, owner_chain, name)
+    register(subject, module, owner_chain + [name])
+    base_names = {b.rsplit(".", 1)[-1] for b in bases}
+    if base_names & {"Enum", "IntEnum", "StrEnum", "Flag", "IntFlag"}:
+        kind_word = f"enum member of the {owner_chain[-1]} enum"
+    else:
+        kind_word = f"class variable of the {owner_chain[-1]} class"
+    add("kind", title, f"{subject} is a {kind_word}.", subject)
+    try:
+        val = ast.unparse(value)
+    except Exception:
+        val = ""
+    if val and len(val) <= 80:
+        add("signature", title, f"{subject} signature: {name} = {val}.",
+            subject)
 
 
 def emit_variable(name, annotation, module, owner_chain, title):

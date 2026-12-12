@@ -1,0 +1,8 @@
+symptom	Which return value from a C11 thread function means it succeeded in C?	threads::thrd_success
+symptom	Which mutex type constant makes a C11 mutex recursive so the same thread can lock it again in C?	threads::mtx_recursive
+symptom	Which idtype constant for waitid selects a specific child process by pid in C?	sys::wait::P_PID
+symptom	Which action constant tells hsearch to insert a new entry into the hash table in C?	search::ENTER
+symptom	Which DNS record type constant stands for an A record in C?	arpa::nameser::ns_t_a
+symptom	Which extern variable holds the IPv6 wildcard address in C?	netinet::in::in6addr_any
+symptom	Which extern variable controls whether getopt prints error messages in C?	unistd::opterr
+symptom	Which typedef names an unsigned short in the BSD compatibility types in C?	sys::types::u_short

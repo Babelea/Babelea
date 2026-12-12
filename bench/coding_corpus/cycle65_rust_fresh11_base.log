@@ -1,0 +1,33 @@
+budget=500
+coding-rust-std-v1.100.1: 17585 statements, 337663 statement tokens (o200k, titles excluded)
+coding-rust-std-v1.100.1-only store: facts=17585 active=17585 superseded=0 in 1.38s
+coding-rust-std-v1.100.1 queries / coding-rust-std-v1.100.1-only: gold reach 0/8 mean precision 0.000 owner precision 0.000 mean pack tokens 488 foreign facts 0/107 unrelated leaked 0/0
+  symptom: reach 0/8
+  MISS [symptom] pack=12 tok=472 How do I print a line of formatted text to standard output in Rust?
+  MISS [symptom] pack=16 tok=493 How do I create a growable list literal with initial elements in Rust?
+  MISS [symptom] pack=14 tok=479 How do I build a formatted string without printing it in Rust?
+  MISS [symptom] pack=14 tok=495 How do I abort the current thread with an error message when an invariant is broken in Rust?
+  MISS [symptom] pack=14 tok=482 How do I check in a test that two values are equal and show both on failure in Rust?
+  MISS [symptom] pack=14 tok=498 How do I test whether a value matches a pattern and get a boolean in Rust?
+  MISS [symptom] pack=11 tok=492 How do I mark a function body as not yet implemented so it panics if called in Rust?
+  MISS [symptom] pack=12 tok=497 How do I declare a static variable that has a separate copy per thread in Rust?
+prod-only store: facts=20866 active=20701 superseded=165 in 0.98s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=38451 active=38286 superseded=165 in 2.38s
+coding-rust-std-v1.100.1 queries / full-mix: gold reach 0/8 mean precision 0.000 owner precision 0.000 mean pack tokens 490 foreign facts 6/112 unrelated leaked 0/0
+  symptom: reach 0/8
+  MISS [symptom] pack=12 tok=473 How do I print a line of formatted text to standard output in Rust?
+  MISS [symptom] pack=18 tok=497 How do I create a growable list literal with initial elements in Rust?
+  MISS [symptom] pack=14 tok=486 How do I build a formatted string without printing it in Rust?
+  MISS [symptom] pack=15 tok=500 How do I abort the current thread with an error message when an invariant is broken in Rust?
+  MISS [symptom] pack=15 tok=495 How do I check in a test that two values are equal and show both on failure in Rust?
+  MISS [symptom] pack=15 tok=497 How do I test whether a value matches a pattern and get a boolean in Rust?
+  MISS [symptom] pack=11 tok=486 How do I mark a function body as not yet implemented so it panics if called in Rust?
+  MISS [symptom] pack=12 tok=490 How do I declare a static variable that has a separate copy per thread in Rust?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 150 foreign facts 0/205 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-rust-std-v1.100.1): removed=17585 facts=20866 active=20701
+PROD queries / after coding-rust-std-v1.100.1 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

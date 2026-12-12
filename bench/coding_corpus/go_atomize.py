@@ -266,12 +266,17 @@ def parse_members(patch, title, pkg, type_name, decl_lines, kind_word,
                 patch.add("kind", title,
                           f"{child} embeds {emb}.", child)
             elif kind_word == "struct":
-                m = re.match(r"^([A-Z][A-Za-z0-9_]*)\s+(.+)$", code)
+                # Cycle 65: multi-name fields (`Min, Max Point`,
+                # `R, G, B, A uint8`) were silently dropped by the
+                # single-name field pattern (72 field instances).
+                m = re.match(r"^([A-Z][A-Za-z0-9_]*(?:\s*,\s*"
+                             r"[A-Z][A-Za-z0-9_]*)*)\s+(.+)$", code)
                 if m and not code.startswith(("func", "type")):
-                    name, typ = m.group(1), m.group(2).strip()
-                    subj = f"{subject_owner}::{name}"
-                    patch.emit(title, subj, "field", f"{name} {typ}",
-                               doc, f"of the {type_name} struct in package {pkg}.")
+                    typ = m.group(2).strip()
+                    for name in re.split(r"\s*,\s*", m.group(1)):
+                        subj = f"{subject_owner}::{name}"
+                        patch.emit(title, subj, "field", f"{name} {typ}",
+                                   doc, f"of the {type_name} struct in package {pkg}.")
             elif kind_word == "interface":
                 m = re.match(r"^([A-Z][A-Za-z0-9_]*)\s*(\(.*)$", code)
                 if m:
@@ -310,7 +315,22 @@ def parse_grouped(patch, title, pkg, decl_lines, kw, imports=None):
             text = " ".join(s.strip() for s in spec)
             text = re.sub(r"//.*$", "", text).strip()
             m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\b\s*(.*)$", text)
-            if m and exported(m.group(1)):
+            # Cycle 65: multi-name grouped var/const specs
+            # (`A, B = 1, 2`) -- emit every name, not just the
+            # spec as a whole. Type specs are always single-name.
+            multi = None
+            if kw != "type":
+                multi = re.match(
+                    r"^([A-Z][A-Za-z0-9_]*(?:\s*,\s*[A-Z][A-Za-z0-9_]*)+)"
+                    r"\b\s*(.*)$", text)
+            if multi:
+                rest = multi.group(2).strip()
+                sig = re.sub(r"=.*$", "", f"{kw} {rest}").strip()
+                for name in re.split(r"\s*,\s*", multi.group(1)):
+                    patch.emit(title, f"{pkg}::{name}", kw,
+                               f"{kw} {name} {rest.split('=')[0].strip()}"
+                               .strip(), doc, f"in package {pkg}.")
+            elif m and exported(m.group(1)):
                 name, rest = m.group(1), m.group(2).strip()
                 subj = f"{pkg}::{name}"
                 if kw == "type":
@@ -417,12 +437,20 @@ def parse_file(patch, path: Path, pkg: str, title: str):
         if m:
             decl, i = collect_decl(lines, i)
             kw, name = m.group(1), m.group(2)
-            if exported(name):
-                text_join = " ".join(s.strip() for s in decl)
-                sig = re.sub(r"=.*$", "", text_join).strip()
-                sig = re.sub(r"\{.*$", "", sig).strip()
-                subj = f"{pkg}::{name}"
-                patch.emit(title, subj, kw, sig, doc, f"in package {pkg}.")
+            # Cycle 65: `var A, B = ...` multi-name form.
+            names = [name]
+            mm = re.match(r"^(?:var|const)\s+([A-Z][A-Za-z0-9_]*"
+                          r"(?:\s*,\s*[A-Z][A-Za-z0-9_]*)+)\b", ln)
+            if mm:
+                names = re.split(r"\s*,\s*", mm.group(1))
+            for name in names:
+                if exported(name):
+                    text_join = " ".join(s.strip() for s in decl)
+                    sig = re.sub(r"=.*$", "", text_join).strip()
+                    sig = re.sub(r"\{.*$", "", sig).strip()
+                    subj = f"{pkg}::{name}"
+                    patch.emit(title, subj, kw, sig, doc,
+                               f"in package {pkg}.")
             doc = []
             continue
         if re.match(r"^(var|const)\s*\(", ln):

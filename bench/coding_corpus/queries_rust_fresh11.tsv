@@ -1,0 +1,8 @@
+symptom	How do I print a line of formatted text to standard output in Rust?	println!
+symptom	How do I create a growable list literal with initial elements in Rust?	vec!
+symptom	How do I build a formatted string without printing it in Rust?	format!
+symptom	How do I abort the current thread with an error message when an invariant is broken in Rust?	panic!
+symptom	How do I check in a test that two values are equal and show both on failure in Rust?	assert_eq!
+symptom	How do I test whether a value matches a pattern and get a boolean in Rust?	matches!
+symptom	How do I mark a function body as not yet implemented so it panics if called in Rust?	todo!
+symptom	How do I declare a static variable that has a separate copy per thread in Rust?	thread_local!

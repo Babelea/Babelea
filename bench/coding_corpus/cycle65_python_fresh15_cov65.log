@@ -1,0 +1,29 @@
+budget=500
+coding-python-stdlib-v3.12: 51183 statements, 1075922 statement tokens (o200k, titles excluded)
+coding-python-stdlib-v3.12-only store: facts=51183 active=51183 superseded=0 in 16.31s
+coding-python-stdlib-v3.12 queries / coding-python-stdlib-v3.12-only: gold reach 2/8 mean precision 0.039 owner precision 0.057 mean pack tokens 487 foreign facts 0/120 unrelated leaked 0/0
+  symptom: reach 2/8
+  MISS [symptom] pack=14 tok=499 Which constant do I pass to signal.signal to handle Ctrl-C interrupts in Python?
+  MISS [symptom] pack=15 tok=484 Which address family constant do I use for an IPv4 socket in Python?
+  MISS [symptom] pack=19 tok=490 Which flag makes a regular expression match case-insensitively in Python?
+  MISS [symptom] pack=13 tok=494 Which constant restores the default handler for a signal in Python?
+  MISS [symptom] pack=14 tok=463 Which address family constant do I use for an IPv6 socket in Python?
+  MISS [symptom] pack=19 tok=500 Which flag makes the dot in a regular expression match newline characters too in Python?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.21s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=72049 active=71884 superseded=165 in 18.67s
+coding-python-stdlib-v3.12 queries / full-mix: gold reach 2/8 mean precision 0.033 owner precision 0.049 mean pack tokens 487 foreign facts 12/131 unrelated leaked 0/0
+  symptom: reach 2/8
+  MISS [symptom] pack=14 tok=494 Which constant do I pass to signal.signal to handle Ctrl-C interrupts in Python?
+  MISS [symptom] pack=15 tok=484 Which address family constant do I use for an IPv4 socket in Python?
+  MISS [symptom] pack=21 tok=483 Which flag makes a regular expression match case-insensitively in Python?
+  MISS [symptom] pack=13 tok=493 Which constant restores the default handler for a signal in Python?
+  MISS [symptom] pack=16 tok=470 Which address family constant do I use for an IPv6 socket in Python?
+  MISS [symptom] pack=20 tok=478 Which flag makes the dot in a regular expression match newline characters too in Python?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.982 owner precision 0.982 mean pack tokens 149 foreign facts 0/203 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-python-stdlib-v3.12): removed=51183 facts=20866 active=20701
+PROD queries / after coding-python-stdlib-v3.12 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

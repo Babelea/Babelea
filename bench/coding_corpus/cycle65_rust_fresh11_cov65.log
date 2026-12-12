@@ -1,0 +1,28 @@
+budget=500
+coding-rust-std-v1.100.1: 17703 statements, 339303 statement tokens (o200k, titles excluded)
+coding-rust-std-v1.100.1-only store: facts=17703 active=17703 superseded=0 in 1.62s
+coding-rust-std-v1.100.1 queries / coding-rust-std-v1.100.1-only: gold reach 2/8 mean precision 0.021 owner precision 0.021 mean pack tokens 492 foreign facts 0/109 unrelated leaked 0/0
+  symptom: reach 2/8
+  MISS [symptom] pack=13 tok=490 How do I print a line of formatted text to standard output in Rust?
+  MISS [symptom] pack=16 tok=493 How do I create a growable list literal with initial elements in Rust?
+  MISS [symptom] pack=15 tok=499 How do I build a formatted string without printing it in Rust?
+  MISS [symptom] pack=14 tok=497 How do I abort the current thread with an error message when an invariant is broken in Rust?
+  MISS [symptom] pack=15 tok=494 How do I check in a test that two values are equal and show both on failure in Rust?
+  MISS [symptom] pack=12 tok=480 How do I mark a function body as not yet implemented so it panics if called in Rust?
+prod-only store: facts=20866 active=20701 superseded=165 in 2.21s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=38569 active=38404 superseded=165 in 3.86s
+coding-rust-std-v1.100.1 queries / full-mix: gold reach 3/8 mean precision 0.028 owner precision 0.028 mean pack tokens 494 foreign facts 7/116 unrelated leaked 0/0
+  symptom: reach 3/8
+  MISS [symptom] pack=13 tok=491 How do I print a line of formatted text to standard output in Rust?
+  MISS [symptom] pack=18 tok=497 How do I create a growable list literal with initial elements in Rust?
+  MISS [symptom] pack=14 tok=486 How do I build a formatted string without printing it in Rust?
+  MISS [symptom] pack=15 tok=500 How do I abort the current thread with an error message when an invariant is broken in Rust?
+  MISS [symptom] pack=14 tok=500 How do I mark a function body as not yet implemented so it panics if called in Rust?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 150 foreign facts 0/205 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-rust-std-v1.100.1): removed=17703 facts=20866 active=20701
+PROD queries / after coding-rust-std-v1.100.1 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

@@ -1,0 +1,17 @@
+budget=500
+coding-rust-std-v1.100.1: 17739 statements, 340091 statement tokens (o200k, titles excluded)
+coding-rust-std-v1.100.1-only store: facts=17739 active=17739 superseded=0 in 1.39s
+coding-rust-std-v1.100.1 queries / coding-rust-std-v1.100.1-only: gold reach 8/8 mean precision 0.078 owner precision 0.078 mean pack tokens 457 foreign facts 0/110 unrelated leaked 0/0
+  symptom: reach 8/8
+prod-only store: facts=20866 active=20701 superseded=165 in 2.87s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=38605 active=38440 superseded=165 in 4.21s
+coding-rust-std-v1.100.1 queries / full-mix: gold reach 8/8 mean precision 0.083 owner precision 0.083 mean pack tokens 460 foreign facts 4/115 unrelated leaked 0/0
+  symptom: reach 8/8
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 150 foreign facts 0/205 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-rust-std-v1.100.1): removed=17739 facts=20866 active=20701
+PROD queries / after coding-rust-std-v1.100.1 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

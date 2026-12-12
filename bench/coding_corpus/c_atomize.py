@@ -497,6 +497,51 @@ def parse_header(rel, text):
             cur = ""
     for raw in decls:
         decl = " ".join(raw.split()).rstrip(";").strip()
+        # Cycle 65 coverage fix: enum constants are written-form
+        # API (thrd_success, mtx_recursive, P_PID, ENTER,
+        # ns_t_a) but only the enum tag was emitted; 209 public
+        # constants were silently absent.
+        em = re.search(r"\benum\s*(?:[A-Za-z_]\w*)?\s*\{([^}]*)\}", decl)
+        if em:
+            for part in em.group(1).split(","):
+                cm = re.match(r"\s*([A-Za-z_]\w*)", part)
+                if cm and not cm.group(1).startswith("_"):
+                    facts.append(
+                        ("kind", cm.group(1),
+                         f"{cm.group(1)} is an enum constant "
+                         f"declared in {rel}."))
+        # Cycle 65: multi-declarator typedef/extern
+        # (`typedef unsigned short u_short, ushort;`,
+        # `extern int optind, opterr, optopt;`) emitted only
+        # the last name.
+        if re.match(r"(typedef|extern)\b", decl) and "," in decl \
+                and "(" not in decl and "{" not in decl:
+            parts = [p.strip() for p in decl.split(",")]
+            first = re.match(r"(typedef|extern)\s+(.+?)\s*\*?\s*"
+                             r"([A-Za-z_]\w*)(\[[^\]]*\])?$", parts[0])
+            if first:
+                kw, base = first.group(1), first.group(2)
+                names = [first.group(3)]
+                ok = True
+                for p in parts[1:]:
+                    nm = re.match(r"\*?\s*([A-Za-z_]\w*)(\[[^\]]*\])?$", p)
+                    if not nm:
+                        ok = False
+                        break
+                    names.append(nm.group(1))
+                if ok:
+                    for name in names:
+                        if name.startswith("_"):
+                            continue
+                        if kw == "typedef":
+                            facts.append(("kind", name,
+                                          f"{name} is a type declared in {rel}."))
+                            facts.append(("signature", name,
+                                          f"{name} signature: typedef {base} {name}."))
+                        else:
+                            facts.append(("kind", name,
+                                          f"{name} is a variable declared in {rel}."))
+                    continue
         if not decl or decl.startswith("typedef struct") and "{" in decl and decl.endswith("}"):
             pass
         # typedef ... Name; / typedef ... (*Name)(...)
