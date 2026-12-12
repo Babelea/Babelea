@@ -1,0 +1,33 @@
+budget=500
+coding-cpp-stdlib-v20.1.0: 13510 statements, 281513 statement tokens (o200k, titles excluded)
+coding-cpp-stdlib-v20.1.0-only store: facts=13510 active=13510 superseded=0 in 5.30s
+coding-cpp-stdlib-v20.1.0 queries / coding-cpp-stdlib-v20.1.0-only: gold reach 0/8 mean precision 0.000 owner precision 0.252 mean pack tokens 236 foreign facts 0/96 unrelated leaked 0/0
+  symptom: reach 0/8
+  MISS [symptom] pack=10 tok=189 How can many threads add to one shared counter in C++ and each see the value it had before the addition?
+  MISS [symptom] pack=12 tok=218 How does a thread sleep until another thread signals that a condition may now hold in C++?
+  MISS [symptom] pack=11 tok=197 How do I resolve a file path to its absolute form with symlinks and dot elements removed in C++?
+  MISS [symptom] pack=17 tok=407 How do I look at the largest element waiting in a priority queue without removing it in C++?
+  MISS [symptom] pack=10 tok=181 How do I take a view over a slice in the middle of a contiguous range without copying it in C++?
+  MISS [symptom] pack=16 tok=300 How do I round an unsigned integer up to the next power of two in C++?
+  MISS [symptom] pack=14 tok=288 How do I find the first place where two equal elements sit next to each other in a range in C++?
+  MISS [symptom] pack=6 tok=107 How do I pick a random subset of elements from a range without repetition in C++?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.49s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=34376 active=34211 superseded=165 in 4.80s
+coding-cpp-stdlib-v20.1.0 queries / full-mix: gold reach 0/8 mean precision 0.000 owner precision 0.274 mean pack tokens 222 foreign facts 0/90 unrelated leaked 0/0
+  symptom: reach 0/8
+  MISS [symptom] pack=10 tok=189 How can many threads add to one shared counter in C++ and each see the value it had before the addition?
+  MISS [symptom] pack=10 tok=178 How does a thread sleep until another thread signals that a condition may now hold in C++?
+  MISS [symptom] pack=9 tok=166 How do I resolve a file path to its absolute form with symlinks and dot elements removed in C++?
+  MISS [symptom] pack=19 tok=441 How do I look at the largest element waiting in a priority queue without removing it in C++?
+  MISS [symptom] pack=11 tok=202 How do I take a view over a slice in the middle of a contiguous range without copying it in C++?
+  MISS [symptom] pack=14 tok=266 How do I round an unsigned integer up to the next power of two in C++?
+  MISS [symptom] pack=11 tok=227 How do I find the first place where two equal elements sit next to each other in a range in C++?
+  MISS [symptom] pack=6 tok=107 How do I pick a random subset of elements from a range without repetition in C++?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 151 foreign facts 0/206 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-cpp-stdlib-v20.1.0): removed=13510 facts=20866 active=20701
+PROD queries / after coding-cpp-stdlib-v20.1.0 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

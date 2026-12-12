@@ -1,0 +1,8 @@
+symptom	How can many threads add to one shared counter in C++ and each see the value it had before the addition?	std.atomic::fetch_add
+symptom	How does a thread sleep until another thread signals that a condition may now hold in C++?	std.condition_variable::wait
+symptom	How do I resolve a file path to its absolute form with symlinks and dot elements removed in C++?	std::filesystem::canonical
+symptom	How do I look at the largest element waiting in a priority queue without removing it in C++?	std.priority_queue::top
+symptom	How do I take a view over a slice in the middle of a contiguous range without copying it in C++?	std.span::subspan
+symptom	How do I round an unsigned integer up to the next power of two in C++?	std::bit_ceil
+symptom	How do I find the first place where two equal elements sit next to each other in a range in C++?	std::adjacent_find
+symptom	How do I pick a random subset of elements from a range without repetition in C++?	std::sample

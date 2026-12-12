@@ -6,8 +6,9 @@ core (algorithms, data structures, design patterns, generic error
 causes, systems concepts). No external text is copied; every
 statement below was written for this patch, so there is no
 third-party license surface. Scope is deliberately small and
-explicit: 84 topics (68 cycle-33 + 16 cycle-57 tranche 2:
-graph algorithms, range structures, data-systems mechanisms).
+explicit: 100 topics (68 cycle-33 + 16 cycle-57 tranche 2 +
+16 cycle-58 tranche 3: graph/string algorithms, sketches,
+distributed-systems mechanisms).
 This is a seed core, not a
 textbook; coverage claims are limited to the topics listed here.
 
@@ -465,6 +466,104 @@ TOPICS = {
         ("property", "a proof for one chunk needs only O(log n) sibling hashes"),
         ("use", "fits file synchronization, blockchains, and tamper-evident logs"),
     ], ["hash tree"]),
+    # --- cycle 58 tranche 3: graph/string algorithms, sketches,
+    # --- distributed-systems mechanisms (SPEC §12.58) ---
+    "floyd-warshall": ("an all-pairs shortest-path algorithm", [
+        ("purpose", "computes the shortest distance between every pair of vertices in a weighted graph"),
+        ("mechanism", "dynamic programming over allowed intermediate vertices, relaxing each pair through each vertex in turn"),
+        ("complexity", "runs in O(V^3) time and O(V^2) space"),
+        ("constraint", "handles negative edges but not negative cycles, which show up as negative diagonal entries"),
+    ], ["floyd warshall"]),
+    "strongly-connected-components": ("maximal mutually reachable groups in a directed graph", [
+        ("definition", "groups of vertices where every vertex can reach every other vertex in the group"),
+        ("mechanism", "Kosaraju runs depth-first search twice, the second pass on the reversed graph; Tarjan does it in one pass with lowlink values"),
+        ("complexity", "runs in O(V + E) time"),
+        ("use", "condensing each component to one node yields a directed acyclic graph for further analysis"),
+    ], ["scc"]),
+    "kmp-string-matching": ("a linear-time substring search algorithm", [
+        ("purpose", "finds a pattern in a text without ever moving the text pointer backwards"),
+        ("mechanism", "a prefix function records, for each pattern prefix, the longest proper prefix that is also a suffix, so mismatches resume instead of restarting"),
+        ("complexity", "runs in O(n + m) time for text length n and pattern length m"),
+        ("use", "fits streaming text where characters cannot be re-read"),
+    ], ["knuth morris pratt", "kmp"]),
+    "red-black-tree": ("a self-balancing binary search tree", [
+        ("purpose", "keeps search, insert, and delete logarithmic by colouring nodes red or black under balance rules"),
+        ("property", "no root-to-leaf path is more than twice as long as another, bounding the height"),
+        ("mechanism", "insertion and deletion repair colour violations with rotations and recolouring"),
+        ("use", "underlies many ordered map and set implementations"),
+    ], ["red black tree"]),
+    "count-min-sketch": ("a probabilistic frequency-estimation structure", [
+        ("purpose", "estimates how often each item appeared in a stream using far less memory than exact counters"),
+        ("mechanism", "several hash functions increment counters in a small table; the estimate is the minimum of the item's counters"),
+        ("property", "estimates never undercount but may overcount when hashes collide"),
+        ("use", "fits heavy-hitter detection in network and click streams"),
+    ], ["count min sketch"]),
+    "hyperloglog": ("a probabilistic distinct-count sketch", [
+        ("purpose", "estimates how many distinct items a stream contained in a few kilobytes of memory"),
+        ("mechanism", "hashes items and tracks the longest run of leading zeros seen in each of many registers, then combines them harmonically"),
+        ("property", "relative error is a few percent with about a kilobyte of registers, independent of the count"),
+        ("pitfall", "small cardinalities need a correction; the raw estimate is biased there"),
+    ], ["hll"]),
+    "reservoir-sampling": ("a streaming random-sampling method", [
+        ("purpose", "keeps a uniform random sample of fixed size from a stream of unknown length"),
+        ("mechanism", "the i-th item enters a reservoir of size k with probability k/i, evicting a random resident"),
+        ("property", "after any prefix of the stream, every seen item is equally likely to be in the reservoir"),
+        ("use", "fits sampling logs or events that cannot be stored or re-read"),
+    ], ["reservoir sample"]),
+    "event-sourcing": ("a state-storage pattern based on immutable events", [
+        ("purpose", "stores every change as an immutable event record and rebuilds current state by replaying them"),
+        ("property", "the full history is preserved, so past states and audit trails come for free"),
+        ("mechanism", "snapshots cache replayed state so rebuilding does not replay from the beginning every time"),
+        ("pitfall", "event schemas must evolve compatibly forever, since old events are never rewritten"),
+    ], ["event sourcing"]),
+    "vector-clock": ("a logical clock for distributed versions", [
+        ("purpose", "tells whether one version of data happened before another or the two conflict"),
+        ("mechanism", "each replica keeps a counter per replica; events increment the local entry and merges take element-wise maxima"),
+        ("property", "version A precedes B exactly when every counter of A is at most the matching counter of B"),
+        ("pitfall", "the clock grows with the number of replicas and needs pruning in large systems"),
+    ], ["vector clock"]),
+    "gossip-protocol": ("an epidemic information-spread mechanism", [
+        ("purpose", "spreads membership and state updates through a cluster by random pairwise exchanges"),
+        ("mechanism", "each node periodically picks a random peer and swaps what it knows"),
+        ("property", "information reaches all nodes in logarithmic rounds with high probability, tolerating failures"),
+        ("tradeoff", "convergence is eventual and probabilistic, not immediate or guaranteed per round"),
+    ], ["gossip"]),
+    "raft-consensus": ("a consensus algorithm for replicated logs", [
+        ("purpose", "lets a cluster agree on one leader and one replicated log even when some machines crash"),
+        ("mechanism", "a leader is elected for a term, appends entries to followers' logs, and commits once a majority holds them"),
+        ("property", "a majority quorum means any two committed decisions overlap on at least one machine"),
+        ("tradeoff", "availability needs a live majority; a minority partition cannot make progress"),
+    ], ["raft"]),
+    "two-phase-commit": ("an atomic commitment protocol across participants", [
+        ("purpose", "makes a transaction across several participants commit everywhere or abort everywhere"),
+        ("mechanism", "a coordinator first asks every participant to prepare and vote, then broadcasts commit or abort"),
+        ("pitfall", "if the coordinator crashes after prepare, participants block holding locks until it recovers"),
+        ("tradeoff", "strong atomicity at the cost of availability and latency"),
+    ], ["2pc", "two phase commit"]),
+    "saga-pattern": ("a long-transaction pattern built from local steps", [
+        ("purpose", "coordinates a multi-service transaction as a sequence of local transactions without distributed locks"),
+        ("mechanism", "each step has a compensating action that undoes it semantically if a later step fails"),
+        ("tradeoff", "intermediate states are visible to others, unlike an atomic transaction"),
+        ("pitfall", "compensations must be idempotent and can themselves fail, needing retries"),
+    ], ["saga"]),
+    "backpressure": ("a flow-control mechanism between producer and consumer", [
+        ("purpose", "slows a fast producer when a consumer cannot keep up, instead of buffering without bound"),
+        ("mechanism", "the consumer signals demand or capacity, and the producer sends only what was requested"),
+        ("pitfall", "unbounded queues hide the mismatch until memory runs out"),
+        ("use", "fits streaming pipelines, network sockets, and reactive streams"),
+    ], ["back pressure"]),
+    "tcp-three-way-handshake": ("the connection-opening exchange of TCP", [
+        ("mechanism", "the client sends SYN, the server replies SYN-ACK, and the client answers ACK, synchronizing sequence numbers both ways"),
+        ("purpose", "both sides agree on initial sequence numbers and confirm the other can receive before data flows"),
+        ("pitfall", "the exchange costs one round trip before the first byte of data"),
+        ("property", "half-open connections from spoofed SYNs can exhaust server state, which SYN cookies mitigate"),
+    ], ["tcp handshake"]),
+    "dns-resolution": ("the name-to-address lookup process", [
+        ("purpose", "turns a hostname into IP addresses by querying a hierarchy of name servers"),
+        ("mechanism", "a resolver asks root, then top-level-domain, then authoritative servers, caching each answer for its TTL"),
+        ("pitfall", "stale cached answers keep traffic flowing to old addresses until the TTL expires"),
+        ("property", "records such as A, AAAA, CNAME, and MX answer different questions about the same name"),
+    ], ["dns lookup"]),
 }
 
 

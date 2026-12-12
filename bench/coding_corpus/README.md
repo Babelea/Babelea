@@ -606,3 +606,23 @@ deprecated items only; macro-generated items not expanded).
   production identical (15/16, 0.981, foreign 0/203),
   removal exact, regeneration byte-identical. Logs
   `cycle57_*.log`, harness `cycle57_run.sh` (SPEC §12.57).
+- Cycle 58: C++ long-tail purpose gloss + common-core
+  tranche 3, both adopted. C++: 200 self-authored gloss
+  (`cycle58_cpp_gloss.py`; algorithms remainder, bit ops,
+  container-adapter/set/list/forward_list/unordered_set
+  members, atomic/condition-variable, filesystem remainder,
+  span/any/variant; glossed subjects 385 -> 585 of 4,925,
+  patch 13,510 -> 13,710 facts) against sealed
+  `queries_cpp_fresh8.tsv`: fresh8 0/8 -> 8/8 alone and
+  prod mix, precision 0.000 -> 0.239, in-set flat 19/24;
+  `out-cpp-stdlib/facts.tsv` regenerates from
+  `out-cpp-stdlib-pregloss58/`. Core: 16 topics added to
+  `core_atomize.py` (100 topics, 351 -> 431 facts, first
+  351 byte-identical) against sealed
+  `queries_core_fresh3.tsv`: fresh3 0/8 -> 8/8 alone and
+  prod mix, precision 1.000 alone, in-set identical
+  21/24 alone / 22/24 prod mix. Eight-patch full mix
+  200,650 facts, alone 162/192, full-mix 145/192,
+  production identical (15/16, 0.981, foreign 0/203),
+  removal exact, regeneration byte-identical. Logs
+  `cycle58_*.log`, harness `cycle58_run.sh` (SPEC §12.58).
