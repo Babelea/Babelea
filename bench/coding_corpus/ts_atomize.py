@@ -202,6 +202,17 @@ def emit_doc_facts(subject: str, title: str, doc: dict, aliases: str):
              aliases)
     if doc["deprecated"] is not None:
         note = truncate(doc["deprecated"], 300).rstrip(".")
+        # Boilerplate note repeated verbatim on 38 subjects: its
+        # rare tokens (legacy/browser/compatibility) rank every
+        # deprecated fact above the gold purpose fact for any
+        # browser-compatibility-worded query (cycle 70, fresh6
+        # 5/8 -> 7/8). Normalize to the bare form, keeping a
+        # trailing replacement sentence when present.
+        boiler = "A legacy feature for browser compatibility"
+        if note == boiler:
+            note = ""
+        elif note.startswith(boiler + ". "):
+            note = note[len(boiler) + 2:]
         emit("deprecated", title,
              f"{subject} is deprecated" + (f": {note}" if note else ""),
              aliases)

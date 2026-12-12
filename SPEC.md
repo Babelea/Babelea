@@ -11295,3 +11295,163 @@ co-ingest decision with the updated materials (eight-patch
 full-mix 150/192, alone 167/192, coding-mix 149/192).
 (5) Reader A/B at large on HotpotQA after quota reset
 (§12.20). (6) LongMemEval for supersession.
+
+### 12.70 Cycle 70: boilerplate-template audit across atomizers -- TS-ES deprecated boilerplate fix adopted (38 statements, fresh6 5/8 -> 7/8), Rust standard-library suffix and Python duplicated-purpose forms priced and not adopted, Java atomic/locks class gloss adopted (26, fresh18 1/8 -> 8/8; concurrent tranche priced, in-set -1, not adopted), patch A/B auxiliary 88 -> 93/160 (2026-12-13)
+
+Roadmap: §12.69 next candidates (1) cf_r450 freeze after the
+auxiliary tier, (2) boilerplate-template audit across the
+other atomizers plus gloss expansion, (3) std::formatter /
+std::print library datapoints. Sealed fresh sets before any
+variant was built (sha256 in `cycle70_fresh_seal.log`):
+`queries_rust_fresh12.tsv` (8 symptom, standard-library
+worded), `queries_python_fresh19.tsv` (8 symptom in
+int/str/bytes/enumeration vocabulary), `queries_ts_fresh6.tsv`
+(8 symptom, browser-compatibility worded),
+`queries_java_fresh17.tsv` (8 symptom inside
+java.util.concurrent + atomic), and `queries_java_fresh18.tsv`
+(8 symptom inside atomic/locks, sealed before that bounded
+form was priced on it); gold subjects verified present. No
+library change. Bench additions: the query sets,
+`cycle70_boilerplate.py` (audit + variant transforms),
+`cycle70_java_gloss.py`, the `ts_atomize.py` template fix,
+cycle-70 pricing logs, `cycle70_price.sh`, `cycle70_run.sh`,
+the adopted TS-ES/Java patches, and the synced patch A/B
+results/score. No push.
+
+**Patch A/B auxiliary tier.** 88 -> 93/160 rows at sync
+(hybrid1000 12 answered + 1 EMPTY); the Pi runner is alive,
+was not restarted, and quota is still trickling (TPD 429
+patient sleep, ~10 min retry-after at last check), so the
+cf_r450 freeze (prepared §12.67, pin replication 40/40,
+sha256 recorded) was not launched -- it would compete with
+the running tier for the same TPD quota. Headline unchanged
+and complete: paired n=40, gpt-oss-20b, reasoning_effort
+low, temperature 0, EMPTY 8 rows retained as failures,
+applies raw 0/40 vs 0/40, strict 5/40 vs 1/40, gold contact
+26/40 vs 24/40 (hybrid-pin vs code-pin); scored 84 rows
+total (auxiliary hybrid1000 strict 2/12, gold 4/12).
+Resolved remains strict-applied, FAIL_TO_PASS only,
+PASS_TO_PASS unchecked (hybrid 1/5, code-pin 1/1); no
+resolved ranking claimed. No gold/test material ingested.
+
+**Boilerplate audit (mechanical, all eight patches).**
+`cycle70_boilerplate.py` enumerates kind/deprecated template
+suffixes and duplicated purpose texts. Three shapes priced:
+Rust 2,509 kind facts end "in the standard library" (the
+`since_clause` fallback when no since version is known);
+TS-ES 38 deprecated facts carry the identical note "A legacy
+feature for browser compatibility"; Python 5,105 purpose
+facts share their text with >=10 subjects (int docstring
+x2,665, str x459, "An enumeration." x412), because
+`add_purposes()` reads `__doc__` off the resolved object and
+for constants/enum members that is the type's docstring, not
+the subject's. The other patches' kind templates carry the
+package/namespace/header name (discriminating, large df) and
+their deprecated forms are already bare or subject-specific;
+DOM duplicated purpose is 17 facts, Go 54, the rest 0.
+
+**TS-ES deprecated boilerplate: fixed generally, adopted.**
+The 38 identical notes put the rare tokens
+legacy/browser/compatibility on exactly those deprecated
+facts; browser-compatibility-worded symptom queries ranked
+them above the gold purpose facts. `ts_atomize.py` now
+normalizes that boilerplate note to the bare "X is
+deprecated" form, keeping a trailing replacement sentence
+when present (2 of the 38) -- a template normalization, no
+name list. The adopted patch differs from pre-70 in exactly
+those 38 statements (6,145 facts, unchanged count). Pricing:
+sealed fresh6 5/8 -> 7/8 alone (precision 0.087 -> 0.191)
+and 5/8 -> 7/8 prod mix (0.077 -> 0.141); in-set flat
+24/24 alone (0.558 flat) and 23/24 prod mix; production
+unchanged (15/16); removal exact. Claim scope: fresh6 is
+browser-compatibility-worded by construction, n=8; reader
+impact unpriced (quota).
+
+**Rust standard-library suffix: priced, not adopted.**
+Stripping " in the standard library" from the 2,509 kind
+facts: sealed fresh12 flat 6/8 alone (precision 0.144 ->
+0.152), 6/8 -> 7/8 prod mix but precision 0.266 -> 0.193;
+in-set flat 19/24 alone with precision 0.295 -> 0.268 and
+19/24 prod mix (0.345 -> 0.287); production unchanged;
+removal exact. Unlike the C++ deprecated suffix (df 37),
+standard/library here have df 2,509, so the idf boost is
+small and removing the suffix mostly reshuffles pack
+composition at a precision cost. Under the
+neutral-or-worse-means-reject rule the template stays.
+
+**Python duplicated purpose: priced, not adopted.**
+Dropping purpose facts whose text is shared by >=10 subjects
+on instance subjects (variable/enum member/class variable,
+4,360 facts): sealed fresh19 4/8 -> 5/8 alone (precision
+0.044 -> 0.070) and 4/8 -> 5/8 prod mix, but in-set alone
+18/24 -> 17/24 (0.152 -> 0.147). The wider form (also
+dropping inherited method docstrings, 5,075 facts) prices
+fresh19 5/8 alone / 4/8 prod mix and the same in-set
+17/24. Fresh gain +1 does not pay the in-set -1 in either
+form, so neither is adopted; the duplicated-purpose surface
+(5,105 facts) remains a recorded corpus defect whose fix
+needs a form that does not flip in-set queries, not a
+threshold tuned to them.
+
+**Java concurrent gloss: split by dilution; atomic/locks
+adopted (26), concurrent not adopted.**
+`cycle70_java_gloss.py` appends one self-authored purpose
+fact per class-level subject without one in
+java.util.concurrent (62) + atomic (16) + locks (10) = 88;
+no external text copied or consulted, OpenJDK prose still
+held. The full 88 price sealed fresh17 0/8 -> 7/8 alone
+(precision 0.000 -> 0.249) and 1/8 -> 7/8 prod mix, but
+in-set alone 22/24 -> 21/24 (the Optional.get empty
+constraint query is crowded out; prod-mix in-set flat
+22/24). The concurrent-only bounded form (62) prices
+fresh17 6/8 and the same in-set 21/24, so it is not
+adopted. The atomic/locks bounded form (26) prices sealed
+fresh18 1/8 -> 8/8 alone (0.007 -> 0.243) and 2/8 -> 8/8
+prod mix (0.362), with in-set identical to base (22/24
+alone, 0.150; 22/24 prod mix); production unchanged
+(15/16); removal exact. Adopted: Java patch 29,334 ->
+29,360 facts, glossed 780 -> 806 of 13,115. Claim scope:
+fresh17/18 targets are inside the glossed scopes by
+construction, n=8 each; reader impact unpriced (quota).
+
+**Eight-patch full mix, adopted forms** (205,090 facts with
+production, 184,224 coding): in-set alone 167/192 flat
+(TS 24, DOM 21, Rust 19, Python 18, Go 16, Java 22, C++ 24,
+C 23), coding-mix 149/192 flat, full-mix 150/192 flat (TS
+23, DOM 21, Rust 18, Python 15, Go 16, Java 21, C++ 20, C
+16); production identical (15/16, 0.981, foreign 0/203);
+patch removal exact in every mix, final counts equal
+prod-only. The coding-mix tax stays 18. All patches remain
+available, not default co-ingest; default co-ingest remains
+a user decision, as do the HTML/CSS MDN CC-BY-SA license
+and the Java/C++ purpose-prose questions.
+
+**Invariants.** Library source unchanged. Test suite
+127/127 (115+6+6) plus 12 atomizer unit tests; probe,
+Japanese gate (relevant 30/30, leaks 0/24) and English
+production gate (leaks 0/10) logs byte-identical to §12.69;
+production gold 15/16 prod-only (0.991) and in the
+eight-patch full mix (0.981, foreign 0/203); patch removal
+exact in every mix. Corpus totals: eight available coding
+patches (plus WebWorker and common core, also available),
+eight-patch coding mix 184,224 facts, in-set alone 167/192,
+full-mix 150/192; common core 148 topics / 671 facts;
+glossed C++ 958/5,029, Java 806/13,115, C 1,043/9,075.
+
+**Next candidates**: (1) Launch the prepared cf_r450
+freeze (40 cf rows against the completed pin control) once
+the auxiliary tier stops competing for quota; then reader
+impact of the symptom packs. (2) Gloss scope expansion
+continues (Java lang/util class level and the concurrent
+tranche's in-set flip as a pack-margin datapoint, C
+nameser/tcp enum long tail, Python socket long tail;
+self-authored, sealed fresh per tranche); the Python
+duplicated-purpose surface needs a non-flipping form.
+(3) std::formatter candidate-generation gap and std::print
+pack-saturation datapoint as library pricing candidates,
+sealed fresh first. (4) Coding corpus: HTML/CSS (MDN
+CC-BY-SA) license decision held; default co-ingest decision
+with the updated materials (eight-patch full-mix 150/192,
+alone 167/192, coding-mix 149/192). (5) Reader A/B at large
+on HotpotQA after quota reset (§12.20). (6) LongMemEval for
+supersession.

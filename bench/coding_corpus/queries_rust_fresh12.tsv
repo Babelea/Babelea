@@ -1,0 +1,8 @@
+symptom	In the Rust standard library, how do I append an element to the back of a collection?	Vec::push
+symptom	In the Rust standard library, how do I insert a key-value pair into a hash map?	HashMap::insert
+symptom	In the Rust standard library, what mutual exclusion primitive protects shared data between threads?	Mutex
+symptom	In the Rust standard library, how do I spawn a new thread?	thread::spawn
+symptom	In the Rust standard library, how do I parse a string slice into another type such as an integer?	str::parse
+symptom	In the Rust standard library, how do I transform an iterator into a collection?	Iterator::collect
+symptom	In the Rust standard library, how do I return a provided default when an optional value is missing?	Option::unwrap_or
+symptom	In the Rust standard library, what measurement of a monotonic clock measures elapsed time?	Instant

@@ -1,0 +1,8 @@
+symptom	For browser compatibility in JavaScript, how do I encode a URI component so special characters are escaped?	encodeURIComponent
+symptom	For browser compatibility in JavaScript, how do I decode an encoded URI component back to text?	decodeURIComponent
+symptom	For browser compatibility in JavaScript, which string method removes whitespace from the start of a string?	String::trimStart
+symptom	For browser compatibility in JavaScript, which string method removes whitespace from the end of a string?	String::trimEnd
+symptom	For browser compatibility in JavaScript, how do I check whether a value is a finite number?	Number::isFinite
+symptom	For browser compatibility in JavaScript, how do I parse an integer from a string with a radix?	parseInt
+symptom	For browser compatibility in JavaScript, how do I convert a value to a number?	Number
+symptom	For browser compatibility in JavaScript, how do I encode a whole URI without escaping its separators?	encodeURI

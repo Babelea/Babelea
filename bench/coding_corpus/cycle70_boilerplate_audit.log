@@ -1,0 +1,16 @@
+ts-es: facts=6145 purpose=1120 purpose-in-dup>=10=484 top-deprecated-template=36 X is deprecated: A legacy feature for browser compatibility.
+ts-dom: facts=30229 purpose=4654 purpose-in-dup>=10=17 top-deprecated-template=307 X is deprecated.
+rust: facts=17739 purpose=3553 purpose-in-dup>=10=0 top-deprecated-template=3 X is deprecated: use `std::hash::DefaultHasher` instead.
+python: facts=51417 purpose=12674 purpose-in-dup>=10=5105 top-deprecated-template=13 X is deprecated: Deprecated since Python 3.12; removed in Python 3.14..
+go: facts=23270 purpose=5871 purpose-in-dup>=10=54 top-deprecated-template=6 X is deprecated. Use golang.org/x/net/bpf instead.
+java: facts=29334 purpose=780 purpose-in-dup>=10=0 top-deprecated-template=173 X is deprecated.
+cpp: facts=14351 purpose=958 purpose-in-dup>=10=0 top-deprecated-template=37 X is deprecated.
+c: facts=11713 purpose=1043 purpose-in-dup>=10=0 top-deprecated-template=0 -
+rust kind statements stripped: 2509
+out-rust-std-bare70 17739
+ts deprecated statements normalized: 38
+out-ts-es-bare70 6145
+python purpose facts dropped: 4360
+out-python-stdlib-dedup70 47057
+python purpose facts dropped: 5075
+out-python-stdlib-dedup70all 46342
