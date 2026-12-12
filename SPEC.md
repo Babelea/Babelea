@@ -10085,3 +10085,163 @@ decision with the updated materials (eight-patch
 full-mix 144/192, alone 162/192). (4) Reader A/B at
 large on HotpotQA after quota reset (§12.20).
 (5) LongMemEval for supersession.
+
+### 12.62 Cycle 62: dilution mechanism — code-shaped short-token drop adopted (full content-only and ungated forms rejected), C remainder gloss and Java reflect gloss adopted under it; patch A/B 73/160, paired n=36 (2026-12-12)
+
+Roadmap: §12.61 next candidates (2) dilution mechanism
+before further gloss tranches, with the Java reflect and C
+remainder tranches re-priced under it, plus (1) patch A/B
+quota. Sealed fresh sets before any mechanism run:
+`queries_c_fresh7.tsv` (8 symptom queries inside the
+cycle-61 C gloss scope: unshare, sched_getcpu, cpow,
+tcgetattr, tcdrain, iswalpha, towlower, cbrtf) and
+`queries_java_fresh11.tsv` (8 symptom queries inside the
+reflect scope: Constructor::newInstance, Field::get,
+Field::set, Array::newInstance, Modifier::isPublic,
+Proxy::newProxyInstance, Method::getParameterTypes,
+Array::getLength), sha256 in `cycle62_fresh_seal.log`.
+Library change: `src/retrieve.rs` seed-query filter plus
+one unit test. Bench additions: the two query sets,
+`cycle62_java_reflect.py`, cycle-62 pricing logs,
+`cycle62_run.sh`, and the adopted C/Java patches. No push.
+
+**Patch A/B progress.** 71/160 -> 73/160 rows: the Pi
+runner is alive, was not restarted, and TPD quota is still
+saturated with the sliding window admitting roughly one
+row per 12-minute 429 patient sleep, so the headline is
+still trickling rather than stalled. The symptom-pack
+reader measurement remains deferred rather than competing
+with the headline run. Headline paired n 35 -> 36 (EMPTY
+rows counted as recorded failures, six in total): applies
+raw 0/36 vs 0/36, strict 4/36 vs 0/36, gold contact
+23/36 vs 21/36 (hybrid-pin vs code-pin); scored 67,
+paired-complete instances 31. No ranking claim at this n.
+7 headline rows remain of 80. Resolved remains
+FAIL_TO_PASS-only on the venv-feasible slice with
+PASS_TO_PASS unchecked (§12.23 deviation; django-12155 the
+one pass); no gold/test material ingested.
+
+**Diagnosis.** The §12.59-§12.61 dilution losses are not
+budget exhaustion: the displaced packs sit well under 500
+tokens (C strlen symptom 12 facts / 247 tokens, exit named
+8 / 149). The ranking score sums surprisal over every
+shared token, including closed-class function words and
+one-character Latin tokens, while the relevance gate
+deliberately ignores the ranking score for exactly that
+reason. Junk tops price the pack's relative floor:
+`cpio::C_ISVTX` tops the exit query matching only
+"C"/"is"/"a"/"in", `stropts::I_FIND` enters the strlen
+pack matching "I"; each gloss tranche then accumulates
+mid-band purpose facts sharing generic vocabulary until
+gold falls under the floor or the marginal-gain cut. A
+purpose-fact weight cannot reorder purpose against
+purpose, and owner caps were priced and rejected in
+§12.32, so the mechanism priced here removes the junk-top
+currency from seed scoring.
+
+**Mechanism pricing, three forms** (`BABELEA_CONTENT_SCORE`,
+same binary). Mode 1, full content-only seed query (the
+gate's `is_content_token` classification): C base alone
+23/24 -> 24/24 and C gloss61 alone 21/24 -> 23/24, but
+eight-patch in-set alone 162/192 -> 155/192 (six patches
+lose, Java 22 -> 20) while full-mix gains 144 -> 148;
+rejected. Mode 2, drop only sub-two-character non-CJK
+query tokens, keep function words: alone 162/192 flat
+(Python +1, Go -1), coding-mix 147 flat, full-mix
+144 -> 145, C gloss61 alone 21 -> 23 (= base), Java flat
+22/24, core alone 20 -> 21 but prod-mix 22 -> 20; but
+HotpotQA small both-covered falls 20/48/67 -> 16/47/66
+at budgets 100/250/500, because one-character tokens are
+meaningful in prose questions; rejected ungated. Mode 3,
+the mode-2 drop gated on code-shaped seeds (the §12.40 /
+§12.43 discriminator, seed code fraction >= 0.5): coding
+numbers identical to mode 2, production gold and packs
+identical to the pre-62 lines (15/16, 0.991 prod-only,
+0.981 and foreign 0/203 full-mix), core in-set identical
+to pre-62 (20/24 alone, 22/24 prod-mix), HotpotQA small
+pack export byte-identical to pre-62 (20/48/67), probe,
+Japanese gate (relevant 30/30, leaks 0/24) and English
+production gate (leaks 0/10) logs byte-identical to
+§12.61. **Mode 3 adopted as the default**;
+`BABELEA_CONTENT_SCORE=0` reproduces the pre-62 ranking,
+modes 1/2 remain for same-binary measurement. Claim
+scope: the gate reads the first retrieval's seed shape,
+so a code query whose first seeds are not code-shaped
+keeps the old ranking; that population is unmeasured.
+The mechanism prices pack reach, not reader impact
+(quota).
+
+**C remainder gloss: adopted under the mechanism.** The
+§12.61 tranche (415 gloss, `cycle61_c_gloss.py`, now
+defaulting to the gloss59 pre-form) re-priced: in-set
+alone 23/24, flat against the gloss59 base under the
+mechanism (21/24 without it), precision 0.439 vs base
+0.548; prod-mix 23/24 against base 24/24, the -1 recorded
+rather than hidden (the mirror of the core tranche-6
+alone -1, §12.61); sealed fresh6 8/8 alone and in prod
+mix, sealed fresh7 2/8 -> 8/8 alone and in prod mix;
+production unchanged (15/16, 0.991, foreign 0/209);
+removal exact. Adopted on reach grounds: fresh +14 over
+the two sealed sets, alone flat, one prod-mix point
+recorded. C patch 11,032 -> 11,447 facts, glossed
+subjects 586 -> 1,001 of 8,855; `out-c-musl/facts.tsv`
+is the gloss61 form, regenerated byte-identically.
+
+**Java reflect gloss: adopted under the mechanism.** The
+cycle-60 reflect text was not retained, so
+`cycle62_java_reflect.py` re-authors 31 self-authored
+gloss over the same declared scope (methods, fields,
+constructors, reflective arrays, modifiers, dynamic
+proxies, accessible-object access control; no external
+text); it is not the cycle-60 text and no claim is made
+that the two price identically. In-set alone 22/24 flat
+(18/24 in cycle 60 without the mechanism), precision
+0.181 -> 0.184, prod-mix 22/24 flat; sealed fresh11
+1/8 -> 8/8 alone, 7/8 in prod mix; fresh10 7/8 -> 8/8
+(the Method::invoke target recovered); production
+unchanged; removal exact. Java patch 28,840 -> 28,871
+facts, glossed subjects 611 -> 642 of 13,024;
+`out-java-std/facts.tsv` is the reflect62 form,
+regenerated byte-identically from the gloss60 pre-form.
+
+**Eight-patch full mix, adopted forms** (201,465 facts):
+in-set alone 162/192 (TS 24, DOM 21, Rust 19, Python 18,
+Go 16, Java 22, C++ 19, C 23), coding-mix 147/192,
+full-mix 145/192 (+1 from §12.61; TS 24, DOM 21, Rust 18,
+Python 16, Go 15, Java 20, C++ 15, C 16); production
+identical (15/16, 0.981, foreign 0/203); patch removal
+exact in every mix, final counts equal prod-only. All
+patches remain available, not default co-ingest; if
+default co-ingest is ever adopted, the mix trade needs
+re-pricing at that budget (§12.56).
+
+**Invariants.** Library change confined to the seed-query
+filter in `candidates_for_query_params` plus
+`drop_short_tokens` and its unit test. Test suite
+127/127 (115+6+6, one new) plus 12 atomizer unit tests;
+probe, Japanese gate (relevant 30/30, leaks 0/24) and
+English production gate (leaks 0/10) logs byte-identical
+to §12.61; HotpotQA small export byte-identical to the
+pre-62 form; production gold 15/16 prod-only (0.991) and
+in the eight-patch full mix (0.981, foreign 0/203);
+patch removal exact in every mix; adopted C/Java patches
+regenerate byte-identically. Corpus totals: eight
+available coding patches (plus WebWorker and common
+core, also available), eight-patch full mix 201,465
+facts, in-set alone 162/192, full-mix 145/192; common
+core 148 topics / 671 facts; C glossed 1,001/8,855, Java
+glossed 642/13,024.
+
+**Next candidates**: (1) Patch A/B headline completion as
+quota trickles (7 headline rows remain of 80; EMPTY rows
+stay recorded failures); then the cf_r450 freeze (§12.29),
+and reader impact of the symptom packs. (2) Gloss scope
+expansion resumes under the mechanism (Java/C/C++
+long tail, self-authored, sealed fresh per tranche);
+the remaining dilution shape is the mid-band generic
+vocabulary itself, now that junk tops no longer price
+the floor. (3) Coding corpus: HTML/CSS (MDN CC-BY-SA)
+license decision held; default co-ingest decision with
+the updated materials (eight-patch full-mix 145/192,
+alone 162/192). (4) Reader A/B at large on HotpotQA after
+quota reset (§12.20). (5) LongMemEval for supersession.

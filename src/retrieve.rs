@@ -429,6 +429,46 @@ pub fn surface_fold_enabled() -> bool {
     *ENABLED.get_or_init(|| !std::env::var("BABELEA_SURFACE_FOLD").is_ok_and(|v| v == "0"))
 }
 
+/// Query tokens minus sub-two-character non-CJK tokens
+/// (cycle 62; see the filter in
+/// [`candidates_for_query_params`]). A single CJK character
+/// is a content unit (see [`is_content_token`]) and stays.
+fn drop_short_tokens<T: Tokenizer>(tokenizer: &T, query_tokens: &[TokenId]) -> Vec<TokenId> {
+    query_tokens
+        .iter()
+        .copied()
+        .filter(|&t| {
+            let text = tokenizer.decode(&[t]);
+            let word = text.trim();
+            let mut chars = word.chars();
+            match (chars.next(), chars.next()) {
+                (Some(_), Some(_)) => true,
+                (Some(c), None) => is_cjk_char(c),
+                _ => false,
+            }
+        })
+        .collect()
+}
+
+/// Content-only seed scoring mode (cycle 62, SPEC §12.62;
+/// see the filter in [`candidates_for_query_params`]). The
+/// adopted default is mode 3 (sub-two-character non-CJK
+/// drop gated on code-shaped seeds);
+/// `BABELEA_CONTENT_SCORE=0` reproduces the pre-cycle-62
+/// ranking, `=1` drops every non-content query token and
+/// `=2` drops short tokens ungated, the two rejected forms
+/// kept for same-binary before/after measurement.
+fn content_score_mode() -> u8 {
+    use std::sync::OnceLock;
+    static MODE: OnceLock<u8> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        std::env::var("BABELEA_CONTENT_SCORE")
+            .ok()
+            .and_then(|v| v.parse::<u8>().ok())
+            .unwrap_or(3)
+    })
+}
+
 /// Case-folded word-form tokens of a text: for each ASCII word
 /// (split on non-alphanumeric, so identifiers split at `_`), the
 /// tokens of `" word"` lowercased. Added to a fact's index
@@ -1565,6 +1605,65 @@ pub fn candidates_for_query_params<T: Tokenizer>(
             anchors.push(variants);
         }
     }
+    // Content-only seed scoring (cycle 62, SPEC §12.62): the
+    // ranking score sums surprisal over every shared token,
+    // including closed-class function words and one-character
+    // Latin tokens, while the relevance gate deliberately
+    // ignores the ranking score for exactly that reason (a
+    // single rare function token can top the list: "World War
+    // I" at 11.66 through " I"). On the coding corpus the same
+    // shape sets the pack's relative floor: junk tops such as
+    // `cpio::C_ISVTX` (matching only "C"/"is"/"a"/"in") and
+    // `stropts::I_FIND` (matching "I") price the floor, and
+    // each added purpose-gloss tranche accumulates more
+    // mid-band facts sharing generic vocabulary until gold
+    // falls under the floor or the marginal-gain cut (the
+    // broad-dilution pattern of §12.59-§12.61: C remainder
+    // gloss in-set alone 23/24 -> 21/24, Java reflect
+    // 22/24 -> 18/24, both with packs well under budget).
+    // Filtering the seed query to content tokens (the gate's
+    // own classification, [`is_content_token`]) aligns the
+    // ranking currency with the gate evidence; anchors are
+    // unchanged, and a query with no content token at all
+    // keeps its full token list so the gate, not an empty
+    // seed set, decides. The cycle-62 pricing rejected the
+    // full content-only form and the ungated short-token
+    // drop, and adopted the short-token drop gated on
+    // code-shaped seeds (mode 3, the default; see
+    // [`content_score_mode`]).
+    match content_score_mode() {
+        1 => {
+            let content: Vec<TokenId> = query_tokens
+                .iter()
+                .copied()
+                .filter(|&t| is_content_token(tokenizer, t))
+                .collect();
+            if !content.is_empty() {
+                query_tokens = content;
+            }
+        }
+        // Bounded form priced in the same cycle: drop only
+        // sub-two-character non-CJK tokens (the junk-top shape
+        // proper: "C", "I"), keep closed-class function words,
+        // whose removal cost in-set reach on six of eight
+        // coding patches alone (162 -> 155) while gaining in
+        // the full mix (144 -> 148). Globally this form still
+        // costs HotpotQA small both-covered 20/48/67 ->
+        // 16/47/66 at budgets 100/250/500 (one-character
+        // tokens are meaningful in prose questions), so the
+        // adopted candidate is mode 3 below: the same drop,
+        // gated on code-shaped seeds like the cycle-40 word
+        // weight and cycle-43 bridge rescoring, leaving prose
+        // and production surfaces unchanged by construction
+        // (their measured seed code fraction is 0.000).
+        2 => {
+            let kept = drop_short_tokens(tokenizer, &query_tokens);
+            if !kept.is_empty() {
+                query_tokens = kept;
+            }
+        }
+        _ => {}
+    }
     let mut scored = retrieve_with_anchor_weight(
         index,
         store,
@@ -1573,6 +1672,20 @@ pub fn candidates_for_query_params<T: Tokenizer>(
         k,
         params.typed_anchor_weight,
     );
+    if content_score_mode() == 3 && code_shaped_seeds(store, &scored) {
+        let kept = drop_short_tokens(tokenizer, &query_tokens);
+        if !kept.is_empty() && kept.len() < query_tokens.len() {
+            query_tokens = kept;
+            scored = retrieve_with_anchor_weight(
+                index,
+                store,
+                &query_tokens,
+                &anchors,
+                k,
+                params.typed_anchor_weight,
+            );
+        }
+    }
     // Prose-regime anchor weight (cycle 17; see
     // PROSE_ANCHOR_WEIGHT): the regime is read off the first
     // retrieval's seed lengths, then seeds are re-retrieved at
@@ -2311,5 +2424,22 @@ mod tests {
         };
         assert!(score_of(BRIDGE_SUBJECT_ALPHA) > score_of(0.0),
                 "subject rescoring must raise the name-matching tail fact");
+    }
+
+    #[test]
+    fn drop_short_tokens_keeps_content_and_cjk() {
+        // Cycle 62: the code-shaped seed filter drops
+        // sub-two-character non-CJK query tokens ("C", "I")
+        // and keeps content words, function words, and
+        // single CJK characters.
+        let tok = O200kTokenizer::new();
+        let qt = tok.encode_text("How do I find the length in C? \u{6771}");
+        let kept = drop_short_tokens(&tok, &qt);
+        let text = tok.decode(&kept);
+        assert!(!text.contains(" I"), "{text}");
+        assert!(!text.contains(" C"), "{text}");
+        assert!(text.contains("find"), "{text}");
+        assert!(text.contains("the"), "{text}");
+        assert!(text.contains('\u{6771}'), "{text}");
     }
 }

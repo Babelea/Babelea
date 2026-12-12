@@ -1,0 +1,8 @@
+symptom	How do I detach my process from its parent's mount and network namespaces so changes stop propagating in C?	unshare
+symptom	How do I find which processor my thread is currently running on in C?	sched_getcpu
+symptom	How do I raise a complex number to a complex power in C?	cpow
+symptom	How do I read the current terminal settings into a struct so I can save and restore them in C?	tcgetattr
+symptom	How do I wait until all queued output has actually been transmitted by the terminal in C?	tcdrain
+symptom	How do I test whether a wide character is a letter in C?	iswalpha
+symptom	How do I convert a wide character to its lowercase form in C?	towlower
+symptom	How do I compute the cube root of a float value in C?	cbrtf

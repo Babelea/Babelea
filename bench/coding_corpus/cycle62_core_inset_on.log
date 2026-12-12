@@ -1,0 +1,32 @@
+budget=500
+coding-core-v1: 671 statements, 12723 statement tokens (o200k, titles excluded)
+coding-core-v1-only store: facts=671 active=671 superseded=0 in 0.23s
+coding-core-v1 queries / coding-core-v1-only: gold reach 20/24 mean precision 0.595 owner precision 0.595 mean pack tokens 121 foreign facts 0/110 unrelated leaked 0/4
+  named: reach 6/8
+  symptom: reach 6/8
+  constraint: reach 8/8
+  MISS [named] pack=0 tok=0 What does the L in ACID stand for?
+  MISS [named] pack=3 tok=76 How does Dijkstra's algorithm choose the next node?
+  MISS [symptom] pack=10 tok=254 Two parts of my program need to react whenever some data changes, without being tightly coupled. What design helps?
+  MISS [symptom] pack=0 tok=0 Adding 0.1 and 0.2 gives 0.30000000000000004 instead of 0.3. Why?
+prod-only store: facts=20866 active=20701 superseded=165 in 2.23s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 130 foreign facts 0/169 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=21537 active=21372 superseded=165 in 1.62s
+coding-core-v1 queries / full-mix: gold reach 20/24 mean precision 0.515 owner precision 0.515 mean pack tokens 164 foreign facts 45/193 unrelated leaked 3/4
+  named: reach 6/8
+  symptom: reach 6/8
+  constraint: reach 8/8
+  MISS [named] pack=0 tok=0 What does the L in ACID stand for?
+  MISS [named] pack=3 tok=76 How does Dijkstra's algorithm choose the next node?
+  MISS [symptom] pack=11 tok=282 Two parts of my program need to react whenever some data changes, without being tightly coupled. What design helps?
+  MISS [symptom] pack=20 tok=483 Adding 0.1 and 0.2 gives 0.30000000000000004 instead of 0.3. Why?
+  LEAK pack=11 tok=208 What is the capital of France?
+  LEAK pack=19 tok=240 What is the boiling point of water at sea level?
+  LEAK pack=11 tok=137 When was Albert Einstein born?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 130 foreign facts 0/169 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-core-v1): removed=671 facts=20866 active=20701
+PROD queries / after coding-core-v1 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 130 foreign facts 0/169 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

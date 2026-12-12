@@ -1,0 +1,12 @@
+ingest paragraphs=996 facts=4812 active=4812 superseded=0 derived_active=0 seconds=1.16
+question 10 elapsed=4.3s
+question 20 elapsed=6.7s
+question 30 elapsed=11.9s
+question 40 elapsed=16.0s
+question 50 elapsed=18.6s
+question 60 elapsed=23.9s
+question 70 elapsed=28.6s
+question 80 elapsed=33.3s
+question 90 elapsed=37.4s
+question 100 elapsed=40.5s
+wrote /tmp/hotpot_off.jsonl

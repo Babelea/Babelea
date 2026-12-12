@@ -28,7 +28,7 @@ append one `purpose` fact per glossed subject. Existing facts
 byte-unchanged and keep their order.
 
 Usage: cycle61_c_gloss.py [src_facts] [out_dir]
-Defaults: out-c-musl/facts.tsv -> out-c-musl-gloss61/
+Defaults: out-c-musl-gloss59/facts.tsv -> out-c-musl-gloss61/ (cycle 62: adopted form copied to out-c-musl/facts.tsv)
 """
 import sys
 from pathlib import Path
@@ -257,7 +257,7 @@ def derive(subj, gloss_of):
 
 
 def main():
-    src = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE / "out-c-musl" / "facts.tsv"
+    src = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE / "out-c-musl-gloss59" / "facts.tsv"
     out = Path(sys.argv[2]) if len(sys.argv) > 2 else HERE / "out-c-musl-gloss61"
     rows = [l.rstrip("\n").split("\t") for l in open(src) if l.strip()]
     subjects = {}
