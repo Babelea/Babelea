@@ -1,0 +1,8 @@
+symptom	Which C struct holds an IPv4 socket address with port and address for bind and connect?	sockaddr_in
+symptom	Which C constant binds a server socket to all local IPv4 interfaces?	INADDR_ANY
+symptom	Which C function converts a 16 bit port number from host byte order to network byte order?	htons
+symptom	Which C protocol number selects TCP when creating a socket?	IPPROTO_TCP
+symptom	Which C socket option joins an IPv4 multicast group to receive group datagrams?	IP_ADD_MEMBERSHIP
+symptom	Which C struct holds an IPv6 socket address with port flow info and scope id?	sockaddr_in6
+symptom	Which C macro tests whether an IPv6 address is the loopback address?	IN6_IS_ADDR_LOOPBACK
+symptom	Which C socket option sets the time to live on outgoing IPv4 packets?	IP_TTL

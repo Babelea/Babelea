@@ -11767,3 +11767,180 @@ with the updated materials (eight-patch full-mix 151/192,
 alone 167/192, coding-mix 149/192). (5) Reader A/B at large
 on HotpotQA after quota reset (§12.20). (6) LongMemEval for
 supersession.
+
+### 12.73 Cycle 73: Java security.cert+nio.file class gloss adopted (93, fresh21 0/8 -> 7/8, in-set flat), C netinet/in gloss adopted (242, fresh11 1/8 -> 8/8, in-set alone 23/24 -> 24/24), purpose-saturation full-signature keying adopted (sealed fresh cpp14 3/8 -> 4/8, eight-patch alone 168 -> 170, coding-mix 149 -> 150, full-mix 151 -> 152), patch A/B auxiliary 97 -> 103/160 (2026-12-13)
+
+Roadmap: §12.72 next candidates (1) cf_r450 freeze after the
+auxiliary tier, (2) gloss expansion (Java security.cert /
+nio.file, C nameser/netinet-in), (3) std::formatter /
+std::print library datapoints. Sealed fresh sets before any
+variant was built (sha256 in `cycle73_fresh_seal.log`):
+`queries_java_fresh21.tsv` (8 symptom inside
+java.security.cert/java.nio.file class level),
+`queries_c_fresh11.tsv` (8 symptom inside netinet/in.h),
+and for the library pricing `queries_cpp_fresh14.tsv`,
+`queries_c_fresh12.tsv`, `queries_java_fresh22.tsv` (8
+symptom each inside already-glossed scopes); gold subjects
+verified present. Bench additions: the query sets,
+`cycle73_audit.py` + `cycle73_audit.log` (mechanical
+enumeration), `cycle73_java_gloss.py`, `cycle73_c_gloss.py`,
+`examples/cycle73_diag.rs`, cycle-73 pricing logs and
+scripts, the adopted Java/C patches, and the synced patch
+A/B results/score. Library change: purpose-saturation
+keying in `src/pack.rs` (below). No push.
+
+**Patch A/B auxiliary tier.** 97 -> 103/160 rows at sync
+(hybrid1000 22 answered + 1 EMPTY); the Pi runner is alive,
+was not restarted, and quota is still shared with the
+running tier, so the cf_r450 freeze (prepared §12.67, pin
+replication 40/40, sha256 recorded) was again not launched.
+Headline unchanged and complete: paired n=40, gpt-oss-20b,
+reasoning_effort low, temperature 0, EMPTY 8 rows retained
+as failures, applies raw 0/40 vs 0/40, strict 5/40 vs 1/40,
+gold contact 26/40 vs 24/40 (hybrid-pin vs code-pin);
+scored 94 rows total (auxiliary hybrid1000 strict 3/22,
+gold 11/22). Resolved remains strict-applied,
+FAIL_TO_PASS only, PASS_TO_PASS unchecked (hybrid 1/5,
+code-pin 1/1); no resolved ranking claimed. No gold/test
+material ingested.
+
+**Gloss candidate enumeration (mechanical).**
+`cycle73_audit.py` recounts class-level subjects without a
+purpose fact by package/header after the cycle-72 adoptions.
+Java: java.util 110, java.util.concurrent 62,
+java.security.cert 49, java.nio.file 44,
+java.util.function 43, javax.net.ssl 41. C: elf 2,615,
+arpa/nameser 384, netinet/in 242, arpa/telnet 172,
+inttypes 155. This cycle prices Java cert+nio.file and C
+netinet/in; nameser (384) remains the next C tranche.
+
+**Java security.cert+nio.file class gloss: adopted (93).**
+`cycle73_java_gloss.py` appends one self-authored purpose
+fact per class-level subject without one in
+java.security.cert (49) + java.nio.file (44) = 93; no
+external text copied or consulted, OpenJDK prose still
+held. Pricing: sealed fresh21 0/8 -> 7/8 alone (precision
+0.000 -> 0.146) and 0/8 -> 7/8 prod mix (0.000 -> 0.134);
+the cert-only bounded form (49) prices fresh21 3/8 and the
+nio-only form (44) 4/8, so the combined form dominates
+both. In-set flat 22/24 alone (precision 0.152 -> 0.152)
+and 22/24 prod mix; production unchanged (15/16); removal
+exact. Adopted: Java patch 29,607 -> 29,700 facts, glossed
+1,053 -> 1,146 of 13,115. Claim scope: fresh21 targets are
+inside the glossed scopes by construction, n=8; reader
+impact unpriced (quota). The one fresh21 miss is X509CRL
+(crowded out by the CRL family band).
+
+**C netinet/in gloss: adopted (242).**
+`cycle73_c_gloss.py` appends one self-authored purpose
+fact per netinet/in.h subject without one (242: IPPROTO
+protocol numbers sharing one authored description per
+protocol, INADDR/IN6 address constants and test macros,
+IP/IPV6/MCAST socket options, sockaddr_in/in6 and the
+multicast request structs, byte-order functions); no
+external text copied or consulted. Pricing: sealed fresh11
+1/8 -> 8/8 alone (precision 0.062 -> 0.158) and 2/8 -> 8/8
+prod mix (0.068 -> 0.178); in-set alone 23/24 -> 24/24
+(precision 0.462 -> 0.426, the free/null constraint query
+recovered alone) and 23/24 prod mix (0.416 -> 0.381);
+production unchanged (15/16); removal exact. Adopted: C
+patch 12,082 -> 12,324 facts, glossed 1,412 -> 1,654 of
+9,075. Claim scope: fresh11 targets are inside the glossed
+scope by construction, n=8; reader impact unpriced
+(quota).
+
+**AF_UNIX miss diagnosed: purpose-saturation tie band.**
+`cycle73_diag` on the cycle-72 corpus: the four AF/PF x
+UNIX/LOCAL purpose facts tie at the top score (88.71) with
+identical predicate signatures ("purpose family for local
+unix domain sockets named by filesystem paths" -- entity
+extraction removes the capitalised Address/Protocol), so
+predicate-class saturation keys all four alike and the
+third tied candidate's gain (0.7^2 = 0.49 of top) falls
+under the 0.55 marginal-gain floor; AF_UNIX ranked third
+in the tie and was excluded behind a 0.65x kind fact. Not
+a gate failure (pack of 3, gate passed). The same
+mechanism is the std::print pack-saturation datapoint
+(§12.69): a purpose fact's signature is "purpose" plus its
+gloss words, and class truncation keys saturation by an
+arbitrary gloss prefix, merging unrelated purpose facts
+that share their first gloss words. After the gloss73 C
+adoption the AF pair outscores the PF pair (109.35 vs
+102.13) and AF_UNIX packs even under the old keying; the
+mechanism was priced on sealed fresh regardless, not on
+the AF query itself.
+
+**Purpose-saturation keying: full-signature form adopted,
+per-subject form priced and not adopted.** Two general
+forms, no name list, same-binary env toggle
+(`BABELEA_PURPOSE_SAT`): `full` keys purpose facts by
+their full predicate signature (identical-gloss dedup
+only); `subject` keys them per subject (no cross-subject
+saturation). Sealed fresh: cpp14 3/8 -> 4/8 alone and
+prod mix under both forms (precision 0.027 -> 0.039; the
+std::formatter query recovered), c12 8/8 flat (precision
+0.385 -> 0.377 full, 0.376 subject), java22 8/8 flat
+identical. In-set alone under `full`: C++ 24/24, C 24/24,
+Java 22/24 (reach flat, precision -0.004..-0.006).
+Eight-patch mixes decide between the forms: base keying
+alone 168/192, coding-mix 149/192, full-mix 151/192;
+`subject` alone 170, coding-mix 149, full-mix 150
+(Python +1, Go -1, Java -1 in full mix); `full` alone
+170, coding-mix 150, full-mix 152 (DOM/Python alone +1
+each, C coding/full +1, Python coding/full +1, Go coding
+-1). Production identical under all forms (15/16, 0.981,
+foreign 0/204); removal exact. `full` is adopted as the
+default keying; `BABELEA_PURPOSE_SAT=class` reproduces
+the pre-cycle-73 keying and `=subject` keeps the priced
+form. Claim scope: fresh sets are symptom queries inside
+glossed scopes, n=8 each; the mix gains are single-query
+flips, recorded as such; reader impact unpriced (quota).
+The coding-mix tax under the adopted form is 20
+(alone 170 - coding-mix 150): the alone gains (DOM,
+Python) do not all survive co-ingest, and no general
+mechanism for the tax was priced this cycle beyond this
+keying (CAND_K=128 remains rejected, §12.68).
+
+**Eight-patch full mix, adopted forms** (206,041 facts
+with production, 185,175 coding): in-set alone 170/192
+(TS 24, DOM 22, Rust 19, Python 19, Go 16, Java 22, C++
+24, C 24), coding-mix 150/192, full-mix 152/192 (TS 23,
+DOM 21, Rust 18, Python 17, Go 15, Java 21, C++ 20, C
+17); production identical (15/16, 0.981, foreign 0/204);
+patch removal exact in every mix, final counts equal
+prod-only. All patches remain available, not default
+co-ingest; default co-ingest remains a user decision, as
+do the HTML/CSS MDN CC-BY-SA license and the Java/C++
+purpose-prose questions.
+
+**Invariants.** Test suite 127/127 (115+6+6) plus 12
+atomizer unit tests; probe, Japanese gate (relevant
+30/30, leaks 0/24) and English production gate (leaks
+0/10) logs byte-identical to §12.72 under the adopted
+keying; production gold 15/16 prod-only (0.991) and in
+the eight-patch full mix (0.981, foreign 0/204); patch
+removal exact in every mix. Corpus totals: eight
+available coding patches (plus WebWorker and common core,
+also available), eight-patch coding mix 185,175 facts,
+in-set alone 170/192, full-mix 152/192; common core 148
+topics / 671 facts; glossed C++ 958/5,029, Java
+1,146/13,115, C 1,654/9,075.
+
+**Next candidates**: (1) Launch the prepared cf_r450
+freeze (40 cf rows against the completed pin control)
+once the auxiliary tier stops competing for quota; then
+reader impact of the symptom packs. (2) Gloss scope
+expansion continues (C arpa/nameser 384 as the next C
+tranche, split pricing if dilution appears; Java util /
+concurrent tranches and their shared Optional.get in-set
+flip, java.util.function 43, javax.net.ssl 41;
+self-authored, sealed fresh per tranche); the Python
+duplicated-purpose surface needs a form that survives
+pack-margin competition. (3) Coding-mix tax (20) general
+mechanisms beyond purpose keying, sealed fresh first.
+(4) Coding corpus: HTML/CSS (MDN CC-BY-SA) license
+decision held; default co-ingest decision with the
+updated materials (eight-patch full-mix 152/192, alone
+170/192, coding-mix 150/192). (5) Reader A/B at large on
+HotpotQA after quota reset (§12.20). (6) LongMemEval for
+supersession.

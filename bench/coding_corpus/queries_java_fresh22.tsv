@@ -1,0 +1,8 @@
+symptom	Which Java type stores cryptographic keys and trusted certificates protected by a password?	java.security::KeyStore
+symptom	Which Java type is the client endpoint of a TCP connection for reading and writing streams?	java.net::Socket
+symptom	Which Java type converts between key specifications and key objects?	java.security::KeyFactory
+symptom	Which Java type sends and receives connectionless datagram UDP packets?	java.net::DatagramSocket
+symptom	Which Java type is the private half of an asymmetric key pair kept secret?	java.security::PrivateKey
+symptom	Which Java type represents a uniform resource locator that can be opened as a stream?	java.net::URL
+symptom	Which Java type is the public half of an asymmetric key pair shared for verification?	java.security::PublicKey
+symptom	Which Java type combines an IP address and a port number as a socket address?	java.net::InetSocketAddress

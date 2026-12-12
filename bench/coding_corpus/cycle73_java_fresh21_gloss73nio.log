@@ -1,0 +1,25 @@
+budget=500
+coding-java-std-v21-ga: 29651 statements, 633775 statement tokens (o200k, titles excluded)
+coding-java-std-v21-ga-only store: facts=29651 active=29651 superseded=0 in 4.12s
+coding-java-std-v21-ga queries / coding-java-std-v21-ga-only: gold reach 4/8 mean precision 0.125 owner precision 0.177 mean pack tokens 273 foreign facts 0/104 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=22 tok=494 Which Java type parses X.509 certificates and certificate revocation lists from encoded data?
+  MISS [symptom] pack=7 tok=149 Which Java type represents a certificate revocation list naming certificates that are no longer trusted?
+  MISS [symptom] pack=23 tok=492 Which Java type validates a certification path chain of certificates up to a trust anchor?
+  MISS [symptom] pack=10 tok=208 Which Java exception is thrown when a certificate has expired and is no longer valid?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.03s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=50517 active=50352 superseded=165 in 5.02s
+coding-java-std-v21-ga queries / full-mix: gold reach 4/8 mean precision 0.110 owner precision 0.144 mean pack tokens 342 foreign facts 26/141 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=22 tok=498 Which Java type parses X.509 certificates and certificate revocation lists from encoded data?
+  MISS [symptom] pack=23 tok=496 Which Java type represents a certificate revocation list naming certificates that are no longer trusted?
+  MISS [symptom] pack=27 tok=491 Which Java type validates a certification path chain of certificates up to a trust anchor?
+  MISS [symptom] pack=27 tok=447 Which Java exception is thrown when a certificate has expired and is no longer valid?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.982 owner precision 0.982 mean pack tokens 147 foreign facts 0/201 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-java-std-v21-ga): removed=29651 facts=20866 active=20701
+PROD queries / after coding-java-std-v21-ga removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

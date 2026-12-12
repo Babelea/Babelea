@@ -1,0 +1,33 @@
+budget=500
+coding-java-std-v21-ga: 29607 statements, 632909 statement tokens (o200k, titles excluded)
+coding-java-std-v21-ga-only store: facts=29607 active=29607 superseded=0 in 4.59s
+coding-java-std-v21-ga queries / coding-java-std-v21-ga-only: gold reach 0/8 mean precision 0.000 owner precision 0.011 mean pack tokens 414 foreign facts 0/151 unrelated leaked 0/0
+  symptom: reach 0/8
+  MISS [symptom] pack=22 tok=494 Which Java type parses X.509 certificates and certificate revocation lists from encoded data?
+  MISS [symptom] pack=23 tok=496 Which Java type represents a certificate revocation list naming certificates that are no longer trusted?
+  MISS [symptom] pack=23 tok=492 Which Java type validates a certification path chain of certificates up to a trust anchor?
+  MISS [symptom] pack=13 tok=317 Which Java exception is thrown when a certificate has expired and is no longer valid?
+  MISS [symptom] pack=13 tok=280 Which Java type is the utility class for copying moving reading and writing files?
+  MISS [symptom] pack=24 tok=499 Which Java type represents a file or directory location in a file system?
+  MISS [symptom] pack=19 tok=441 Which Java type watches a directory for file creation modification and deletion events?
+  MISS [symptom] pack=14 tok=293 Which Java exception is thrown when a file does not exist at the given path?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.21s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=50473 active=50308 superseded=165 in 5.36s
+coding-java-std-v21-ga queries / full-mix: gold reach 0/8 mean precision 0.000 owner precision 0.016 mean pack tokens 382 foreign facts 35/163 unrelated leaked 0/0
+  symptom: reach 0/8
+  MISS [symptom] pack=22 tok=498 Which Java type parses X.509 certificates and certificate revocation lists from encoded data?
+  MISS [symptom] pack=23 tok=496 Which Java type represents a certificate revocation list naming certificates that are no longer trusted?
+  MISS [symptom] pack=24 tok=498 Which Java type validates a certification path chain of certificates up to a trust anchor?
+  MISS [symptom] pack=25 tok=360 Which Java exception is thrown when a certificate has expired and is no longer valid?
+  MISS [symptom] pack=23 tok=297 Which Java type is the utility class for copying moving reading and writing files?
+  MISS [symptom] pack=24 tok=496 Which Java type represents a file or directory location in a file system?
+  MISS [symptom] pack=9 tok=142 Which Java type watches a directory for file creation modification and deletion events?
+  MISS [symptom] pack=13 tok=272 Which Java exception is thrown when a file does not exist at the given path?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.982 owner precision 0.982 mean pack tokens 147 foreign facts 0/201 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-java-std-v21-ga): removed=29607 facts=20866 active=20701
+PROD queries / after coding-java-std-v21-ga removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

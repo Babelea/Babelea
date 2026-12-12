@@ -903,8 +903,36 @@ pub fn pack<T: Tokenizer>(
 
     let mut selected: Vec<(FactId, f64)> = Vec::new();
     let mut used = 0usize;
+    // Cycle 73 purpose-saturation keying, adopted (SPEC §12.73):
+    // a purpose fact's predicate signature is "purpose" plus its
+    // gloss words, so class truncation keys saturation by an
+    // arbitrary gloss prefix ("purpose family for" merges the
+    // AF/PF twin band; the third tied candidate's gain falls
+    // under the marginal floor at 0.7^2). Purpose facts key by
+    // their full signature instead (identical-gloss dedup only;
+    // sealed fresh cpp14 3/8 -> 4/8, eight-patch alone
+    // 168 -> 170, coding-mix 149 -> 150, full-mix 151 -> 152,
+    // production unchanged). `BABELEA_PURPOSE_SAT=class`
+    // reproduces the pre-cycle-73 keying; `=subject` is the
+    // priced per-subject form (alone 170, full-mix 150, not
+    // adopted).
+    let purpose_sat =
+        std::env::var("BABELEA_PURPOSE_SAT").unwrap_or_else(|_| "full".into());
     // Saturation counts per predicate signature (see PackConfig).
     let saturation_key = |fact: &Fact| -> String {
+        if purpose_sat != "class" {
+            if let Some(p) = &fact.predicate {
+                if p == "purpose" || p.starts_with("purpose ") {
+                    return match purpose_sat.as_str() {
+                        "subject" => format!(
+                            "purpose-subj:{}",
+                            fact.subject.as_deref().unwrap_or("")
+                        ),
+                        _ => format!("pred:{p}"),
+                    };
+                }
+            }
+        }
         // Derived conclusions keep the full-signature key: their
         // signature embeds the composed relation ("is a citizen
         // of whose capital is"), and class truncation would

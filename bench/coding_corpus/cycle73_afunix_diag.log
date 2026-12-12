@@ -1,0 +1,34 @@
+== gold=sys::socket::AF_UNIX seeds=64 cand=625 top=109.35 packed=3/59tok
+   Which address family is used for local Unix domain sockets named by filesystem paths in C?
+  0 PACK  109.35 (1.000x) sys::socket::AF_LOCAL purpose: Address family for local unix domain sockets named by filesystem paths.
+     pred=Some("purpose family for local unix domain sockets named by filesystem paths") pred_ids=[] subj=Some("sys::socket::AF_LOCAL") entities=["sys::socket::AF_LOCAL", "Address"]
+  1 PACK  109.35 (1.000x) sys::socket::AF_UNIX purpose: Address family for local unix domain sockets named by filesystem paths.
+     pred=Some("purpose family for local unix domain sockets named by filesystem paths") pred_ids=[] subj=Some("sys::socket::AF_UNIX") entities=["sys::socket::AF_UNIX", "Address"]
+  2       102.13 (0.934x) sys::socket::PF_UNIX purpose: Protocol family for local unix domain sockets named by filesystem paths.
+     pred=Some("purpose family for local unix domain sockets named by filesystem paths") pred_ids=[] subj=Some("sys::socket::PF_UNIX") entities=["sys::socket::PF_UNIX", "Protocol"]
+  3       102.13 (0.934x) sys::socket::PF_LOCAL purpose: Protocol family for local unix domain sockets named by filesystem paths.
+     pred=Some("purpose family for local unix domain sockets named by filesystem paths") pred_ids=[] subj=Some("sys::socket::PF_LOCAL") entities=["sys::socket::PF_LOCAL", "Protocol"]
+  4 PACK   71.08 (0.650x) sys::socket::SO_DOMAIN is a macro defined in sys/socket.h.
+     pred=Some("is a macro defined in sys/socket.h") pred_ids=[] subj=Some("sys::socket::SO_DOMAIN") entities=["sys::socket::SO_DOMAIN"]
+  5        68.92 (0.630x) sys::socket::AF_UNIX is a macro defined in sys/socket.h.
+     pred=Some("is a macro defined in sys/socket.h") pred_ids=[] subj=Some("sys::socket::AF_UNIX") entities=["sys::socket::AF_UNIX"]
+  6        68.92 (0.630x) sys::socket::PF_UNIX is a macro defined in sys/socket.h.
+     pred=Some("is a macro defined in sys/socket.h") pred_ids=[] subj=Some("sys::socket::PF_UNIX") entities=["sys::socket::PF_UNIX"]
+  7        65.63 (0.600x) sys::socket::AF_FILE purpose: Address family for local file based sockets same as unix domain.
+     pred=Some("purpose family for local file based sockets same as unix domain") pred_ids=[] subj=Some("sys::socket::AF_FILE") entities=["sys::socket::AF_FILE", "Address"]
+  8        58.40 (0.534x) sys::socket::PF_FILE purpose: Protocol family for local file based sockets same as unix domain.
+     pred=Some("purpose family for local file based sockets same as unix domain") pred_ids=[] subj=Some("sys::socket::PF_FILE") entities=["sys::socket::PF_FILE", "Protocol"]
+  9        57.86 (0.529x) netinet::in::INADDR_MAX_LOCAL_GROUP is a macro defined in netinet/in.h.
+     pred=Some("is a macro defined in netinet/in.h") pred_ids=[] subj=Some("netinet::in::INADDR_MAX_LOCAL_GROUP") entities=["netinet::in::INADDR_MAX_LOCAL_GROUP"]
+ 10        55.49 (0.507x) sys::socket::PF_LOCAL is a macro defined in sys/socket.h.
+     pred=Some("is a macro defined in sys/socket.h") pred_ids=[] subj=Some("sys::socket::PF_LOCAL") entities=["sys::socket::PF_LOCAL"]
+ 11        55.49 (0.507x) sys::socket::AF_LOCAL is a macro defined in sys/socket.h.
+     pred=Some("is a macro defined in sys/socket.h") pred_ids=[] subj=Some("sys::socket::AF_LOCAL") entities=["sys::socket::AF_LOCAL"]
+ 12        44.20 (0.404x) netinet::in::IP_BIND_ADDRESS_NO_PORT purpose: Socket option binding an address without reserving an ephemeral port.
+     pred=Some("purpose option binding an address without reserving an ephemeral port") pred_ids=[] subj=Some("netinet::in::IP_BIND_ADDRESS_NO_PORT") entities=["netinet::in::IP_BIND_ADDRESS_NO_PORT", "Socket"]
+ 13        41.71 (0.381x) sys::socket::AF_RDS purpose: Address family for reliable datagram sockets for cluster communication.
+     pred=Some("purpose family for reliable datagram sockets for cluster communication") pred_ids=[] subj=Some("sys::socket::AF_RDS") entities=["sys::socket::AF_RDS", "Address"]
+ 14        41.71 (0.381x) sys::socket::AF_XDP purpose: Address family for express data path high performance packet sockets.
+     pred=Some("purpose family for express data path high performance packet sockets") pred_ids=[] subj=Some("sys::socket::AF_XDP") entities=["sys::socket::AF_XDP", "Address"]
+ 15        41.71 (0.381x) sys::socket::AF_ASH purpose: Address family for Amateur radio AX.25 packet networking variant.
+     pred=Some("purpose family for radio packet networking variant") pred_ids=[] subj=Some("sys::socket::AF_ASH") entities=["sys::socket::AF_ASH", "Address", "Amateur", "AX.25"]
