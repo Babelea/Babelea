@@ -1,0 +1,8 @@
+symptom	How does a thread sleep until another thread signals that a shared condition may now hold in C?	pthread_cond_wait
+symptom	How do I wait for activity on many sockets at once without checking each one in turn in C?	epoll_wait
+symptom	How do I map a file into memory so I can read it like an array in C?	mmap
+symptom	How do I start a new thread running a function in C?	pthread_create
+symptom	How do I accept an incoming network connection on a listening socket in C?	accept
+symptom	How do I load a shared library at runtime and look up a function in it in C?	dlopen
+symptom	How do I watch a directory and get notified when files inside it change in C?	inotify_add_watch
+symptom	How do I send the contents of a file over a socket without copying them through my own buffer in C?	sendfile

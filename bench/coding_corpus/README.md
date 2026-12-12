@@ -626,3 +626,24 @@ deprecated items only; macro-generated items not expanded).
   production identical (15/16, 0.981, foreign 0/203),
   removal exact, regeneration byte-identical. Logs
   `cycle58_*.log`, harness `cycle58_run.sh` (SPEC §12.58).
+- Cycle 59: C long-tail purpose gloss + common-core
+  tranche 4, both adopted. C: 209 self-authored gloss
+  (`cycle59_c_gloss.py`; pthread core, sockets/netdb/inet,
+  mman, poll/epoll/eventfd/timerfd/inotify, sem/mqueue, aio,
+  dlfcn, signal remainder, spawn, zero-copy I/O,
+  regex/search/glob/iconv; glossed subjects 377 -> 586 of
+  8,855, patch 10,823 -> 11,032 facts) against sealed
+  `queries_c_fresh5.tsv`: fresh5 1/8 -> 8/8 alone and prod
+  mix, precision 0.030 -> 0.635, in-set reach flat 23/24
+  with precision cost 0.484 -> 0.405 (bounded ablation
+  0.429, rejected); `out-c-musl/facts.tsv` regenerates from
+  `out-c-musl-pregloss59/`. Core: 16 topics added to
+  `core_atomize.py` (116 topics, 431 -> 511 facts, first
+  431 byte-identical) against sealed
+  `queries_core_fresh4.tsv`: fresh4 0/8 -> 8/8 alone and
+  prod mix, precision 0.938 alone, in-set reach flat
+  21/24 alone / 22/24 prod mix. Eight-patch full mix
+  200,859 facts, alone 162/192, full-mix 146/192,
+  production identical (15/16, 0.981, foreign 0/203),
+  removal exact, regeneration byte-identical. Logs
+  `cycle59_*.log`, harness `cycle59_run.sh` (SPEC §12.59).

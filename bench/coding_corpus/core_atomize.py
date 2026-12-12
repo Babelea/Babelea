@@ -6,9 +6,11 @@ core (algorithms, data structures, design patterns, generic error
 causes, systems concepts). No external text is copied; every
 statement below was written for this patch, so there is no
 third-party license surface. Scope is deliberately small and
-explicit: 100 topics (68 cycle-33 + 16 cycle-57 tranche 2 +
+explicit: 116 topics (68 cycle-33 + 16 cycle-57 tranche 2 +
 16 cycle-58 tranche 3: graph/string algorithms, sketches,
-distributed-systems mechanisms).
+distributed-systems mechanisms + 16 cycle-59 tranche 4:
+string/sort algorithms, OS memory, network transport, web
+security and cryptography basics).
 This is a seed core, not a
 textbook; coverage claims are limited to the topics listed here.
 
@@ -564,6 +566,103 @@ TOPICS = {
         ("pitfall", "stale cached answers keep traffic flowing to old addresses until the TTL expires"),
         ("property", "records such as A, AAAA, CNAME, and MX answer different questions about the same name"),
     ], ["dns lookup"]),
+    # --- cycle-59 tranche 4: string/sort, OS, network, security ---
+    "aho-corasick": ("a multi-pattern string matching algorithm", [
+        ("purpose", "finds every occurrence of many keywords in one pass over a text, scanning the text once for all patterns at the same time"),
+        ("mechanism", "builds a trie of the patterns with failure links, then follows transitions character by character like a finite automaton"),
+        ("complexity", "runs in time linear in the text length plus the number of matches, after linear preprocessing in total pattern size"),
+        ("use", "suits keyword filtering, intrusion detection signatures, and searching many dictionary words at once"),
+    ], ["aho corasick"]),
+    "suffix-array": ("a sorted index of all suffixes of a string", [
+        ("purpose", "answers substring searches over one fixed large text by binary-searching the sorted list of all its suffixes"),
+        ("property", "stores one integer offset per suffix, so it uses far less memory than a suffix tree"),
+        ("complexity", "substring search takes O(m log n) comparisons for a pattern of length m in a text of length n"),
+        ("use", "underlies genome indexing, compression, and longest-repeated-substring queries with the LCP array"),
+    ], ["suffix array"]),
+    "radix-sort": ("a non-comparison integer sort", [
+        ("purpose", "sorts integers or fixed-length keys digit by digit, least significant digit first, using a stable counting sort per digit"),
+        ("complexity", "runs in O(d (n + k)) time for d digits and digit range k, beating comparison sorts when d is small"),
+        ("stability", "is stable when each digit pass is stable, which the least-significant-first order requires"),
+        ("pitfall", "needs keys that decompose into digits; arbitrary comparison-only data cannot use it"),
+    ], ["radix sort"]),
+    "avl-tree": ("a self-balancing binary search tree", [
+        ("purpose", "keeps a binary search tree height-balanced by rotating after insertions and deletions"),
+        ("invariant", "at every node the heights of the two subtrees differ by at most one"),
+        ("complexity", "search, insert, and delete all run in O(log n) worst-case time"),
+        ("property", "is more strictly balanced than a red-black tree, so lookups are slightly faster and updates slightly costlier"),
+    ], ["avl tree"]),
+    "copy-on-write": ("a lazy page-sharing mechanism", [
+        ("purpose", "lets parent and child share memory pages after a fork until one of them writes to a page, copying only then"),
+        ("mechanism", "shared pages are marked read-only; a write faults, the kernel copies that one page, and the writer continues on its private copy"),
+        ("use", "makes fork cheap and also underlies immutable snapshots and some string and container implementations"),
+        ("pitfall", "the first write to each shared page pays a fault plus a copy, so write-heavy children lose the benefit"),
+    ], ["cow"]),
+    "virtual-memory": ("the per-process address-space abstraction", [
+        ("purpose", "gives each process its own address space, mapped onto physical memory in pages by the kernel and hardware"),
+        ("mechanism", "page tables translate virtual addresses; missing pages fault and are loaded, zeroed, or swapped in on demand"),
+        ("property", "provides isolation between processes and lets total allocated memory exceed physical RAM"),
+        ("pitfall", "when working sets exceed RAM, constant paging in and out (thrashing) collapses throughput"),
+    ], ["paging"]),
+    "tcp-congestion-control": ("the sender-side rate adaptation of TCP", [
+        ("purpose", "keeps a sender from flooding a network path by slowing down when packets are lost and probing for more bandwidth when they are not"),
+        ("mechanism", "a congestion window limits unacknowledged data; it grows during slow start and congestion avoidance and shrinks on loss signals"),
+        ("property", "loss, delay, or explicit congestion marks are the feedback signals different variants react to"),
+        ("pitfall", "bufferbloat: oversized queues hide loss signals, so latency explodes before the sender backs off"),
+    ], ["congestion control"]),
+    "tls-handshake": ("the connection setup of Transport Layer Security", [
+        ("purpose", "lets a browser and server agree on encryption keys and verify the server identity before HTTP runs over the encrypted connection"),
+        ("mechanism", "the server presents a certificate chain; both sides derive session keys from an ephemeral key exchange and switch to symmetric encryption"),
+        ("property", "forward secrecy means later theft of the server key does not decrypt recorded sessions"),
+        ("pitfall", "skipping certificate verification silently removes the authentication the handshake exists to provide"),
+    ], ["tls"]),
+    "http-caching": ("reuse of stored HTTP responses", [
+        ("purpose", "lets browsers and proxies answer repeat requests from a stored response instead of fetching it again"),
+        ("mechanism", "Cache-Control headers set freshness lifetimes; validators such as ETag let a cache revalidate cheaply with a 304 response"),
+        ("pitfall", "caching a personalized or authenticated response in a shared cache leaks it to other users"),
+        ("property", "immutable, fingerprinted asset URLs can be cached for a year because the URL changes with the content"),
+    ], ["cache-control"]),
+    "csrf": ("a cross-site request forgery attack", [
+        ("purpose", "a malicious site makes a logged-in browser submit a form to another site, riding the victim's cookies without the victim clicking there"),
+        ("defense", "unpredictable per-session tokens in forms, plus SameSite cookies, stop forged requests from being accepted"),
+        ("property", "the attacker cannot read the response cross-origin, so the attack only triggers state-changing requests blindly"),
+        ("pitfall", "state-changing GET endpoints are forgeable with a plain image tag"),
+    ], ["cross-site request forgery"]),
+    "sql-injection": ("a query-structure injection vulnerability", [
+        ("purpose", "user input pasted into a database query string lets an attacker change what the query does, reading or destroying data"),
+        ("defense", "parameterized queries with bound placeholders keep input as data, never as query structure"),
+        ("pitfall", "escaping quotes by hand misses encodings and contexts; string-built queries stay fragile"),
+        ("property", "second-order injection stores the payload first and triggers it in a later query"),
+    ], ["sqli"]),
+    "cross-site-scripting": ("a script injection vulnerability in web pages", [
+        ("purpose", "attacker-supplied text is rendered as HTML or script in another user's browser, running with that site's privileges"),
+        ("defense", "context-aware output encoding, treating user text as data rather than markup, prevents it"),
+        ("property", "stored XSS persists in the database and fires for every viewer; reflected XSS rides in the request itself"),
+        ("pitfall", "a Content-Security-Policy is a safety net, not a substitute for encoding"),
+    ], ["xss"]),
+    "password-hashing": ("one-way storage of password verifiers", [
+        ("purpose", "stores user passwords so a leaked database does not reveal them and brute force stays expensive"),
+        ("mechanism", "a slow, salted, memory-hard hash such as Argon2 or bcrypt is stored instead of the password; login rehashes and compares"),
+        ("property", "a unique random salt per password defeats precomputed rainbow tables and hides password reuse"),
+        ("pitfall", "fast general hashes like SHA-256 let attackers test billions of guesses per second"),
+    ], ["argon2", "bcrypt"]),
+    "public-key-cryptography": ("asymmetric key-pair cryptography", [
+        ("purpose", "uses a public key anyone may know and a private key only the owner holds, enabling encryption and signatures without a shared secret"),
+        ("mechanism", "encrypting to the public key can only be undone with the private key; signing with the private key verifies with the public key"),
+        ("property", "much slower than symmetric encryption, so protocols use it to agree on a symmetric session key"),
+        ("pitfall", "without authenticating whose public key it is, a man in the middle substitutes their own"),
+    ], ["asymmetric cryptography"]),
+    "digital-signature": ("a cryptographic proof of origin and integrity", [
+        ("purpose", "proves a message came from the holder of a private key and was not altered afterwards"),
+        ("mechanism", "the signer hashes the message and signs the hash with the private key; anyone verifies with the public key"),
+        ("property", "provides non-repudiation that a shared-secret MAC cannot, because only one party could have signed"),
+        ("pitfall", "signing attacker-chosen data with the same key used elsewhere can be repurposed across protocols"),
+    ], ["signing"]),
+    "oauth2": ("a delegated authorization framework", [
+        ("purpose", "lets a user grant an application limited access to their account on another service without sharing their password"),
+        ("mechanism", "the application redirects the user to the provider, receives an authorization code, and exchanges it for a scoped access token"),
+        ("property", "tokens carry scopes and expiry, so access is narrower and revocable compared with a password"),
+        ("pitfall", "OAuth2 is authorization, not authentication; treating an access token as proof of identity is a classic bug"),
+    ], ["oauth"]),
 }
 
 
