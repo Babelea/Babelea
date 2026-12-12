@@ -10366,3 +10366,144 @@ default co-ingest decision with the updated materials
 (eight-patch full-mix 145/192, alone 162/192). (4) Reader
 A/B at large on HotpotQA after quota reset (§12.20).
 (5) LongMemEval for supersession.
+
+### 12.64 Cycle 64: C++ atomizer coverage fix adopted (76 subjects recovered, 16 junk removed; bounded gloss 57, fresh10 0/8 -> 8/8 alone, in-set flat); patch A/B 76/160, paired n=38 (2026-12-12)
+
+Roadmap: §12.63 next candidate (2), the C++ views-adaptor
+atomizer coverage hole, plus (1) patch A/B quota. Sealed
+fresh set before any atomizer or gloss work:
+`queries_cpp_fresh10.tsv` (8 symptom queries: zip_view,
+iota_view, enable_if, coroutine_handle, defer_lock,
+in_place, dynamic_extent, subrange), sha256 in
+`cycle64_fresh_seal.log`. No library change. Bench
+additions: the query set, `cycle64_cpp_gloss.py`, the
+`cpp_atomize.py` coverage fix, cycle-64 pricing logs,
+`cycle64_run.sh`, and the adopted C++ patch. No push.
+
+**Patch A/B progress.** 75/160 -> 76/160 rows: the Pi
+runner is alive, was not restarted, and TPD quota is still
+saturated (429 patient sleeps of roughly 9-17 minutes
+between rows), so the headline keeps trickling. The
+symptom-pack reader measurement remains deferred rather
+than competing with the headline run. Headline paired
+n 37 -> 38 (EMPTY rows counted as recorded failures, seven
+in total): applies raw 0/38 vs 0/38, strict 5/38 vs 0/38,
+gold contact 25/38 vs 22/38 (hybrid-pin vs code-pin);
+scored 69, paired-complete instances 32. No ranking claim
+at this n. 4 headline rows remain of 80; the cf_r450
+freeze (§12.29) preparation waits on headline completion.
+Resolved remains FAIL_TO_PASS-only on the venv-feasible
+slice with PASS_TO_PASS unchecked (§12.23 deviation;
+django-12155 the one pass); no gold/test material
+ingested.
+
+**Atomizer coverage fix: adopted.** Population measured
+before the fix: 14 forward-declared class names and 18
+inline-constexpr variable names present in the libc++
+synopses had no subject. Root causes, all in
+`cpp_atomize.py` declaration handling: (a) forward-declared
+class templates were rejected when the template parameter
+list or requires clause contained `=` or `(` (enable_if,
+coroutine_handle, ranges::subrange, zip_view, iota_view,
+common_view, lazy_split_view, repeat_view,
+basic_istream_view, common_iterator, flat_map,
+flat_multimap, aligned_storage, compare_three_way_result,
+chrono::zoned_time, extent); (b) template variables were
+dropped by the bare-template-head guard (views::elements,
+in_place_type, in_place_index, extent_v,
+is_nothrow_convertible_v, range_*_t aliases); (c)
+brace-initialized constexpr objects were swallowed by the
+`{` token (defer_lock, try_to_lock, adopt_lock, in_place,
+allocator_arg, piecewise_construct, unexpect, from_range,
+destroying_delete, default_sentinel, unreachable_sentinel,
+sorted_unique, sorted_equivalent, views::empty, chrono
+weekday/month constants and last); (d) constants with
+parenthesized initializers were rejected (dynamic_extent,
+basic_string_view::npos); (e) trailing synopsis
+placeholder residue made junk subjects
+(`typedef unspecified node_type unspecified` ->
+unordered_set::unspecified; the synopsis typo
+`views::as_rvalue ) unspecified` -> views::unspecified).
+Fixes are general declaration-shape rules, not name lists:
+tail-after-name validation for forward declarations,
+template-stripped body for the function/variable `=`
+guards, brace-init variable emission, placeholder-residue
+stripping; hidden-friend functions/operators stay emitted
+(a first cut that skipped all friend declarations lost 108
+operator subjects and was corrected before pricing).
+Regenerated base vs cycle-49 base: +76 subjects, -16
+subjects, every removal junk (template-parameter names
+T/I/Extent/Align/traits/true/... and bare `unspecified`),
+facts 13,125 -> 13,278. The 48/49/58/63 gloss chain
+re-applies unchanged on the new base. Coverage alone
+prices fresh10 0/8 -> 2/8 alone (precision 0.000 ->
+0.019) and 0/8 -> 1/8 in prod mix; in-set flat 19/24
+alone (0.228) and 20/24 prod mix (0.232), identical to
+§12.63. Remaining source hole, recorded: the synopsis
+itself omits the views::transform / take / drop / reverse
+/ join / single / iota / common adaptor objects, so those
+written forms stay uncovered regardless of parser fixes;
+only their *_view classes are in the patch.
+
+**Recovered-subject gloss: adopted bounded (57).**
+`cycle64_cpp_gloss.py` appends one self-authored `purpose`
+fact per recovered subject (no external text copied or
+consulted), scope stated in the script. The full 76-gloss
+form prices fresh10 8/8 alone and 7/8 prod mix but flips
+one prod-mix in-set query (20/24 -> 19/24, string::substr
+constraint); excluding the 19 chrono calendar constants
+(weekday/month names, self-evident written forms) recovers
+20/24 prod mix (precision 0.231) with fresh10 unchanged
+8/8 alone (0.156, mean pack 199 tokens) and 7/8 prod mix
+(0.125), in-set alone flat 19/24 (0.227). The bounded
+57-gloss form is adopted: C++ patch 13,860 -> 14,070
+facts, subjects 4,925 -> 4,985, glossed 735 -> 792 of
+4,985. Production unchanged (15/16, 0.991 prod-only,
+0.988 and foreign 0/206 on the fresh10 prod mix); removal
+exact; regeneration byte-identical from `libcxx-src`
+through the full gloss chain. `out-cpp-stdlib/facts.tsv`
+is the gloss64 bounded form, `out-cpp-stdlib-pregloss64/`
+the coverage-only form. Claim scope: fresh10 targets are
+inside the recovered scope by construction, n=8; this
+prices coverage plus purpose surface for the recovered
+set, not reader impact (quota).
+
+**Eight-patch full mix, adopted forms** (201,825 facts):
+in-set alone 162/192 (TS 24, DOM 21, Rust 19, Python 18,
+Go 16, Java 22, C++ 19, C 23), coding-mix 147/192,
+full-mix 145/192 (all flat from §12.63; TS 24, DOM 21,
+Rust 18, Python 16, Go 15, Java 20, C++ 15, C 16);
+production identical (15/16, 0.981, foreign 0/203); patch
+removal exact in every mix, final counts equal prod-only.
+All patches remain available, not default co-ingest; if
+default co-ingest is ever adopted, the mix trade needs
+re-pricing at that budget (§12.56).
+
+**Invariants.** Library source unchanged. Test suite
+127/127 (115+6+6) plus 12 atomizer unit tests; probe,
+Japanese gate (relevant 30/30, leaks 0/24) and English
+production gate (leaks 0/10) logs byte-identical to
+§12.63; production gold 15/16 prod-only (0.991) and in
+the eight-patch full mix (0.981, foreign 0/203); patch
+removal exact in every mix; adopted C++ patch regenerates
+byte-identically. Corpus totals: eight available coding
+patches (plus WebWorker and common core, also available),
+eight-patch full mix 201,825 facts, in-set alone 162/192,
+full-mix 145/192; common core 148 topics / 671 facts;
+C++ glossed 792/4,985, Java glossed 642/13,024, C glossed
+1,001/8,855.
+
+**Next candidates**: (1) Patch A/B headline completion as
+quota trickles (4 headline rows remain of 80; EMPTY rows
+stay recorded failures); then the cf_r450 freeze (§12.29),
+and reader impact of the symptom packs. (2) Gloss scope
+expansion continues (Java stream/time/io remainder, C++
+locale/regex/format remainder; self-authored, sealed
+fresh per tranche), or the same declaration-shape coverage
+audit on the other atomizers (Java/Go/Rust/Python/C), which
+may carry analogous silent drops. (3) Coding corpus:
+HTML/CSS (MDN CC-BY-SA) license decision held; default
+co-ingest decision with the updated materials (eight-patch
+full-mix 145/192, alone 162/192). (4) Reader A/B at large
+on HotpotQA after quota reset (§12.20). (5) LongMemEval
+for supersession.

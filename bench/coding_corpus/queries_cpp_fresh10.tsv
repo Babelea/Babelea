@@ -1,0 +1,8 @@
+symptom	How do I iterate over two ranges in lockstep as pairs of corresponding elements, lazily, in C++?	std::ranges::zip_view
+symptom	How do I lazily generate a counting sequence of integers starting from a value, without filling a container, in C++?	std::ranges::iota_view
+symptom	How do I conditionally enable a function template overload only when a type trait holds, in C++?	std::enable_if
+symptom	What type do I store to resume or destroy a suspended coroutine manually in C++?	std::coroutine_handle
+symptom	How do I construct a unique_lock that does not lock the mutex yet, so I can lock it later, in C++?	std::defer_lock
+symptom	How do I construct the value inside an optional or variant in place from constructor arguments, without copying, in C++?	std::in_place
+symptom	What extent value do I use for a span whose number of elements is only known at runtime, in C++?	std::dynamic_extent
+symptom	How do I treat an iterator and sentinel pair as a single range object in C++?	std::ranges::subrange

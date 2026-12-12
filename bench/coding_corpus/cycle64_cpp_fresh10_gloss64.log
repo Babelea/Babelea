@@ -1,0 +1,18 @@
+budget=500
+coding-cpp-stdlib-v20.1.0: 14089 statements, 293908 statement tokens (o200k, titles excluded)
+coding-cpp-stdlib-v20.1.0-only store: facts=14089 active=14089 superseded=0 in 3.92s
+coding-cpp-stdlib-v20.1.0 queries / coding-cpp-stdlib-v20.1.0-only: gold reach 8/8 mean precision 0.156 owner precision 0.508 mean pack tokens 199 foreign facts 0/82 unrelated leaked 0/0
+  symptom: reach 8/8
+prod-only store: facts=20866 active=20701 superseded=165 in 1.82s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=34955 active=34790 superseded=165 in 6.39s
+coding-cpp-stdlib-v20.1.0 queries / full-mix: gold reach 7/8 mean precision 0.124 owner precision 0.457 mean pack tokens 203 foreign facts 0/84 unrelated leaked 0/0
+  symptom: reach 7/8
+  MISS [symptom] pack=8 tok=142 How do I lazily generate a counting sequence of integers starting from a value, without filling a container, in C++?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 151 foreign facts 0/206 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-cpp-stdlib-v20.1.0): removed=14089 facts=20866 active=20701
+PROD queries / after coding-cpp-stdlib-v20.1.0 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

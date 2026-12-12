@@ -24,6 +24,17 @@ aliases (`std::vector::push_back`, `vector::push_back`,
 `vector.push_back`, spaced form) are registered at atomize
 time (cycle-35 rule).
 
+Cycle 64 coverage fix (SPEC §12.64): forward-declared class
+templates whose parameter list or requires clause contains
+`=`/`(` (enable_if, coroutine_handle, subrange, zip_view,
+...), template variables (views::elements), brace-initialized
+constexpr objects (defer_lock, in_place, views::empty),
+initializer-parenthesized constants (dynamic_extent), and
+trailing-`unspecified` typedefs (unordered_set::node_type)
+were silently dropped; 76 subjects recovered, 16 junk
+subjects (template-parameter names, bare `unspecified`)
+removed. Hidden-friend functions remain emitted.
+
 Usage: cpp_atomize.py <libcxx-src> <out_dir> <version>
 """
 import hashlib
@@ -234,6 +245,27 @@ def parse_synopsis(patch, title, text):
                 access = "public" if kind_word in ("struct", "union") else "private"
                 scope.append(["class", name, access])
                 continue
+            # Brace-initialized variable (`inline constexpr
+            # defer_lock_t defer_lock{};`, cycle 64): the `{`
+            # token would otherwise swallow the declaration into
+            # an anonymous frame. A head ending in an identifier
+            # with a type/specifier before it, and no parameter
+            # list, is a variable; function definitions end in
+            # `)` and namespace/class heads matched above.
+            vm = re.search(rf"\b({IDENT})\s*$", head)
+            if (vm and scope and scope[-1][0] != "block"
+                    and not (scope[-1][0] == "class"
+                             and scope[-1][2] != "public")
+                    and "(" not in head and "=" not in head
+                    and len(head.split()) >= 2
+                    and not head.startswith(SKIP_PREFIX)
+                    and vm.group(1) not in ("struct", "class", "union",
+                                            "enum", "namespace",
+                                            "unspecified")):
+                subject = subject_for(scope, vm.group(1))
+                patch.emit(title, subject, "variable", head + "{}",
+                           owner_desc(scope), "deprecated" in head,
+                           "variables")
             # function body / initializer / enum body: anonymous frame
             scope.append(["block", "", "private"])
         elif tok == "}":
@@ -267,11 +299,23 @@ def handle_decl(patch, title, scope, decl_raw):
     decl = clean_decl(decl_raw)
     if not decl or len(decl) > 400:
         return
-    if decl.startswith(SKIP_PREFIX) or decl.startswith("template") and "(" not in decl and "class" not in decl and "struct" not in decl:
-        # bare template heads are attached to the next decl in the
-        # synopsis layout only when separated by ; -- rare; skip
-        if "(" not in decl:
+    if decl.startswith(("static_assert", "using namespace")):
+        return
+    if decl.startswith("friend "):
+        # Hidden-friend functions/operators are real written
+        # surface (`friend bool operator==(const path&, ...)`
+        # is written path::operator==); friend class/struct
+        # declarations name another scope and stay skipped.
+        decl = decl[len("friend "):]
+        if decl.startswith(("class ", "struct ", "union ", "enum ")):
             return
+    if decl.startswith("template") and not strip_template_params(decl).strip():
+        # bare template head separated from its declaration by ;
+        # in the synopsis layout -- rare; skip. A template head
+        # with a declaration after it (template variable, cycle
+        # 64: `template<size_t N> inline constexpr unspecified
+        # elements = unspecified`) is a real declaration.
+        return
     # using alias / typedef
     m = re.match(rf"(?:template\s*<.*>\s*)?using\s+({IDENT})\s*=\s*(?:[\w:]+::)?({IDENT})\s*<", decl)
     if m and scope[-1][0] == "ns":
@@ -287,8 +331,12 @@ def handle_decl(patch, title, scope, decl_raw):
     if tm and scope[-1][0] == "ns":
         ns = ".".join(ns_path(scope))
         patch.type_aliases.append((ns, tm.group(2), tm.group(1)))
-    m = re.match(rf"typedef\s+.*?\b({IDENT})\s*$", decl)
-    if m and "(" not in decl:
+    # Synopsis placeholder residue (`typedef unspecified
+    # node_type unspecified`, cycle 64): a trailing bare
+    # `unspecified` is not the declared name.
+    decl_np = re.sub(r"(?:\s+unspecified)+\s*$", "", decl)
+    m = re.match(rf"typedef\s+.*?\b({IDENT})\s*$", decl_np)
+    if m and "(" not in decl_np:
         subject = subject_for(scope, m.group(1))
         patch.emit(title, subject, "type alias", decl, owner_desc(scope),
                    deprecated, "aliases")
@@ -302,19 +350,30 @@ def handle_decl(patch, title, scope, decl_raw):
         patch.emit(title, subject, "concept", decl, owner_desc(scope),
                    deprecated, "types")
         return
-    # forward-declared class/struct/enum (no body): `class X;`
+    # forward-declared class/struct/enum (no body): `class X;`.
+    # Parentheses and `=` inside the template parameter list or
+    # a requires clause do not disqualify it (cycle 64:
+    # `template<class T = void> struct enable_if;`,
+    # `requires (!same_as<I, S> && copyable<I>) class
+    # common_iterator;` were dropped); the tail after the name
+    # must still be empty, `final`, or a base/underlying clause,
+    # which excludes elaborated uses in signatures and
+    # variables (`void f(class X*)`, `class X* p`).
     m = CLASS_RE.search(strip_template_params(decl))
-    if m and "(" not in decl and "=" not in decl:
-        # only if the class keyword is the declaration itself
+    if m and not decl.startswith(("using ", "typedef ", "return ")):
         tail = strip_template_params(decl)[m.end():].strip()
-        if tail in ("",) or tail.startswith(":"):
+        if tail in ("", "final") or tail.startswith(":"):
             subject = subject_for(scope, m.group(2))
             patch.emit(title, subject, m.group(1).split()[0], decl,
                        owner_desc(scope), deprecated, "types")
             return
-    # function / method / constructor / destructor / operator
-    fm = FUNC_NAME_RE.search(decl)
-    if fm and "=" not in decl[:fm.start()]:
+    # function / method / constructor / destructor / operator.
+    # The `=` guard reads the template-stripped body: a default
+    # template argument (`template<class U = T> optional
+    # &operator=(U&&)`, cycle 64) is not an initializer.
+    body = strip_template_params(decl)
+    fm = FUNC_NAME_RE.search(body)
+    if fm and "=" not in body[:fm.start()]:
         name = re.sub(r"\s+", "", fm.group(1)) if fm.group(1).startswith("operator") else fm.group(1)
         if name in ("if", "while", "for", "return", "sizeof", "alignof",
                     "noexcept", "decltype", "static_cast", "const_cast",
@@ -326,13 +385,27 @@ def handle_decl(patch, title, scope, decl_raw):
         patch.emit(title, subject, kind_word, decl, owner_desc(scope),
                    deprecated, "members" if in_class else "functions")
         return
-    # variable / constant: last identifier, no parens
-    if "(" not in decl:
-        m = re.search(rf"\b({IDENT})\s*(?:\[[^\]]*\])?\s*(?:=.*)?$", decl)
+    # variable / constant. Parentheses in the initializer do
+    # not disqualify it (cycle 64: `inline constexpr size_t
+    # dynamic_extent = numeric_limits<size_t>::max();`); the
+    # declared name is the identifier before the first `=`
+    # outside the template parameter list, else the last
+    # identifier after dropping trailing synopsis placeholder
+    # residue (`inline constexpr unspecified as_rvalue )
+    # unspecified`).
+    body = strip_template_params(decl)
+    if "(" not in body.split("=", 1)[0]:
+        if "=" in body:
+            m = re.search(rf"\b({IDENT})\s*(?:\[[^\]]*\])?\s*$",
+                          body.split("=", 1)[0])
+        else:
+            m = re.search(rf"\b({IDENT})\s*(?:\[[^\]]*\])?\s*$",
+                          re.sub(r"(?:\s*(?:unspecified|\)))+\s*$",
+                                 "", body))
         if m and not decl.startswith(("return", "extern \"C\"")):
             name = m.group(1)
             if name in ("int", "void", "bool", "char", "long", "unsigned",
-                        "size_t", "auto"):
+                        "size_t", "auto", "unspecified", "operator"):
                 return
             subject = subject_for(scope, name)
             patch.emit(title, subject, "variable", decl, owner_desc(scope),

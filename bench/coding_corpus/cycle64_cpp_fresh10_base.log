@@ -1,0 +1,33 @@
+budget=500
+coding-cpp-stdlib-v20.1.0: 13860 statements, 288038 statement tokens (o200k, titles excluded)
+coding-cpp-stdlib-v20.1.0-only store: facts=13860 active=13860 superseded=0 in 6.67s
+coding-cpp-stdlib-v20.1.0 queries / coding-cpp-stdlib-v20.1.0-only: gold reach 0/8 mean precision 0.000 owner precision 0.372 mean pack tokens 205 foreign facts 0/87 unrelated leaked 0/0
+  symptom: reach 0/8
+  MISS [symptom] pack=14 tok=280 How do I iterate over two ranges in lockstep as pairs of corresponding elements, lazily, in C++?
+  MISS [symptom] pack=8 tok=142 How do I lazily generate a counting sequence of integers starting from a value, without filling a container, in C++?
+  MISS [symptom] pack=13 tok=249 How do I conditionally enable a function template overload only when a type trait holds, in C++?
+  MISS [symptom] pack=16 tok=326 What type do I store to resume or destroy a suspended coroutine manually in C++?
+  MISS [symptom] pack=9 tok=168 How do I construct a unique_lock that does not lock the mutex yet, so I can lock it later, in C++?
+  MISS [symptom] pack=8 tok=143 How do I construct the value inside an optional or variant in place from constructor arguments, without copying, in C++?
+  MISS [symptom] pack=11 tok=192 What extent value do I use for a span whose number of elements is only known at runtime, in C++?
+  MISS [symptom] pack=8 tok=141 How do I treat an iterator and sentinel pair as a single range object in C++?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.82s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=34726 active=34561 superseded=165 in 4.73s
+coding-cpp-stdlib-v20.1.0 queries / full-mix: gold reach 0/8 mean precision 0.000 owner precision 0.363 mean pack tokens 199 foreign facts 0/85 unrelated leaked 0/0
+  symptom: reach 0/8
+  MISS [symptom] pack=14 tok=280 How do I iterate over two ranges in lockstep as pairs of corresponding elements, lazily, in C++?
+  MISS [symptom] pack=8 tok=142 How do I lazily generate a counting sequence of integers starting from a value, without filling a container, in C++?
+  MISS [symptom] pack=12 tok=230 How do I conditionally enable a function template overload only when a type trait holds, in C++?
+  MISS [symptom] pack=15 tok=297 What type do I store to resume or destroy a suspended coroutine manually in C++?
+  MISS [symptom] pack=9 tok=168 How do I construct a unique_lock that does not lock the mutex yet, so I can lock it later, in C++?
+  MISS [symptom] pack=8 tok=143 How do I construct the value inside an optional or variant in place from constructor arguments, without copying, in C++?
+  MISS [symptom] pack=11 tok=192 What extent value do I use for a span whose number of elements is only known at runtime, in C++?
+  MISS [symptom] pack=8 tok=141 How do I treat an iterator and sentinel pair as a single range object in C++?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 151 foreign facts 0/206 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-cpp-stdlib-v20.1.0): removed=13860 facts=20866 active=20701
+PROD queries / after coding-cpp-stdlib-v20.1.0 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)
