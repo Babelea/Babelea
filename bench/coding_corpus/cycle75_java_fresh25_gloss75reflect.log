@@ -1,0 +1,24 @@
+budget=500
+coding-java-std-v21-ga: 29817 statements, 636973 statement tokens (o200k, titles excluded)
+coding-java-std-v21-ga-only store: facts=29817 active=29817 superseded=0 in 4.14s
+coding-java-std-v21-ga queries / coding-java-std-v21-ga-only: gold reach 4/8 mean precision 0.066 owner precision 0.147 mean pack tokens 339 foreign facts 0/123 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=21 tok=491 Which Java class specifies the parameters of an elliptic curve over a prime field?
+  MISS [symptom] pack=23 tok=494 Which Java class specifies the hash and mask generation settings of an RSA PSS signature?
+  MISS [symptom] pack=7 tok=154 Which Java class represents a field of a class or interface at runtime through reflection?
+  MISS [symptom] pack=10 tok=199 Which Java class represents a method of a class or interface at runtime through reflection?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.03s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=50683 active=50518 superseded=165 in 7.25s
+coding-java-std-v21-ga queries / full-mix: gold reach 5/8 mean precision 0.062 owner precision 0.148 mean pack tokens 361 foreign facts 12/134 unrelated leaked 0/0
+  symptom: reach 5/8
+  MISS [symptom] pack=24 tok=492 Which Java class specifies the parameters of an elliptic curve over a prime field?
+  MISS [symptom] pack=9 tok=185 Which Java class represents a field of a class or interface at runtime through reflection?
+  MISS [symptom] pack=13 tok=251 Which Java class represents a method of a class or interface at runtime through reflection?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.982 owner precision 0.982 mean pack tokens 147 foreign facts 0/201 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-java-std-v21-ga): removed=29817 facts=20866 active=20701
+PROD queries / after coding-java-std-v21-ga removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

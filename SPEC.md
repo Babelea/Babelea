@@ -12123,3 +12123,202 @@ co-ingest decision with the updated materials (eight-patch
 full-mix 152/192, alone 170/192, coding-mix 150/192).
 (5) Reader A/B at large on HotpotQA after quota reset
 (§12.20). (6) LongMemEval for supersession.
+
+### 12.75 Cycle 75: Java security.spec + lang.reflect (anchored) class gloss adopted (68, fresh25 3/8 -> 5/8 combined form priced, in-set flip isolated to unanchored reflect wording; anchored form fresh27 1/8 -> 5/8, in-set flat), C arpa/telnet gloss adopted (172, fresh15 0/8 -> 8/8, in-set flat), nameser legacy NS_* split form adopted (85 of 213, fresh13 4/8 -> 5/8, in-set flat; T_*/plain forms flip in-set, not adopted), source-pack saturation priced and not adopted (0.9 coding-mix 150 -> 144, full-mix 152 -> 145, production identical), patch A/B auxiliary 106 -> 111/160 (2026-12-13)
+
+Roadmap: §12.74 next candidates (1) cf_r450 freeze after the
+auxiliary tier, (2) gloss expansion (Java util/concurrent
+bounded forms, security.spec 35, lang.reflect 33; C
+arpa/telnet 172, inttypes 155, nameser legacy half 213 split
+forms), (3) coding-mix tax (20) general mechanisms beyond
+purpose keying and floor scale, sealed fresh first. Sealed
+fresh sets before any variant was built (sha256 in
+`cycle75_fresh_seal.log`): `queries_java_fresh25.tsv` (8
+symptom inside java.security.spec/java.lang.reflect class
+level), `queries_c_fresh15.tsv` (8 symptom inside
+arpa/telnet.h), and for the library pricing
+`queries_java_fresh26.tsv`, `queries_c_fresh16.tsv`,
+`queries_cpp_fresh16.tsv` (8 symptom each inside
+already-glossed scopes); gold subjects verified present.
+`queries_java_fresh27.tsv` (8 symptom inside
+java.lang.reflect, subjects disjoint from fresh25) was sealed
+after the unanchored reflect form flipped the in-set and
+before either bounded reflect form was built. Bench
+additions: the query sets, `cycle75_audit.py` +
+`cycle75_audit.log` (mechanical enumeration),
+`cycle75_java_gloss.py`, `cycle75_java_reflect.py`,
+`cycle75_c_gloss.py`, `cycle75_nameser.py`, cycle-75 pricing
+logs and scripts, the adopted Java/C patches, and the synced
+patch A/B results/score. Library change: source-pack
+saturation env toggle in `src/pack.rs`, default unchanged
+(below). No push.
+
+**Patch A/B auxiliary tier.** 106 -> 111/160 rows at sync
+(hybrid1000 29 answered + 2 EMPTY); the Pi runner is alive,
+was not restarted, and TPD quota is still exhausted
+(200,000/200,000, 429 patient sleep), so the cf_r450 freeze
+(prepared §12.67, pin replication 40/40, sha256 recorded) was
+again not launched. Headline unchanged and complete: paired
+n=40, gpt-oss-20b, reasoning_effort low, temperature 0, EMPTY
+8 rows retained as failures, applies raw 0/40 vs 0/40, strict
+5/40 vs 1/40, gold contact 26/40 vs 24/40 (hybrid-pin vs
+code-pin); scored 101 rows total (auxiliary hybrid1000
+strict 3/29, gold 17/29). Resolved remains strict-applied,
+FAIL_TO_PASS only, PASS_TO_PASS unchecked (hybrid 1/5,
+code-pin 1/1); no resolved ranking claimed. No gold/test
+material ingested.
+
+**Gloss candidate enumeration (mechanical).**
+`cycle75_audit.py` recounts class-level subjects without a
+purpose fact by package/header after the cycle-74 adoptions.
+Java: java.util 110, java.util.concurrent 62,
+java.security.spec 35, java.lang.reflect 33,
+java.nio.channels 28, javax.crypto 27. C: elf 2,615,
+arpa/nameser 213 (the unadopted legacy half), arpa/telnet
+172, inttypes 155. The nameser legacy half splits by general
+prefix class into T_* record-type macros 79, NS_* macros 85,
+and plain legacy names 49. This cycle prices Java
+spec+reflect, C telnet, and the nameser legacy split forms;
+util/concurrent and its Optional.get flip remain, now with
+the anchored-wording form below as a candidate.
+
+**Java security.spec + lang.reflect gloss: spec form and
+anchored reflect form adopted (68), unanchored combined and
+reflect forms priced and not adopted.**
+`cycle75_java_gloss.py` appends one self-authored purpose
+fact per class-level subject without one in
+java.security.spec (35) + java.lang.reflect (33) = 68; no
+external text copied or consulted, OpenJDK prose still held.
+Pricing: sealed fresh25 3/8 -> 5/8 alone (precision 0.031 ->
+0.111) and 4/8 -> 5/8 prod mix, but in-set alone 22/24 ->
+18/24. Split pricing isolates the flip: the spec-only form
+(35) prices fresh25 4/8 (its targets 3/4; ECParameterSpec
+still misses) with in-set flat 22/24 alone at identical
+precision (0.148) and 22/24 prod mix; the reflect-only form
+(33) prices fresh25 4/8 with the full in-set flip (18/24
+alone, 22/24 prod mix) — single generic English subject
+names (Field, Method, Type) carry gloss wording that matches
+almost any Java query and crowds named/symptom packs. Two
+general bounded reflect forms were then priced on sealed
+fresh27 (base 1/8 alone and prod mix): compound-name only
+(23 subjects whose name has two or more capitalised parts,
+original wording) prices fresh27 1/8 -> 4/8 alone with
+in-set flat 22/24; domain-anchored wording (all 33, every
+line anchored on reflective-access vocabulary) prices
+fresh27 1/8 -> 5/8 alone (precision 0.009 -> 0.081) and
+1/8 -> 5/8 prod mix with in-set flat 22/24 alone and prod
+mix. The anchored form dominates and is adopted with the
+spec form: Java patch 29,784 -> 29,852 facts, glossed
+1,230 -> 1,298 of 13,115; production unchanged (15/16);
+removal exact. Claim scope: fresh25/fresh27 targets are
+inside the glossed scopes by construction, n=8 each; the
+adopted anchored form was not re-priced on fresh25 (its
+Field/Method targets may still miss); reader impact
+unpriced (quota).
+
+**C arpa/telnet gloss: adopted (172).**
+`cycle75_c_gloss.py` appends one self-authored purpose fact
+per arpa/telnet.h subject without one (172: option codes,
+commands and linemode special characters sharing one authored
+description per value across their TELOPT_/command/SLC_
+names, authentication/encryption subnegotiation constants,
+mode and flow-control bits, name tables); no external text
+copied or consulted. Pricing: sealed fresh15 0/8 -> 8/8
+alone (precision 0.000 -> 0.123) and 0/8 -> 8/8 prod mix;
+in-set flat 24/24 alone (precision 0.293 -> 0.278) and
+23/24 prod mix flat; production unchanged (15/16); removal
+exact. Adopted (with the nameser NS_* form below): C patch
+12,495 -> 12,752 facts, glossed 1,825 -> 2,082 of 9,075.
+Claim scope: fresh15 targets are inside the scope by
+construction, n=8; reader impact unpriced (quota).
+
+**Nameser legacy split forms: NS_* form adopted (85), T_*,
+plain and union forms priced and not adopted.**
+`cycle75_nameser.py` partitions the cycle-74 self-authored
+legacy gloss (213, in-set flip, §12.74) by general prefix
+class only. Pricing on sealed fresh13 (base 4/8 alone and
+prod mix, in-set 24/24 alone, 23/24 prod mix): the T_* form
+(79) prices fresh13 5/8 with in-set 23/24; the plain form
+(49) prices fresh13 6/8 with in-set 23/24; the NS_* form
+(85) prices fresh13 5/8 alone and prod mix (the NS_PACKETSZ
+target recovered) with in-set flat 24/24 alone (precision
+0.293 -> 0.288) and 23/24 prod mix flat; every pairwise
+union (t-ns 164, t-plain 128, ns-plain 134) prices fresh13
+6-7/8 with in-set 23/24. The flip therefore lives in the
+T_* and plain classes, not the NS_* class. By the standing
+rule (an in-set flip rejects the form), the NS_* form is
+adopted and the T_*/plain remainder (128) stays unglossed,
+priced. Combined adopted C check (telnet + NS_*): fresh13
+5/8, fresh15 8/8, in-set 24/24 alone (precision 0.285) and
+23/24 prod mix; production unchanged (15/16); removal
+exact. Claim scope: fresh13 targets are inside the scope by
+construction, n=8; reader impact unpriced (quota).
+
+**Source-pack saturation: priced, not adopted.** Same-binary
+env toggle (`BABELEA_PACK_SAT`, gain multiplied by
+f^(facts already selected from the same source pack), active
+only when the candidate set spans at least two source packs
+so single-patch and production-only packs are unchanged by
+construction; default 1.0): sealed fresh alone is identical
+at every scale (java26 7/8, c16 8/8, cpp16 7/8); prod-mix
+precision rises where reach is flat (java26 6/8, precision
+0.068 -> 0.124/0.164/0.185 at 0.9/0.85/0.8; c16 8/8,
+0.124 -> 0.144/0.160/0.160) but cpp16 prod-mix reach falls
+7/8 -> 6/8 at every scale (precision 0.097 -> 0.092). The
+eight-patch mixes at 0.9 decide against it: alone 170/192
+flat, coding-mix 150 -> 144 (Rust 18 -> 16, Python 17 ->
+14, Go 14 -> 12, C 17 -> 18), full-mix 152 -> 145,
+coding-mix tax 20 -> 26, production identical (15/16,
+0.981, foreign 0/204); removal exact. The gold patch's own
+repeated evidence is discounted along with the foreign band,
+so source diversity is the wrong axis at this granularity.
+0.85/0.8 were not priced on the mixes (fresh reach already
+falls at 0.9). Not adopted as default; the toggle stays for
+pricing, default behaviour byte-identical to cycle 74.
+Claim scope: fresh sets are symptom queries inside glossed
+scopes, n=8 each; reader impact unpriced (quota).
+
+**Eight-patch full mix, adopted forms** (206,621 facts with
+production, 185,755 coding): in-set alone 170/192 (TS 24,
+DOM 22, Rust 19, Python 19, Go 16, Java 22, C++ 24, C 24),
+coding-mix 150/192, full-mix 152/192 (TS 23, DOM 21, Rust
+18, Python 17, Go 15, Java 21, C++ 20, C 17); production
+identical (15/16, 0.981, foreign 0/204); patch removal
+exact in every mix, final counts equal prod-only. All
+patches remain available, not default co-ingest; default
+co-ingest remains a user decision, as do the HTML/CSS MDN
+CC-BY-SA license and the Java/C++ purpose-prose questions.
+
+**Invariants.** Test suite 127/127 (115+6+6) plus 12
+atomizer unit tests; probe, Japanese gate (relevant 30/30,
+leaks 0/24) and English production gate (leaks 0/10) logs
+byte-identical to §12.74; production gold 15/16 prod-only
+(0.991) and in the eight-patch full mix (0.981, foreign
+0/204); patch removal exact in every mix. Corpus totals:
+eight available coding patches (plus WebWorker and common
+core, also available), eight-patch coding mix 185,755
+facts, in-set alone 170/192, full-mix 152/192; common core
+148 topics / 671 facts; glossed C++ 958/5,029, Java
+1,298/13,115, C 2,082/9,075.
+
+**Next candidates**: (1) Launch the prepared cf_r450 freeze
+(40 cf rows against the completed pin control) once the
+auxiliary tier stops competing for quota; then reader
+impact of the symptom packs. (2) Gloss scope expansion
+continues (Java util 110 / concurrent 62 repriced with
+domain-anchored wording against their Optional.get flip,
+java.nio.channels 28, javax.crypto 27; C inttypes 155 and
+the nameser T_*/plain remainder 128 if an anchored or
+bounded form survives its in-set flip; self-authored, sealed
+fresh per tranche); the Python duplicated-purpose surface
+needs a form that survives pack-margin competition.
+(3) Coding-mix tax (20) general mechanisms beyond purpose
+keying, floor scale and source-pack saturation, sealed
+fresh first — candidate generation and saturation axes
+priced so far buy mix reach only at production or in-set
+cost, or lose it outright. (4) Coding corpus: HTML/CSS
+(MDN CC-BY-SA) license decision held; default co-ingest
+decision with the updated materials (eight-patch full-mix
+152/192, alone 170/192, coding-mix 150/192). (5) Reader A/B
+at large on HotpotQA after quota reset (§12.20).
+(6) LongMemEval for supersession.

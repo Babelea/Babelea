@@ -1,0 +1,8 @@
+symptom	Which Java interface decides whether a peer certificate chain can be trusted during a TLS handshake?	javax.net.ssl::TrustManager
+symptom	Which Java functional interface tests whether a value satisfies a condition and returns a boolean?	java.util.function::Predicate
+symptom	Which Java type is the entry point for a TLS protocol implementation that creates secure sockets?	javax.net.ssl::SSLContext
+symptom	Which Java functional interface produces a value without taking any argument?	java.util.function::Supplier
+symptom	Which Java class represents a TCP client socket connection to a remote host?	java.net::Socket
+symptom	Which Java class holds a cryptographic private key?	java.security::PrivateKey
+symptom	Which Java class computes a message digest hash of input bytes?	java.security::MessageDigest
+symptom	Which Java class represents a path in the file system?	java.nio.file::Path

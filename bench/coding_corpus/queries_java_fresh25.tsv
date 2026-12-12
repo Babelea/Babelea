@@ -1,0 +1,8 @@
+symptom	Which Java class holds the encoded bytes of an RSA public key in X.509 subject public key info format?	java.security.spec::X509EncodedKeySpec
+symptom	Which Java class holds the encoded bytes of a private key in PKCS #8 format?	java.security.spec::PKCS8EncodedKeySpec
+symptom	Which Java class specifies the parameters of an elliptic curve over a prime field?	java.security.spec::ECParameterSpec
+symptom	Which Java class specifies the hash and mask generation settings of an RSA PSS signature?	java.security.spec::PSSParameterSpec
+symptom	Which Java class represents a field of a class or interface at runtime through reflection?	java.lang.reflect::Field
+symptom	Which Java class represents a method of a class or interface at runtime through reflection?	java.lang.reflect::Method
+symptom	Which Java class creates dynamic proxy instances implementing interfaces at runtime?	java.lang.reflect::Proxy
+symptom	Which Java interface receives method calls dispatched through a dynamic proxy instance?	java.lang.reflect::InvocationHandler

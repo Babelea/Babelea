@@ -998,6 +998,42 @@ pub fn pack<T: Tokenizer>(
     };
     let mut source_counts: std::collections::HashMap<String, usize> =
         std::collections::HashMap::new();
+    // Cycle 75 source-pack saturation pricing toggle (SPEC
+    // §12.75): the coding-mix tax (alone 170/192, coding-mix
+    // 150/192 at cycle 74) is a co-ingest phenomenon — one
+    // foreign patch's template band can fill the pack ahead of
+    // the gold patch's evidence. `BABELEA_PACK_SAT=<f>`
+    // multiplies a candidate's gain by f^(facts already
+    // selected from the same source pack), but only when the
+    // candidate set spans at least two source packs: in a
+    // single-pack store the discount is a uniform global decay
+    // with no diversity to protect, so single-patch and
+    // production-only packs are unchanged by construction.
+    // Default 1.0 is the calibrated behaviour. Priced cycle 75
+    // and not adopted: sealed fresh prod-mix precision rose
+    // (java26 0.068 -> 0.124 at 0.9) but cpp16 reach fell
+    // 7/8 -> 6/8 at every scale, and the eight-patch mixes
+    // fell at 0.9 (coding-mix 150 -> 144, full-mix 152 -> 145,
+    // production identical) — the gold patch's own repeated
+    // evidence is discounted along with the foreign band.
+    let pack_sat: f64 = std::env::var("BABELEA_PACK_SAT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1.0);
+    let multi_pack = pack_sat < 1.0 && {
+        let mut packs = std::collections::HashSet::new();
+        for (id, _) in &candidates {
+            if let Some(f) = store.get(*id) {
+                packs.insert(f.source.pack.as_str());
+                if packs.len() >= 2 {
+                    break;
+                }
+            }
+        }
+        packs.len() >= 2
+    };
+    let mut pack_counts: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
     // Selected mention counts per entity surface (cycle 4
     // per-entity saturation / cap).
     let mut entity_counts: std::collections::HashMap<String, usize> =
@@ -1086,9 +1122,15 @@ pub fn pack<T: Tokenizer>(
             } else {
                 cfg.saturation
             };
+            let pack_n = if multi_pack {
+                pack_counts.get(&fact.source.pack).copied().unwrap_or(0)
+            } else {
+                0
+            };
             let gain = s
                 * eff_saturation.powi(n as i32)
-                * cfg.entity_saturation.powi(entity_n as i32);
+                * cfg.entity_saturation.powi(entity_n as i32)
+                * pack_sat.powi(pack_n as i32);
             if eff_marginal > 0.0
                 && gain < top_score * eff_marginal
                 && !(cfg.predicate_evidence_exempt && predicate_evidence.contains(id))
@@ -1119,6 +1161,9 @@ pub fn pack<T: Tokenizer>(
             }
         }
         *source_counts.entry(saturation_key(fact)).or_insert(0) += 1;
+        if multi_pack {
+            *pack_counts.entry(fact.source.pack.clone()).or_insert(0) += 1;
+        }
         let mut seen_entities = std::collections::HashSet::new();
         let count_entities =
             !(cfg.predicate_evidence_exempt && predicate_evidence.contains(&id));

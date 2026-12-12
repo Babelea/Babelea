@@ -1,0 +1,31 @@
+budget=500
+coding-java-std-v21-ga: 29819 statements, 637128 statement tokens (o200k, titles excluded)
+coding-java-std-v21-ga-only store: facts=29819 active=29819 superseded=0 in 9.11s
+coding-java-std-v21-ga queries / coding-java-std-v21-ga-only: gold reach 1/8 mean precision 0.009 owner precision 0.029 mean pack tokens 367 foreign facts 0/129 unrelated leaked 0/0
+  symptom: reach 1/8
+  MISS [symptom] pack=24 tok=497 Which Java class represents a constructor that can be invoked reflectively to create instances?
+  MISS [symptom] pack=17 tok=444 Which Java class decodes access modifier bits such as public static and final?
+  MISS [symptom] pack=9 tok=200 Which Java class represents one formal parameter of a method or constructor?
+  MISS [symptom] pack=21 tok=498 Which Java interface represents a type variable declared by a generic class or method?
+  MISS [symptom] pack=15 tok=316 Which Java interface marks elements whose runtime annotations can be read?
+  MISS [symptom] pack=20 tok=468 Which Java class is the base for suppressing access checks on reflected members?
+  MISS [symptom] pack=9 tok=211 Which Java class represents one component of a record class?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.39s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=50685 active=50520 superseded=165 in 7.53s
+coding-java-std-v21-ga queries / full-mix: gold reach 1/8 mean precision 0.010 owner precision 0.032 mean pack tokens 333 foreign facts 30/133 unrelated leaked 0/0
+  symptom: reach 1/8
+  MISS [symptom] pack=24 tok=488 Which Java class represents a constructor that can be invoked reflectively to create instances?
+  MISS [symptom] pack=18 tok=460 Which Java class decodes access modifier bits such as public static and final?
+  MISS [symptom] pack=11 tok=229 Which Java class represents one formal parameter of a method or constructor?
+  MISS [symptom] pack=22 tok=500 Which Java interface represents a type variable declared by a generic class or method?
+  MISS [symptom] pack=14 tok=278 Which Java interface marks elements whose runtime annotations can be read?
+  MISS [symptom] pack=25 tok=331 Which Java class is the base for suppressing access checks on reflected members?
+  MISS [symptom] pack=6 tok=111 Which Java class represents one component of a record class?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.982 owner precision 0.982 mean pack tokens 147 foreign facts 0/201 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-java-std-v21-ga): removed=29819 facts=20866 active=20701
+PROD queries / after coding-java-std-v21-ga removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

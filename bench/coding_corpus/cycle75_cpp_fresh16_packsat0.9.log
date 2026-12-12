@@ -1,0 +1,20 @@
+budget=500
+coding-cpp-stdlib-v20.1.0: 14351 statements, 299185 statement tokens (o200k, titles excluded)
+coding-cpp-stdlib-v20.1.0-only store: facts=14351 active=14351 superseded=0 in 3.44s
+coding-cpp-stdlib-v20.1.0 queries / coding-cpp-stdlib-v20.1.0-only: gold reach 7/8 mean precision 0.154 owner precision 0.738 mean pack tokens 332 foreign facts 0/117 unrelated leaked 0/0
+  symptom: reach 7/8
+  MISS [symptom] pack=20 tok=493 Which C++ class template manages a heap object with exclusive ownership?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.93s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=35217 active=35052 superseded=165 in 4.63s
+coding-cpp-stdlib-v20.1.0 queries / full-mix: gold reach 6/8 mean precision 0.092 owner precision 0.771 mean pack tokens 388 foreign facts 1/139 unrelated leaked 0/0
+  symptom: reach 6/8
+  MISS [symptom] pack=7 tok=123 Which C++ class template is an ordered associative container mapping keys to values?
+  MISS [symptom] pack=18 tok=486 Which C++ class template manages a heap object with exclusive ownership?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 151 foreign facts 0/206 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-cpp-stdlib-v20.1.0): removed=14351 facts=20866 active=20701
+PROD queries / after coding-cpp-stdlib-v20.1.0 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

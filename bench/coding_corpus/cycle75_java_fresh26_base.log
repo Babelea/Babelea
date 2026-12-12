@@ -1,0 +1,20 @@
+budget=500
+coding-java-std-v21-ga: 29784 statements, 636382 statement tokens (o200k, titles excluded)
+coding-java-std-v21-ga-only store: facts=29784 active=29784 superseded=0 in 5.74s
+coding-java-std-v21-ga queries / coding-java-std-v21-ga-only: gold reach 7/8 mean precision 0.076 owner precision 0.260 mean pack tokens 413 foreign facts 0/145 unrelated leaked 0/0
+  symptom: reach 7/8
+  MISS [symptom] pack=20 tok=481 Which Java class holds a cryptographic private key?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.83s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=50650 active=50485 superseded=165 in 5.28s
+coding-java-std-v21-ga queries / full-mix: gold reach 6/8 mean precision 0.068 owner precision 0.223 mean pack tokens 379 foreign facts 23/148 unrelated leaked 0/0
+  symptom: reach 6/8
+  MISS [symptom] pack=14 tok=174 Which Java functional interface produces a value without taking any argument?
+  MISS [symptom] pack=21 tok=495 Which Java class holds a cryptographic private key?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.982 owner precision 0.982 mean pack tokens 147 foreign facts 0/201 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-java-std-v21-ga): removed=29784 facts=20866 active=20701
+PROD queries / after coding-java-std-v21-ga removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

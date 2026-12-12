@@ -1,0 +1,23 @@
+budget=500
+coding-java-std-v21-ga: 29852 statements, 637694 statement tokens (o200k, titles excluded)
+coding-java-std-v21-ga-only store: facts=29852 active=29852 superseded=0 in 8.56s
+coding-java-std-v21-ga queries / coding-java-std-v21-ga-only: gold reach 5/8 mean precision 0.081 owner precision 0.119 mean pack tokens 324 foreign facts 0/116 unrelated leaked 0/0
+  symptom: reach 5/8
+  MISS [symptom] pack=10 tok=218 Which Java class represents one formal parameter of a method or constructor?
+  MISS [symptom] pack=15 tok=316 Which Java interface marks elements whose runtime annotations can be read?
+  MISS [symptom] pack=9 tok=211 Which Java class represents one component of a record class?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.27s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=50718 active=50553 superseded=165 in 10.10s
+coding-java-std-v21-ga queries / full-mix: gold reach 5/8 mean precision 0.055 owner precision 0.090 mean pack tokens 312 foreign facts 16/117 unrelated leaked 0/0
+  symptom: reach 5/8
+  MISS [symptom] pack=12 tok=247 Which Java class represents one formal parameter of a method or constructor?
+  MISS [symptom] pack=14 tok=278 Which Java interface marks elements whose runtime annotations can be read?
+  MISS [symptom] pack=6 tok=111 Which Java class represents one component of a record class?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.982 owner precision 0.982 mean pack tokens 147 foreign facts 0/201 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-java-std-v21-ga): removed=29852 facts=20866 active=20701
+PROD queries / after coding-java-std-v21-ga removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

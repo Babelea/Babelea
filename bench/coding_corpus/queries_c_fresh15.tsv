@@ -1,0 +1,8 @@
+symptom	Which C macro is the telnet interpret as command escape byte that introduces a command sequence?	arpa::telnet::IAC
+symptom	Which C macro is the telnet option negotiation byte meaning the sender wants to enable an option?	arpa::telnet::WILL
+symptom	Which C macro is the telnet option code for negotiating the terminal window size?	arpa::telnet::TELOPT_NAWS
+symptom	Which C macro is the telnet option code for echoing input back to the sender?	arpa::telnet::TELOPT_ECHO
+symptom	Which C macro is the telnet command asking the other end to interrupt the running process?	arpa::telnet::IP
+symptom	Which C macro is the telnet command that checks whether the other end is still there?	arpa::telnet::AYT
+symptom	Which C macro is the telnet option code for suppressing the go ahead signal?	arpa::telnet::TELOPT_SGA
+symptom	Which C macro is the telnet option code for exchanging the terminal type name?	arpa::telnet::TELOPT_TTYPE
