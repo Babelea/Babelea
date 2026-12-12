@@ -1,0 +1,35 @@
+budget=500
+coding-java-std-v21-ga: 29192 statements, 624952 statement tokens (o200k, titles excluded)
+coding-java-std-v21-ga-only store: facts=29192 active=29192 superseded=0 in 8.74s
+coding-java-std-v21-ga queries / coding-java-std-v21-ga-only: gold reach 0/8 mean precision 0.000 owner precision 0.365 mean pack tokens 394 foreign facts 0/148 unrelated leaked 0/0
+  named: reach 0/4
+  symptom: reach 0/4
+  MISS [symptom] pack=15 tok=308 Which java.lang.reflect.AccessFlag constant represents the annotation access flag of a class file in Java?
+  MISS [symptom] pack=14 tok=298 Which java.lang.reflect.AccessFlag constant represents the enum access flag of a class file in Java?
+  MISS [symptom] pack=18 tok=384 Which java.lang.reflect.AccessFlag constant represents a mandated formal parameter flag in Java?
+  MISS [symptom] pack=16 tok=332 Which java.lang.reflect.AccessFlag constant represents the module access flag of a class file in Java?
+  MISS [named] pack=21 tok=450 What does java.lang.reflect.AccessFlag.ANNOTATION represent in Java reflection?
+  MISS [named] pack=18 tok=388 What does java.lang.reflect.AccessFlag.ENUM represent in Java reflection?
+  MISS [named] pack=23 tok=499 What does java.lang.reflect.AccessFlag.MANDATED represent in Java reflection?
+  MISS [named] pack=23 tok=490 What does java.lang.reflect.AccessFlag.MODULE represent in Java reflection?
+prod-only store: facts=20866 active=20701 superseded=165 in 2.48s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=50058 active=49893 superseded=165 in 12.79s
+coding-java-std-v21-ga queries / full-mix: gold reach 0/8 mean precision 0.000 owner precision 0.383 mean pack tokens 388 foreign facts 3/148 unrelated leaked 0/0
+  named: reach 0/4
+  symptom: reach 0/4
+  MISS [symptom] pack=13 tok=265 Which java.lang.reflect.AccessFlag constant represents the annotation access flag of a class file in Java?
+  MISS [symptom] pack=14 tok=298 Which java.lang.reflect.AccessFlag constant represents the enum access flag of a class file in Java?
+  MISS [symptom] pack=19 tok=408 Which java.lang.reflect.AccessFlag constant represents a mandated formal parameter flag in Java?
+  MISS [symptom] pack=14 tok=293 Which java.lang.reflect.AccessFlag constant represents the module access flag of a class file in Java?
+  MISS [named] pack=23 tok=474 What does java.lang.reflect.AccessFlag.ANNOTATION represent in Java reflection?
+  MISS [named] pack=18 tok=388 What does java.lang.reflect.AccessFlag.ENUM represent in Java reflection?
+  MISS [named] pack=23 tok=491 What does java.lang.reflect.AccessFlag.MANDATED represent in Java reflection?
+  MISS [named] pack=24 tok=490 What does java.lang.reflect.AccessFlag.MODULE represent in Java reflection?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.982 owner precision 0.982 mean pack tokens 147 foreign facts 0/201 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-java-std-v21-ga): removed=29192 facts=20866 active=20701
+PROD queries / after coding-java-std-v21-ga removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

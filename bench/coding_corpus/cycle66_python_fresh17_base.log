@@ -1,0 +1,25 @@
+budget=500
+coding-python-stdlib-v3.12: 51274 statements, 1078157 statement tokens (o200k, titles excluded)
+coding-python-stdlib-v3.12-only store: facts=51274 active=51274 superseded=0 in 47.42s
+coding-python-stdlib-v3.12 queries / coding-python-stdlib-v3.12-only: gold reach 4/8 mean precision 0.066 owner precision 0.208 mean pack tokens 470 foreign facts 0/147 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=23 tok=488 Which ssl.VerifyMode member makes a TLS server require and validate a client certificate in Python?
+  MISS [symptom] pack=20 tok=491 Which ssl.Options flag disables the old SSL version 3 protocol on a TLS context in Python?
+  MISS [symptom] pack=14 tok=338 Which ssl.TLSVersion member sets the lowest TLS version a context will accept in Python?
+  MISS [symptom] pack=22 tok=492 Which ssl.AlertDescription member reports that the peer certificate has expired during a TLS handshake in Python?
+prod-only store: facts=20866 active=20701 superseded=165 in 6.69s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=72140 active=71975 superseded=165 in 40.70s
+coding-python-stdlib-v3.12 queries / full-mix: gold reach 4/8 mean precision 0.071 owner precision 0.209 mean pack tokens 440 foreign facts 11/154 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=23 tok=494 Which ssl.VerifyMode member makes a TLS server require and validate a client certificate in Python?
+  MISS [symptom] pack=19 tok=460 Which ssl.Options flag disables the old SSL version 3 protocol on a TLS context in Python?
+  MISS [symptom] pack=12 tok=200 Which ssl.TLSVersion member sets the lowest TLS version a context will accept in Python?
+  MISS [symptom] pack=23 tok=500 Which ssl.AlertDescription member reports that the peer certificate has expired during a TLS handshake in Python?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.982 owner precision 0.982 mean pack tokens 148 foreign facts 0/202 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-python-stdlib-v3.12): removed=51274 facts=20866 active=20701
+PROD queries / after coding-python-stdlib-v3.12 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

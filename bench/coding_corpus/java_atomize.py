@@ -245,9 +245,22 @@ def handle_decl(patch, head, term, stack, pkg, title):
         # depth; the region ends at the first member declaration
         # (modifier-led or type-led head), which falls through.
         first = re.sub(r"^(?:@[\w.]+(?:\([^)]*\))?\s*)+", "", head)
-        if first.split() and (first.split()[0] in MODS
-                              or TYPE_RE.match(head)
-                              or TYPE_RE.match(first)):
+        # Cycle 66: a switch label inside a constant class body
+        # (AccessFlag.SYNTHETIC's `default -> ...`) is a body
+        # fragment, not a member declaration; `default` is in
+        # MODS for interface default methods, so the label form
+        # closed the constants region and dropped every later
+        # constant (ANNOTATION/ENUM/MANDATED/MODULE). Keyword-led
+        # heads never start a member declaration, and a
+        # `default ->`/`default :` head is a label, not a
+        # default method.
+        body_fragment = bool(first.split()) and (
+            first.split()[0] in KEYWORDS - {"default"}
+            or re.match(r"default\s*(?:->|:)", first))
+        if first.split() and not body_fragment and (
+                first.split()[0] in MODS
+                or TYPE_RE.match(head)
+                or TYPE_RE.match(first)):
             stack[-1] = parent[:5] + (False,)
         else:
             parts = [p for p in (p.strip().lstrip(")},").strip()

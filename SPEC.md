@@ -10674,3 +10674,161 @@ default co-ingest decision with the updated materials
 (eight-patch full-mix 145/192, alone 162/192, coding-mix
 144/192). (4) Reader A/B at large on HotpotQA after quota
 reset (§12.20). (5) LongMemEval for supersession.
+
+### 12.66 Cycle 66: Python recovered-member inherited alias adopted (fresh16 declaring reach 3/8 -> 8/8, in-set flat; trans2 non-idempotency diagnosed as private-owner registration), Java switch-label enum-region fix adopted (+4 AccessFlag constants, fresh13 0/8 -> 6/8 coverage, 8/8 with bounded gloss 4), Python ssl/http recovered-enum gloss adopted (143, fresh17 4/8 -> 7/8, in-set flat); patch A/B 76/160 -> 79/160, paired n=39 (2026-12-12)
+
+Roadmap: §12.65 next candidates (2) Python inherited-alias
+registration for the 615 recovered members priced as its own
+form, the recorded Java AccessFlag residue, and gloss scope
+expansion (Python ssl/http tranche), plus (1) patch A/B quota.
+Sealed fresh sets before any variant was built (sha256 in
+`cycle66_fresh_seal.log`): `queries_python_fresh16.tsv` +
+`queries_python_fresh16_decl.tsv` (8 named written-owner
+queries for recovered members: 4 direct, 3 depth-2, 1 depth-3;
+declaring gold), `queries_java_fresh13.tsv` (4 symptom + 4
+named over the 4 unrecovered AccessFlag constants), and
+`queries_python_fresh17.tsv` (8 symptom inside the ssl/http
+gloss scope). No library change. Bench additions: the query
+sets, `cycle66_python_recalias.py`, `cycle66_java_gloss.py`,
+`cycle66_python_gloss.py`, the `java_atomize.py` switch-label
+fix, cycle-66 pricing logs, `cycle66_run.sh`, the adopted
+Python/Java patches, and the synced patch A/B results/score.
+No push.
+
+**Patch A/B progress.** 76/160 -> 79/160 rows: the Pi runner
+is alive, was not restarted, and TPD quota is still saturated
+(429 patient sleeps, last observed roughly 27 minutes), so the
+headline keeps trickling and the symptom-pack reader
+measurement stays deferred rather than competing with it.
+Headline paired n=39 (EMPTY rows counted as recorded
+failures, eight in total, one new this cycle): applies raw
+0/39 vs 0/39, strict 5/39 vs 1/39, gold contact 25/39 vs
+23/39 (hybrid-pin vs code-pin); scored 71. No ranking claim
+at this n. 1 headline row remains of 80 (hybrid-pin complete
+at 40, code-pin 39); the cf_r450 freeze (§12.29) preparation
+waits on headline completion. Resolved remains
+FAIL_TO_PASS-only on the venv-feasible slice with
+PASS_TO_PASS unchecked (§12.23 deviation; django-12155 the
+one pass); no gold/test material ingested.
+
+**Python recovered-member inherited alias: adopted
+(adopted-rules form).** Diagnosis first: re-running the
+cycle-53 trans2 script on the adopted pre-66 patch adds 538
+alias entries (278 unique), all declaring on private owners
+(_io._IOBase/_BufferedIOBase/_TextIOBase/_RawIOBase,
+email._policybase._PolicyBase) -- trans2 has no private-owner
+exclusion, while the adopted form registers private-module
+members only under cycle-55 leaf/nearest/public-child
+selection. The non-idempotency is unrelated to the recovered
+members. `cycle66_python_recalias.py` therefore prices a
+delta restricted to the 615 recovered declaring subjects:
+nearest declaring ancestor overall wins (recovered or not),
+distance 1-2 for any child (cycle-51/53 rules), distance >=3
+only for public leaf children with a public module declaring
+owner (cycle-56 depth3-leaf rule), dotted + spaced alias
+forms, facts unchanged. Population: 1,261 child-member pairs
+over 124 children (d1 225, d2 269, d3+ 767; tkinter.Misc 475,
+Grid 188, Pack 186, Place 126, Wm 124, the rest small --
+most recovered subjects are enum members with no subclasses),
++5,242 alias entries. Sealed fresh16 declaring reach 3/8 ->
+8/8 alone (precision 0.040 -> 0.138) and 8/8 in prod mix
+(0.136). In-set flat: 18/24 alone (0.151, identical miss
+set) and 17/24 prod mix (0.140), production unchanged
+(15/16, 0.982, foreign 0/202); removal exact. The leaf-only
+ablation (872 pairs, +3,494 entries) also prices fresh16 8/8
+(0.143/0.141) with in-set identical, but drops the Wm and
+encodings.Codec registrations; the adopted-rules form is
+adopted for consistency with the registration rules every
+other member already follows, at no measured cost. Claim
+scope: fresh16 targets are inside the recovered scope by
+construction, n=8; this prices written-owner reach, not
+reader impact (quota).
+
+**Java switch-label enum-region fix: adopted (+4 subjects,
+bounded gloss 4).** Root cause of the recorded AccessFlag
+residue, found by tracing the parser, not by name list: the
+constants-region close rule treated a modifier-led head as
+the first member declaration, and `default` is in MODS for
+interface default methods -- so the switch label
+`default -> Location.EMPTY_SET` inside
+AccessFlag.SYNTHETIC's anonymous-class body closed the
+constants region and dropped every later constant
+(ANNOTATION/ENUM/MANDATED and also MODULE; §12.65's
+"17 of 20" undercounted, the enum has 23 constants, 19 were
+present). A population audit over java.base found exactly
+one such region-close head (the other two modifier-led
+closes, IsoFields.Field and Locale.IsoCountryCode, are real
+member declarations). Fix in `java_atomize.py`: keyword-led
+heads and `default ->`/`default :` label heads are body
+fragments and never close the region. Regenerated base vs
+cycle-65 base: +4 subjects, -0, facts 28,550 -> 28,554; the
+split-alias and 47/48/57/60/62 gloss chain re-applies
+unchanged (verified byte-identical on the cycle-65 base
+before the fix). Coverage alone prices fresh13 0/8 -> 6/8
+alone and prod mix (ENUM misses both forms, the bare word
+matches the whole enum surface); in-set flat 22/24 alone
+(0.154) and 22/24 prod mix (0.122). Bounded gloss
+(`cycle66_java_gloss.py`, 4 self-authored purpose facts,
+scope exactly the recovered constants) prices fresh13 8/8
+alone (0.097) and 8/8 prod mix (0.097). Adopted: Java patch
+29,192 -> 29,200 facts, subjects 13,111 -> 13,115, glossed
+642 -> 646 of 13,115. Claim scope: fresh13 is 8 queries over
+4 subjects inside the recovered scope by construction.
+
+**Python ssl/http recovered-enum gloss: adopted (143).**
+`cycle66_python_gloss.py` appends one self-authored
+member-specific purpose fact per recovered enum member of
+http.HTTPMethod (9), http.HTTPStatus (62),
+ssl.AlertDescription (27), ssl.Options (17), ssl.Purpose
+(2), ssl.SSLErrorNumber (9), ssl.TLSVersion (7),
+ssl.VerifyFlags (7), ssl.VerifyMode (3); no external text
+copied or consulted, scope stated in the script. Their
+existing purpose fact is the enum class docstring, identical
+for every member. Sealed fresh17 prices 4/8 -> 7/8 alone
+(precision 0.066 -> 0.203) and 7/8 in prod mix (0.071 ->
+0.276); the remaining miss is CERT_REQUIRED in both. In-set
+flat: 18/24 alone (0.151 -> 0.152) and 17/24 prod mix
+(0.140 -> 0.139); production unchanged (15/16, 0.982,
+foreign 0/202); removal exact. Adopted on the recalias66
+form: Python patch 51,274 -> 51,417 facts. Claim scope:
+fresh17 targets are inside the glossed scope by
+construction, n=8; dilution cost measured flat on in-set,
+reader impact unpriced (quota).
+
+**Eight-patch full mix, adopted forms** (204,649 facts with
+production, 183,783 coding): in-set alone 162/192 flat
+(TS 24, DOM 21, Rust 19, Python 18, Go 16, Java 22, C++ 19,
+C 23), coding-mix 144/192 flat, full-mix 145/192 flat
+(TS 23, DOM 21, Rust 18, Python 15, Go 16, Java 21, C++ 15,
+C 16); production identical (15/16, 0.981, foreign 0/203);
+patch removal exact in every mix, final counts equal
+prod-only. All patches remain available, not default
+co-ingest; if default co-ingest is ever adopted, the mix
+trade needs re-pricing at that budget (§12.56).
+
+**Invariants.** Library source unchanged. Test suite
+127/127 (115+6+6) plus 12 atomizer unit tests; probe,
+Japanese gate (relevant 30/30, leaks 0/24) and English
+production gate (leaks 0/10) logs byte-identical to §12.65;
+production gold 15/16 prod-only (0.991) and in the
+eight-patch full mix (0.981, foreign 0/203); patch removal
+exact in every mix. Corpus totals: eight available coding
+patches (plus WebWorker and common core, also available),
+eight-patch coding mix 183,783 facts, in-set alone 162/192,
+full-mix 145/192; common core 148 topics / 671 facts;
+glossed C++ 792/4,985, Java 646/13,115, C 1,043/9,075.
+
+**Next candidates**: (1) Patch A/B headline completion as
+quota trickles (1 headline row remains of 80; EMPTY rows
+stay recorded failures); then the cf_r450 freeze (§12.29),
+and reader impact of the symptom packs. (2) Gloss scope
+expansion continues (Java stream/time/io remainder and the
+128 recovered deprecated surface, C++ locale/regex/format
+remainder, Python tkinter.EventType and socket long-tail
+recovered members, C nameser/tcp enum long tail;
+self-authored, sealed fresh per tranche). (3) Coding
+corpus: HTML/CSS (MDN CC-BY-SA) license decision held;
+default co-ingest decision with the updated materials
+(eight-patch full-mix 145/192, alone 162/192, coding-mix
+144/192). (4) Reader A/B at large on HotpotQA after quota
+reset (§12.20). (5) LongMemEval for supersession.

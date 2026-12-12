@@ -1,0 +1,8 @@
+symptom	Which java.lang.reflect.AccessFlag constant represents the annotation access flag of a class file in Java?	java.lang.reflect.AccessFlag::ANNOTATION
+symptom	Which java.lang.reflect.AccessFlag constant represents the enum access flag of a class file in Java?	java.lang.reflect.AccessFlag::ENUM
+symptom	Which java.lang.reflect.AccessFlag constant represents a mandated formal parameter flag in Java?	java.lang.reflect.AccessFlag::MANDATED
+symptom	Which java.lang.reflect.AccessFlag constant represents the module access flag of a class file in Java?	java.lang.reflect.AccessFlag::MODULE
+named	What does java.lang.reflect.AccessFlag.ANNOTATION represent in Java reflection?	java.lang.reflect.AccessFlag::ANNOTATION
+named	What does java.lang.reflect.AccessFlag.ENUM represent in Java reflection?	java.lang.reflect.AccessFlag::ENUM
+named	What does java.lang.reflect.AccessFlag.MANDATED represent in Java reflection?	java.lang.reflect.AccessFlag::MANDATED
+named	What does java.lang.reflect.AccessFlag.MODULE represent in Java reflection?	java.lang.reflect.AccessFlag::MODULE
