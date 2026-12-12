@@ -249,7 +249,7 @@ fn measure(
 ) -> Row {
     let qt = tok.encode_text(query);
     let cq = content_query_tokens(tok, &qt);
-    let (scored, _seeds) = candidates_for_query(store, index, tok, query, &[], 64);
+    let (scored, _seeds) = candidates_for_query(store, index, tok, query, &[], cand_k());
     let mut best = (0.0f64, 0usize, false, Vec::new());
     let mut best_qualifying = 0.0f64;
     let mut predicate_word = false;
@@ -320,6 +320,15 @@ fn summary(label: &str, rows: &[Row]) {
         quals[quals.len() / 2],
         quals.last().copied().unwrap_or(0.0),
     );
+}
+
+fn cand_k() -> usize {
+    // Bench-side pricing knob (cycle 68): CAND_K env, default 64
+    // (the library caller default); no library behavior change.
+    std::env::var("CAND_K")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(64)
 }
 
 fn main() {
@@ -445,7 +454,7 @@ fn main() {
     }
 
     if let Some(q) = args.get(2) {
-        let (scored, seeds) = candidates_for_query(&store, &index, &tok, q, &[], 64);
+        let (scored, seeds) = candidates_for_query(&store, &index, &tok, q, &[], cand_k());
         println!("\nDEBUG {q} seeds={seeds} candidates={}", scored.len());
         for (i, (id, s)) in scored.iter().take(25).enumerate() {
             let f = store.get(*id).unwrap();

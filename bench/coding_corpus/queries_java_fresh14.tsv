@@ -1,0 +1,8 @@
+symptom	How do I collect stream elements into a map keyed by a classifier function in Java?	java.util.stream.Collectors::toMap
+symptom	Which collector counts how many elements are in a stream in Java?	java.util.stream.Collectors::counting
+symptom	How do I split stream elements into two groups by a true false predicate in Java?	java.util.stream.Collectors::partitioningBy
+symptom	Which collector adds up integer values extracted from stream elements in Java?	java.util.stream.Collectors::summingInt
+symptom	How do I collect stream elements into an unmodifiable list in Java?	java.util.stream.Collectors::toUnmodifiableList
+symptom	Which collector finds the largest stream element according to a comparator in Java?	java.util.stream.Collectors::maxBy
+symptom	How do I compute the average of double values from stream elements in Java?	java.util.stream.Collectors::averagingDouble
+symptom	Which collector transforms each element before passing it to a downstream collector in Java?	java.util.stream.Collectors::mapping

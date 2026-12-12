@@ -1,0 +1,4 @@
+named	What does String.strip remove in Java?	java.lang.String::strip
+symptom	How do I read one line of text from a buffered reader in Java?	java.io.BufferedReader::readLine
+symptom	Which method returns the number of elements in a stream in Java?	java.util.stream.Stream::count
+constraint	Does Files.exists follow symbolic links by default in Java?	java.nio.file.Files::exists

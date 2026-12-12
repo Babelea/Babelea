@@ -1,0 +1,4 @@
+named	What does Vec::pop return when the vector is empty?	Vec::pop
+symptom	How do I read a whole text file into a string in Rust?	fs::read_to_string
+symptom	Which iterator adapter keeps only elements matching a predicate in Rust?	Iterator::filter
+constraint	Does HashMap::entry insert a value by itself in Rust?	HashMap::entry

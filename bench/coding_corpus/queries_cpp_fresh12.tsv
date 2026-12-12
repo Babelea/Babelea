@@ -1,0 +1,8 @@
+symptom	How do I build a string with brace placeholders filled by values in C++?	std::format
+symptom	How do I write formatted text directly to standard output with placeholders in C++?	std::print
+symptom	How do I write formatted text followed by a newline to standard output in C++?	std::println
+symptom	Which type lets a thread check whether cancellation was requested in C++?	std::stop_token
+symptom	Which object requests cancellation of work observed through a stop token in C++?	std::stop_source
+symptom	Which execution policy runs a parallel algorithm on multiple threads in C++?	std::execution::par
+symptom	Which type customizes how a value is rendered by std::format in C++?	std::formatter
+symptom	How do I format values using a runtime format string and prepackaged arguments in C++?	std::vformat

@@ -1,0 +1,4 @@
+named	What does OrderedDict.setdefault do when the key is already present?	collections.OrderedDict::setdefault
+symptom	How do I iterate over pairs of consecutive elements in Python?	itertools::pairwise
+symptom	How do I get the median of a list of numbers in Python?	statistics::median
+constraint	Does list.sort return a new list or sort in place in Python?	list::sort

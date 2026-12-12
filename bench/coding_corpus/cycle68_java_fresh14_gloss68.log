@@ -1,0 +1,17 @@
+budget=500
+coding-java-std-v21-ga: 29226 statements, 625744 statement tokens (o200k, titles excluded)
+coding-java-std-v21-ga-only store: facts=29226 active=29226 superseded=0 in 16.19s
+coding-java-std-v21-ga queries / coding-java-std-v21-ga-only: gold reach 8/8 mean precision 0.192 owner precision 0.443 mean pack tokens 306 foreign facts 0/111 unrelated leaked 0/0
+  symptom: reach 8/8
+prod-only store: facts=20866 active=20701 superseded=165 in 6.01s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=50092 active=49927 superseded=165 in 24.69s
+coding-java-std-v21-ga queries / full-mix: gold reach 8/8 mean precision 0.134 owner precision 0.283 mean pack tokens 249 foreign facts 38/110 unrelated leaked 0/0
+  symptom: reach 8/8
+PROD queries / full-mix: gold reach 15/16 mean precision 0.982 owner precision 0.982 mean pack tokens 147 foreign facts 0/201 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-java-std-v21-ga): removed=29226 facts=20866 active=20701
+PROD queries / after coding-java-std-v21-ga removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

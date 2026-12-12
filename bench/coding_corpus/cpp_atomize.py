@@ -24,6 +24,17 @@ aliases (`std::vector::push_back`, `vector::push_back`,
 `vector.push_back`, spaced form) are registered at atomize
 time (cycle-35 rule).
 
+Cycle 68 coverage fix (SPEC §12.68): four headers
+(execution, format, print, stop_token) carry their synopsis
+in a /* */ block that never says the word "synopsis", so the
+block selector dropped them whole -- std::format, std::print
+(ostream overload only), std::stop_token and
+std::execution::par had no subjects. A block is now also a
+synopsis when it opens with a namespace std declaration and
+carries declarations; a population audit over all 124 headers
+found exactly those four unparsed namespace blocks and no
+others, so no previously parsed header changes.
+
 Cycle 64 coverage fix (SPEC §12.64): forward-declared class
 templates whose parameter list or requires clause contains
 `=`/`(` (enable_if, coroutine_handle, subrange, zip_view,
@@ -236,6 +247,14 @@ def parse_synopsis(patch, title, text):
             if m and not head.rstrip().endswith("="):
                 kind_word = m.group(1).split()[0]
                 name = m.group(2)
+                # Hyphenated exposition-only class names
+                # (runtime-format-string, range-default-formatter,
+                # cycle 68) are not written surface; the frame is
+                # private so their members stay suppressed too.
+                if strip_template_params(head)[m.end():].lstrip(
+                        ).startswith("-"):
+                    scope.append(["class", name, "exposition"])
+                    continue
                 subject = subject_for(scope, name)
                 if scope and scope[-1][0] == "class" and scope[-1][2] != "public":
                     scope.append(["class", name, "private"])
@@ -284,7 +303,8 @@ def parse_synopsis(patch, title, text):
         else:
             # access labels inside class scope
             m = ACCESS_RE.search(tok)
-            if m and scope and scope[-1][0] == "class":
+            if (m and scope and scope[-1][0] == "class"
+                    and scope[-1][2] != "exposition"):
                 scope[-1][2] = m.group(1)
                 tok = tok[:m.start()] + " " + tok[m.end():]
             buf += tok
@@ -375,6 +395,14 @@ def handle_decl(patch, title, scope, decl_raw):
     fm = FUNC_NAME_RE.search(body)
     if fm and "=" not in body[:fm.start()]:
         name = re.sub(r"\s+", "", fm.group(1)) if fm.group(1).startswith("operator") else fm.group(1)
+        # A hyphen-adjacent name is part of an exposition-only
+        # hyphenated placeholder (runtime-format-string(...),
+        # cycle 68), not a written function name. Parameter
+        # placeholders (format-string<Args...>) do not touch the
+        # declared name and stay.
+        if ((fm.start() > 0 and body[fm.start() - 1] == "-")
+                or body[fm.start() + len(fm.group(1)):].startswith("-")):
+            return
         if name in ("if", "while", "for", "return", "sizeof", "alignof",
                     "noexcept", "decltype", "static_cast", "const_cast",
                     "reinterpret_cast", "dynamic_cast"):
@@ -404,6 +432,11 @@ def handle_decl(patch, title, scope, decl_raw):
                                  "", body))
         if m and not decl.startswith(("return", "extern \"C\"")):
             name = m.group(1)
+            # Hyphen-adjacent variable names are exposition-only
+            # placeholders (format-arg-store, cycle 68).
+            src = body.split("=", 1)[0] if "=" in body else body
+            if m.start() > 0 and src[m.start() - 1] == "-":
+                return
             if name in ("int", "void", "bool", "char", "long", "unsigned",
                         "size_t", "auto", "unspecified", "operator"):
                 return
@@ -428,7 +461,12 @@ def main():
             text.encode()).hexdigest()
         blocks = re.findall(r"/\*(.*?)\*/", text, flags=re.S)
         for block in blocks:
-            if "synopsis" in block[:200]:
+            # Cycle 68: some synopses (execution, format, print,
+            # stop_token) never say "synopsis"; they open with a
+            # namespace std declaration instead.
+            if ("synopsis" in block[:200]
+                    or (re.match(r"\s*namespace\s+std\b", block)
+                        and block.count(";") >= 3)):
                 parse_synopsis(patch, header.name, block)
     # Alias-owner surface: members of basic_string are written
     # std::string::size by users (cycle-35 written-form rule).

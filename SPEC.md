@@ -11007,3 +11007,154 @@ decision with the updated materials (eight-patch full-mix
 145/192, alone 162/192, coding-mix 144/192). (5) Reader
 A/B at large on HotpotQA after quota reset (§12.20).
 (6) LongMemEval for supersession.
+
+### 12.68 Cycle 68: C++ synopsis-block coverage fix adopted (4 whole headers recovered incl. std::format, +52 subjects, bounded gloss 50, fresh12 2/8 -> 6/8, in-set flat), Java Collectors gloss adopted (26, fresh14 2/8 -> 8/8, in-set flat), CAND_K=128 sealed-fresh validation neutral (fresh32 alone/coding/full 23/24/24 -> 23/24/24; not adopted), patch A/B auxiliary 85 -> 87/160 (2026-12-13)
+
+Roadmap: §12.67 next candidates (1) cf_r450 freeze after the
+auxiliary tier, (2) CAND_K=128 fresh validation, (3) gloss
+expansion and the std::format coverage hole. Sealed fresh
+sets before any variant was built (sha256 in
+`cycle68_fresh_seal.log`): `queries_cpp_fresh12.tsv` (8
+symptom inside the recovered-header scope),
+`queries_java_fresh14.tsv` (8 symptom inside Collectors),
+and eight `queries_*_candk68.tsv` files (4 per language,
+2 symptom + 1 named + 1 constraint, 32 total, gold subjects
+verified present in the adopted patches; C gold uses the
+bare-name convention). No library change; the gate examples
+gained a bench-side CAND_K env knob (default 64, the library
+caller default). Bench additions: the query sets,
+`cycle68_cpp_gloss.py`, `cycle68_java_gloss.py`, the
+`cpp_atomize.py` coverage fix, cycle-68 pricing logs,
+`cycle68_price.sh`, `cycle68_run.sh`, the adopted C++/Java
+patches, and the synced patch A/B results/score. No push.
+
+**Patch A/B auxiliary tier.** 85 -> 87/160 rows at sync
+(hybrid1000 7/40); the Pi runner is alive, was not
+restarted, and quota is still trickling (2 rows in the
+observed window), so the cf_r450 freeze (prepared §12.67,
+pin replication 40/40, sha256 recorded) was not launched --
+it would compete with the running tier for the same TPD
+quota. Headline unchanged and complete: paired n=40,
+gpt-oss-20b, reasoning_effort low, temperature 0, EMPTY 8
+rows retained as failures, applies raw 0/40 vs 0/40, strict
+5/40 vs 1/40, gold contact 26/40 vs 24/40 (hybrid-pin vs
+code-pin); scored 79 rows total (auxiliary hybrid1000
+strict 1/7, gold 2/7). Resolved remains strict-applied,
+FAIL_TO_PASS only, PASS_TO_PASS unchecked (hybrid 1/5,
+code-pin 1/1); no resolved ranking claimed. No gold/test
+material ingested.
+
+**std::format coverage hole: root cause and fix, adopted.**
+The hole was not libc++ synopsis absence and not a
+name-level drop: `cpp_atomize.py` parsed only /* */ blocks
+whose first 200 chars contain the word "synopsis", and four
+headers -- execution, format, print, stop_token -- carry
+their synopsis in a block that opens directly with
+`namespace std`. A population audit over all 124 headers
+found exactly those four unparsed namespace blocks and no
+others. The selector now also accepts a block opening with
+a namespace std declaration carrying declarations; no
+previously parsed header changes. The same pass exposed
+hyphenated exposition-only placeholders
+(runtime-format-string, range-default-formatter,
+format-arg-store) minting junk subjects; a general
+hyphen-adjacency guard (class head, function name, variable
+name; exposition frames stay private through access labels)
+removes them population-wide: 11 junk facts / 5 subjects
+removed (std::ext, std::reference, the ignore-type struct
+kind, operator floating-point-type / unspecified-bool-type
+members), std::ignore the variable retained. Regenerated
+base vs cycle-64 base: +126 facts, -11, 52 new subjects,
+base 13,278 -> 13,393 facts, subjects 4,985 -> 5,029
+(std::format, std::vformat, std::formatter, std::stop_token,
+std::stop_source, std::execution::par/seq/unseq/par_unseq,
+the print stdout overloads, and the rest of the four
+headers). The 48/49/58/63/64/67 gloss chain re-applies
+unchanged (cycle67 script gained src/out argv). Coverage
+alone prices sealed fresh12 2/8 -> 3/8 alone and in prod
+mix (precision 0.018 -> 0.028 alone); bounded gloss
+(`cycle68_cpp_gloss.py`, 50 self-authored purpose facts,
+scope exactly the recovered subjects without a purpose yet;
+std::print/println already had one) prices fresh12 6/8
+alone (0.103) and 6/8 prod mix (0.101); the remaining
+misses are std::print (crowded by the newly present format
+family) and std::formatter. In-set flat: 19/24 alone
+(0.226 -> 0.229) and 20/24 prod mix (0.236 -> 0.227),
+production unchanged (15/16, 0.988 single-patch prod mix);
+removal exact. Adopted: C++ patch 14,186 -> 14,351 facts,
+glossed 908 -> 958 of 5,029 subjects. Claim scope: fresh12
+targets are inside the recovered scope by construction,
+n=8; reader impact unpriced (quota).
+
+**Java Collectors gloss: adopted (26).**
+`cycle68_java_gloss.py` appends one self-authored purpose
+fact per java.util.stream.Collectors factory method without
+one (26 of 30; groupingBy/joining/toList/toSet already
+glossed); no external text copied or consulted, OpenJDK
+prose still held. Sealed fresh14 prices 2/8 -> 8/8 alone
+(precision 0.021 -> 0.192) and 1/8 -> 8/8 prod mix
+(0.010 -> 0.134). In-set flat: 22/24 alone (0.154 ->
+0.158) and 22/24 prod mix (0.122 flat); production
+unchanged (15/16, 0.982 single-patch prod mix); removal
+exact. Adopted: Java patch 29,200 -> 29,226 facts, glossed
+646 -> 672 of 13,115. Claim scope: fresh14 targets are
+inside the glossed scope by construction, n=8; reader
+impact unpriced (quota).
+
+**CAND_K=128 sealed-fresh validation: neutral, not
+adopted.** On the sealed fresh32 (adopted eight-patch set,
+pre-68 C++/Java forms), CAND_K 64 -> 128: alone 23/32 ->
+23/32 (Rust 3/4 -> 2/4, Python 2/4 -> 3/4, other six
+languages flat), coding-mix 24/32 -> 24/32, full-mix
+24/32 -> 24/32 (per-language flat in both mixes);
+production flat (15/16, 0.981, foreign 0/203 -> 0/206);
+removal exact at both widths (final counts equal prod-only
+in both runs). Gates at 128: Japanese relevant 30/30,
+leaks 0/24, English leaks 0/10 -- identical verdicts to 64,
+with slightly larger Japanese packs (relevant avg 6.5 ->
+6.6 facts); the probe already runs candidates at 512, so
+CAND_K does not reach it (log byte-identical). The in-set
+gain priced in §12.67 (+2/+1/+1) does not reproduce on
+sealed fresh; under the neutral-means-reject rule the
+library caller default stays 64 and no library change is
+made. CAND_K remains a bench pricing knob.
+
+**Eight-patch full mix, adopted forms** (204,956 facts with
+production, 184,090 coding): in-set alone 162/192 flat
+(TS 24, DOM 21, Rust 19, Python 18, Go 16, Java 22, C++ 19,
+C 23), coding-mix 144/192 flat, full-mix 145/192 flat
+(TS 23, DOM 21, Rust 18, Python 15, Go 16, Java 21, C++ 15,
+C 16); production identical (15/16, 0.981, foreign 0/203);
+patch removal exact in every mix, final counts equal
+prod-only. All patches remain available, not default
+co-ingest; default co-ingest remains a user decision, as do
+the HTML/CSS MDN CC-BY-SA license and the Java/C++
+purpose-prose questions.
+
+**Invariants.** Library source unchanged. Test suite
+127/127 (115+6+6) plus 12 atomizer unit tests; probe,
+Japanese gate (relevant 30/30, leaks 0/24) and English
+production gate (leaks 0/10) logs byte-identical to §12.67
+at the adopted CAND_K=64; production gold 15/16 prod-only
+(0.991) and in the eight-patch full mix (0.981, foreign
+0/203); patch removal exact in every mix. Corpus totals:
+eight available coding patches (plus WebWorker and common
+core, also available), eight-patch coding mix 184,090
+facts, in-set alone 162/192, full-mix 145/192; common core
+148 topics / 671 facts; glossed C++ 958/5,029, Java
+672/13,115, C 1,043/9,075.
+
+**Next candidates**: (1) Launch the prepared cf_r450
+freeze (40 cf rows against the completed pin control) once
+the auxiliary tier stops competing for quota; then reader
+impact of the symptom packs. (2) Gloss scope expansion
+continues (Java stream/time/io remainder and the recovered
+deprecated surface, C nameser/tcp enum long tail, Python
+socket long tail; self-authored, sealed fresh per tranche);
+the std::print/std::formatter fresh12 misses are a
+pack-margin crowding datapoint, not a gloss gap. (3)
+Coding corpus: HTML/CSS (MDN CC-BY-SA) license decision
+held; default co-ingest decision with the updated materials
+(eight-patch full-mix 145/192, alone 162/192, coding-mix
+144/192). (4) Reader A/B at large on HotpotQA after quota
+reset (§12.20). (5) LongMemEval for supersession.

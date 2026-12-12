@@ -70,6 +70,15 @@ fn stats(label: &str, mut scores: Vec<f64>) {
     );
 }
 
+fn cand_k() -> usize {
+    // Bench-side pricing knob (cycle 68): CAND_K env, default 64
+    // (the library caller default); no library behavior change.
+    std::env::var("CAND_K")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(64)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
@@ -109,7 +118,7 @@ fn main() {
         let mut leaked = 0usize;
         for q in queries {
             let qt = tok.encode_text(q);
-            let (scored, _seeds) = candidates_for_query(&store, &index, &tok, q, &[], 64);
+            let (scored, _seeds) = candidates_for_query(&store, &index, &tok, q, &[], cand_k());
             let top = scored.first().map(|(_, s)| *s).unwrap_or(0.0);
             let cq = content_query_tokens(&tok, &qt);
             let ctop = scored

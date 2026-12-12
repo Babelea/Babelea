@@ -1,0 +1,4 @@
+named	What does Array.prototype.reduce do with an initial value?	Array::reduce
+symptom	Which method tests whether every element of an array passes a predicate in JavaScript?	Array::every
+symptom	How do I get the keys of a Map as an iterator in JavaScript?	Map::keys
+constraint	Does String.prototype.trim remove whitespace from both ends?	String::trim

@@ -29,11 +29,12 @@ byte-unchanged and keep their order; alias column copied
 from the subject's kind fact.
 """
 import re
+import sys
 from pathlib import Path
 
 HERE = Path(__file__).parent
-SRC = HERE / "out-cpp-stdlib-pre67" / "facts.tsv"
-OUT = HERE / "out-cpp-stdlib-gloss67" / "facts.tsv"
+SRC = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE / "out-cpp-stdlib-pre67" / "facts.tsv"
+OUT = (Path(sys.argv[2]) / "facts.tsv") if len(sys.argv) > 2 else HERE / "out-cpp-stdlib-gloss67" / "facts.tsv"
 
 _RAW = """
 std::basic_regex|Class template holding a compiled regular expression pattern used for matching text

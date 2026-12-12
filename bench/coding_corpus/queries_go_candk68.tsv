@@ -1,0 +1,4 @@
+named	What does strings.Builder.WriteString return in Go?	strings.Builder::WriteString
+symptom	How do I check whether a string starts with a prefix in Go?	strings::HasPrefix
+symptom	Which function parses a duration string like 300ms in Go?	time::ParseDuration
+constraint	Does bytes.Contains report whether a subslice is inside a slice in Go?	bytes::Contains

@@ -1,0 +1,4 @@
+named	What does std::accumulate compute over a range in C++?	std::accumulate
+symptom	How do I limit a value to a minimum and maximum bound in C++?	std::clamp
+symptom	Which algorithm counts elements equal to a value in a sequence in C++?	std::count
+constraint	Does std::transform modify its input range in place in C++?	std::transform
