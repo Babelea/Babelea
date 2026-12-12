@@ -1,0 +1,33 @@
+budget=500
+coding-core-v1: 272 statements, 4559 statement tokens (o200k, titles excluded)
+coding-core-v1-only store: facts=272 active=272 superseded=0 in 0.02s
+coding-core-v1 queries / coding-core-v1-only: gold reach 0/8 mean precision 0.000 owner precision 0.000 mean pack tokens 277 foreign facts 0/84 unrelated leaked 0/0
+  symptom: reach 0/8
+  MISS [symptom] pack=2 tok=51 I need shortest paths in a graph where some edges have negative weights but no negative cycle. Which algorithm handles that?
+  MISS [symptom] pack=17 tok=472 I need to connect all points with the cheapest possible total cable length and no cycles. What structure am I looking for?
+  MISS [symptom] pack=9 tok=232 My range sum queries and point updates on an array are both too slow. What data structure speeds up both?
+  MISS [symptom] pack=0 tok=0 Two users edit the same record and the second save must fail instead of silently overwriting the first. What technique is that?
+  MISS [symptom] pack=0 tok=0 The database must survive a crash without losing committed changes, by recording changes before applying them. What mechanism is that?
+  MISS [symptom] pack=17 tok=490 One database server cannot hold all the rows, so I want to split them across machines by key. What is this called?
+  MISS [symptom] pack=20 tok=493 Reads from a copy of the database sometimes return stale data right after a write. What is this delay called?
+  MISS [symptom] pack=19 tok=479 I need to verify that a large file copy is intact by comparing a tree of hashes of its chunks. What structure is that?
+prod-only store: facts=20866 active=20701 superseded=165 in 3.13s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=21138 active=20973 superseded=165 in 3.92s
+coding-core-v1 queries / full-mix: gold reach 0/8 mean precision 0.000 owner precision 0.000 mean pack tokens 226 foreign facts 20/79 unrelated leaked 0/0
+  symptom: reach 0/8
+  MISS [symptom] pack=1 tok=26 I need shortest paths in a graph where some edges have negative weights but no negative cycle. Which algorithm handles that?
+  MISS [symptom] pack=20 tok=427 I need to connect all points with the cheapest possible total cable length and no cycles. What structure am I looking for?
+  MISS [symptom] pack=17 tok=414 My range sum queries and point updates on an array are both too slow. What data structure speeds up both?
+  MISS [symptom] pack=0 tok=0 Two users edit the same record and the second save must fail instead of silently overwriting the first. What technique is that?
+  MISS [symptom] pack=0 tok=0 The database must survive a crash without losing committed changes, by recording changes before applying them. What mechanism is that?
+  MISS [symptom] pack=15 tok=325 One database server cannot hold all the rows, so I want to split them across machines by key. What is this called?
+  MISS [symptom] pack=14 tok=350 Reads from a copy of the database sometimes return stale data right after a write. What is this delay called?
+  MISS [symptom] pack=12 tok=263 I need to verify that a large file copy is intact by comparing a tree of hashes of its chunks. What structure is that?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-core-v1): removed=272 facts=20866 active=20701
+PROD queries / after coding-core-v1 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

@@ -587,3 +587,22 @@ deprecated items only; macro-generated items not expanded).
   packs), production identical (15/16, 0.981, foreign
   0/203), removal exact. Logs `cycle56_*.log`, harness
   `cycle56_run.sh` (SPEC §12.56).
+- Cycle 57: Java long-tail purpose gloss + common-core
+  tranche 2, both adopted. Java: 174 self-authored gloss
+  (`cycle57_java_gloss.py`; concurrency basics, exact
+  arithmetic, nio.file remainder, zip, Duration/Instant
+  remainder; glossed subjects 277 -> 451 of 13,024, patch
+  28,506 -> 28,680 facts) against sealed
+  `queries_java_fresh9.tsv`: fresh9 2/8 -> 8/8 alone and
+  prod mix, precision 0.013 -> 0.389, in-set flat 22/24;
+  `out-java-std/facts.tsv` regenerates from
+  `out-java-std-pregloss57/`. Core: 16 topics added to
+  `core_atomize.py` (84 topics, 272 -> 351 facts, first
+  272 byte-identical) against sealed
+  `queries_core_fresh2.tsv`: fresh2 0/8 -> 7/8 alone and
+  prod mix (optimistic-locking empty-pack miss), in-set
+  flat 21/24 alone / 22/24 prod mix. Eight-patch full mix
+  200,450 facts, alone 162/192, full-mix 146/192,
+  production identical (15/16, 0.981, foreign 0/203),
+  removal exact, regeneration byte-identical. Logs
+  `cycle57_*.log`, harness `cycle57_run.sh` (SPEC §12.57).

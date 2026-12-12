@@ -1,0 +1,19 @@
+budget=500
+coding-core-v1: 351 statements, 6070 statement tokens (o200k, titles excluded)
+coding-core-v1-only store: facts=351 active=351 superseded=0 in 0.11s
+coding-core-v1 queries / coding-core-v1-only: gold reach 7/8 mean precision 0.952 owner precision 0.952 mean pack tokens 40 foreign facts 0/12 unrelated leaked 0/0
+  symptom: reach 7/8
+  MISS [symptom] pack=0 tok=0 Two users edit the same record and the second save must fail instead of silently overwriting the first. What technique is that?
+prod-only store: facts=20866 active=20701 superseded=165 in 2.78s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=21217 active=21052 superseded=165 in 2.58s
+coding-core-v1 queries / full-mix: gold reach 7/8 mean precision 0.952 owner precision 0.952 mean pack tokens 41 foreign facts 0/12 unrelated leaked 0/0
+  symptom: reach 7/8
+  MISS [symptom] pack=0 tok=0 Two users edit the same record and the second save must fail instead of silently overwriting the first. What technique is that?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-core-v1): removed=351 facts=20866 active=20701
+PROD queries / after coding-core-v1 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

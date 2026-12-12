@@ -6,7 +6,9 @@ core (algorithms, data structures, design patterns, generic error
 causes, systems concepts). No external text is copied; every
 statement below was written for this patch, so there is no
 third-party license surface. Scope is deliberately small and
-explicit: ~64 topics x ~6 aspects. This is a seed core, not a
+explicit: 84 topics (68 cycle-33 + 16 cycle-57 tranche 2:
+graph algorithms, range structures, data-systems mechanisms).
+This is a seed core, not a
 textbook; coverage claims are limited to the topics listed here.
 
 Output schema matches ts_atomize.py / rust_atomize.py:
@@ -366,6 +368,103 @@ TOPICS = {
         ("definition", "the output depends only on the inputs and there are no side effects"),
         ("use", "pure functions are trivially testable, cacheable, and safe to run in parallel"),
     ], ["pure function"]),
+    # --- cycle 57 tranche 2: graph algorithms, range structures,
+    # --- data-systems mechanisms (SPEC §12.57) ---
+    "bellman-ford": ("a shortest-path algorithm for weighted graphs", [
+        ("purpose", "computes shortest paths from one source even when some edges have negative weights"),
+        ("mechanism", "relaxes every edge repeatedly, V-1 rounds, so paths with more edges settle later"),
+        ("complexity", "runs in O(V E) time, slower than Dijkstra on non-negative weights"),
+        ("constraint", "a negative cycle reachable from the source makes shortest paths undefined; one extra round detects it"),
+    ], ["bellman ford"]),
+    "minimum-spanning-tree": ("a cheapest connecting structure of a weighted graph", [
+        ("purpose", "connects all vertices with the smallest possible total edge weight and no cycles"),
+        ("mechanism", "Kruskal grows it by adding cheapest edges that join different components; Prim grows it from one vertex"),
+        ("property", "has exactly V-1 edges for V vertices when the graph is connected"),
+        ("use", "fits cheapest network, cable, and clustering layouts"),
+    ], ["mst", "minimum spanning tree"]),
+    "segment-tree": ("a data structure for range queries over an array", [
+        ("purpose", "answers range aggregate queries such as sum or minimum while supporting point updates, both fast"),
+        ("complexity", "query and update each run in O(log n) time; storage is O(n)"),
+        ("mechanism", "each node stores the aggregate of its interval; a query combines O(log n) disjoint intervals"),
+        ("use", "suits range sum, range minimum, and range maximum with frequent updates"),
+    ], ["segment tree"]),
+    "fenwick-tree": ("a data structure for prefix sums over an array", [
+        ("purpose", "maintains prefix sums with point updates, each in logarithmic time"),
+        ("complexity", "update and prefix query each run in O(log n) time with O(n) storage"),
+        ("mechanism", "each cell stores a partial sum over a power-of-two length block ending at its index"),
+        ("tradeoff", "simpler and smaller than a segment tree, but only invertible aggregates like sum fit naturally"),
+    ], ["binary indexed tree", "bit"]),
+    "b-tree": ("a balanced search tree with wide nodes", [
+        ("purpose", "keeps sorted keys searchable with very few disk reads by packing many keys per node"),
+        ("property", "all leaves sit at the same depth, so search cost is uniform"),
+        ("use", "underlies most database and filesystem indexes"),
+        ("tradeoff", "wide nodes waste space for small in-memory sets compared with binary search trees"),
+    ], ["b tree"]),
+    "skip-list": ("a probabilistic layered linked list", [
+        ("purpose", "gives ordered search, insert, and delete in expected logarithmic time without rebalancing"),
+        ("mechanism", "upper layers skip over runs of elements like express lanes; node heights are chosen randomly"),
+        ("tradeoff", "simpler to implement concurrently than balanced trees, at the cost of probabilistic guarantees"),
+    ], ["skip list"]),
+    "edit-distance": ("a string similarity measure", [
+        ("definition", "the minimum number of insertions, deletions, and substitutions turning one string into another"),
+        ("mechanism", "dynamic programming over prefixes of both strings fills a table of subproblem costs"),
+        ("complexity", "runs in O(m n) time and space in the basic form for lengths m and n"),
+        ("use", "fits spell checking, fuzzy matching, and diff-like comparisons"),
+    ], ["levenshtein distance"]),
+    "knapsack-problem": ("a combinatorial optimization problem", [
+        ("definition", "choose items with weights and values to maximize value under a weight capacity"),
+        ("mechanism", "dynamic programming over items and capacities stores the best value for each subproblem"),
+        ("complexity", "the table form is pseudo-polynomial: O(n W) for n items and capacity W"),
+        ("pitfall", "greedy by value density is optimal only for the fractional variant, not the 0/1 form"),
+    ], ["knapsack"]),
+    "rate-limiting": ("a traffic control mechanism", [
+        ("purpose", "caps how many requests a client may make in a time window to protect a service"),
+        ("mechanism", "common forms are fixed window counters, sliding windows, and token buckets that refill steadily"),
+        ("tradeoff", "strict limits shed legitimate bursts; token buckets allow bursts up to bucket size"),
+        ("pitfall", "per-instance counters multiply the effective limit when many servers share the traffic"),
+    ], ["rate limit", "throttling"]),
+    "optimistic-locking": ("a concurrency control technique", [
+        ("purpose", "lets concurrent editors proceed without locks and fails the save that would overwrite a newer version"),
+        ("mechanism", "each record carries a version; an update succeeds only if the version still matches the one read"),
+        ("use", "fits low-contention editing where conflicts are rare"),
+        ("tradeoff", "under high contention many updates fail and must retry, wasting work"),
+    ], ["optimistic concurrency"]),
+    "write-ahead-log": ("a durability mechanism in databases", [
+        ("purpose", "survives crashes without losing committed changes by recording each change before applying it"),
+        ("mechanism", "changes are appended sequentially to a log and forced to disk before the commit is acknowledged"),
+        ("property", "recovery replays the log to redo committed work and undo incomplete work"),
+        ("tradeoff", "every commit pays a sequential log write, though batching amortizes it"),
+    ], ["wal", "write ahead log"]),
+    "database-sharding": ("a horizontal scaling technique", [
+        ("purpose", "splits rows across machines by a shard key when one server cannot hold or serve all the data"),
+        ("mechanism", "a hash or range of the key decides which shard owns each row"),
+        ("pitfall", "queries without the shard key scatter to every shard; joins across shards are expensive"),
+        ("tradeoff", "rebalancing shards moves data and risks hot shards when keys are skewed"),
+    ], ["sharding", "horizontal partitioning"]),
+    "replication-lag": ("a delay in copied data becoming visible", [
+        ("definition", "the time between a write on the primary and the same write appearing on a replica"),
+        ("cause", "asynchronous replication applies changes after acknowledging the write, so copies trail behind"),
+        ("pitfall", "reading your own write from a lagging replica can return stale data"),
+        ("use", "read-your-writes consistency routes a user's reads to the primary or waits for the replica to catch up"),
+    ], ["replica lag"]),
+    "load-balancing": ("a traffic distribution mechanism", [
+        ("purpose", "spreads requests across several servers so none is overloaded and failures are routed around"),
+        ("mechanism", "policies include round robin, least connections, and hashing by client or key"),
+        ("pitfall", "health checks that lag keep sending traffic to dead servers"),
+        ("tradeoff", "sticky sessions keep state local but unbalance load when clients differ in activity"),
+    ], ["load balancer"]),
+    "message-queue": ("an asynchronous communication structure", [
+        ("purpose", "decouples producers from consumers by buffering messages until a consumer processes them"),
+        ("property", "absorbs bursts: producers keep working while consumers catch up at their own pace"),
+        ("pitfall", "delivery is often at-least-once, so consumers must tolerate duplicates"),
+        ("tradeoff", "adds operational moving parts and makes end-to-end ordering harder to reason about"),
+    ], ["mq"]),
+    "merkle-tree": ("a hash tree for verifying data integrity", [
+        ("purpose", "verifies that a large data set is intact by comparing one root hash of chunk hashes"),
+        ("mechanism", "leaves hash data chunks; each parent hashes its children, up to a single root"),
+        ("property", "a proof for one chunk needs only O(log n) sibling hashes"),
+        ("use", "fits file synchronization, blockchains, and tamper-evident logs"),
+    ], ["hash tree"]),
 }
 
 
