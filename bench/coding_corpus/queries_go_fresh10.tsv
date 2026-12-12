@@ -1,0 +1,4 @@
+named	What does hash.Hash32.Write return?	hash.Hash32::Write
+named	What does hash.Hash64.Write return?	hash.Hash64::Write
+named	What does ecdsa.PrivateKey.IsOnCurve report?	crypto/ecdsa.PrivateKey::IsOnCurve
+named	What does dwarf.BoolType.Size return?	debug/dwarf.BoolType::Size

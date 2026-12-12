@@ -499,3 +499,28 @@ deprecated items only; macro-generated items not expanded).
   foreign 0/203), removal exact, regeneration
   byte-identical. Logs `cycle52_*.log`, harness
   `cycle52_run.sh` (SPEC §12.52).
+- Cycle 53: transitive (depth-2) alias registration adopted
+  for Python and Go; Python builtin-base caps rejected; Rust
+  signature attribute residue cleaned. Python: fanout cap
+  (<=6 subclasses, +645 pairs) and pair-count cap (<=100
+  pairs, +342) both lift sealed fresh10 declaring reach
+  (3/8 -> 7/8 / 5/8) but drop in-set alone 17/24 -> 15/24 —
+  damage scales with per-child inherited surface (dict 20
+  members floods the defaultdict pack), not fanout, so
+  builtin-base registration stays rejected in every priced
+  form. Depth-2 module-grandbase registration
+  (`cycle53_python_alias.py trans2`, +2,524 pairs, facts
+  unchanged 49,156): fresh10 3/8 -> 4/8, in-set flat,
+  adopted; `out-python-stdlib/facts.tsv` regenerates from
+  `out-python-stdlib-preinh51/`. Go: depth-2 embedded
+  grandbase (`cycle53_go_trans.py`, +59 pairs, facts
+  unchanged 23,017): sealed fresh10 reach already 4/4,
+  precision 0.114 -> 0.165, in-set identical, adopted.
+  Rust: `rust_atomize.py` strips inline `#[...]` attribute
+  residue from signature headers (86 lines changed, residue
+  0); sealed fresh10 precision 0.800 -> 0.875, in-set flat
+  19/24; `out-rust-std-prederef52/` is the cleaned atomizer
+  output. Eight-patch full mix 199,821 facts, alone 162/192,
+  full-mix 146/192, production identical (15/16, 0.981,
+  foreign 0/203), removal exact. Logs `cycle53_*.log`,
+  harness `cycle53_run.sh` (SPEC §12.53).

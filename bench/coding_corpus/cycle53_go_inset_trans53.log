@@ -1,0 +1,38 @@
+budget=500
+coding-go-std-v1.27.5: 23017 statements, 522980 statement tokens (o200k, titles excluded)
+coding-go-std-v1.27.5-only store: facts=23017 active=23017 superseded=0 in 2.69s
+coding-go-std-v1.27.5 queries / coding-go-std-v1.27.5-only: gold reach 17/24 mean precision 0.161 owner precision 0.307 mean pack tokens 493 foreign facts 0/321 unrelated leaked 1/4
+  named: reach 8/8
+  symptom: reach 2/8
+  constraint: reach 7/8
+  MISS [symptom] pack=13 tok=498 How do I read an entire file into memory in Go?
+  MISS [symptom] pack=17 tok=499 How do I sort a slice of integers in Go?
+  MISS [symptom] pack=10 tok=499 How do I make an HTTP GET request in Go?
+  MISS [symptom] pack=15 tok=484 How do I pause execution for two seconds in Go?
+  MISS [symptom] pack=12 tok=490 How do I generate a random integer below 100 in Go?
+  MISS [symptom] pack=13 tok=480 How do I compute the SHA-256 hash of some bytes in Go?
+  MISS [constraint] pack=10 tok=493 What does errors.Is check about an error chain?
+  LEAK pack=13 tok=490 Who wrote the novel Pride and Prejudice?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.01s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=43883 active=43718 superseded=165 in 3.69s
+coding-go-std-v1.27.5 queries / full-mix: gold reach 17/24 mean precision 0.158 owner precision 0.300 mean pack tokens 485 foreign facts 33/352 unrelated leaked 2/4
+  named: reach 8/8
+  symptom: reach 2/8
+  constraint: reach 7/8
+  MISS [symptom] pack=14 tok=496 How do I read an entire file into memory in Go?
+  MISS [symptom] pack=19 tok=500 How do I sort a slice of integers in Go?
+  MISS [symptom] pack=10 tok=499 How do I make an HTTP GET request in Go?
+  MISS [symptom] pack=19 tok=498 How do I pause execution for two seconds in Go?
+  MISS [symptom] pack=13 tok=500 How do I generate a random integer below 100 in Go?
+  MISS [symptom] pack=14 tok=499 How do I compute the SHA-256 hash of some bytes in Go?
+  MISS [constraint] pack=12 tok=499 What does errors.Is check about an error chain?
+  LEAK pack=17 tok=270 What is the capital of France?
+  LEAK pack=14 tok=488 Who wrote the novel Pride and Prejudice?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.987 owner precision 0.987 mean pack tokens 149 foreign facts 0/204 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-go-std-v1.27.5): removed=23017 facts=20866 active=20701
+PROD queries / after coding-go-std-v1.27.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

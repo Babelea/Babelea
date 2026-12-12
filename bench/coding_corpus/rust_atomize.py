@@ -314,6 +314,24 @@ def mint_item(title, subject, kind_word, header, doc, attrs,
         kind_stmt = f"{subject} is a {kind_word}{since_clause(since)}."
     emit("kind", title, kind_stmt, subject, doc_aliases)
     sig = re.sub(r"\s+", " ", header).strip()
+    # Inline field/parameter attributes (tuple-struct fields,
+    # variant payloads, generic params) survive into the header
+    # with string values blanked: `Reverse<T>(#[stable(feature
+    # = , since = )] pub T)` (86 signatures, cycle-49 audit).
+    # Strip balanced #[...] spans; a signature never legitimately
+    # contains one.
+    while "#[" in sig:
+        i = sig.index("#[")
+        depth, j = 0, i + 1
+        while j < len(sig):
+            if sig[j] == "[":
+                depth += 1
+            elif sig[j] == "]":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        sig = re.sub(r"\s+", " ", sig[:i] + sig[j + 1:]).strip()
     sig = re.sub(r"\s+where\b.*$", "", sig)
     sig = sig.rstrip("{;").strip()
     if len(sig) <= 300:
