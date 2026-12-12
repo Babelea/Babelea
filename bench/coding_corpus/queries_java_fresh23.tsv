@@ -1,0 +1,8 @@
+symptom	Which Java functional interface tests whether a value satisfies a condition and returns a boolean?	java.util.function::Predicate
+symptom	Which Java functional interface produces a value without taking any argument?	java.util.function::Supplier
+symptom	Which Java functional interface transforms one input argument into a result value?	java.util.function::Function
+symptom	Which Java functional interface performs an operation on one input and returns nothing?	java.util.function::Consumer
+symptom	Which Java type is the entry point for a TLS protocol implementation that creates secure sockets and engines?	javax.net.ssl::SSLContext
+symptom	Which Java interface verifies that a hostname matches the certificate presented during a TLS connection?	javax.net.ssl::HostnameVerifier
+symptom	Which Java type creates secure TLS client sockets?	javax.net.ssl::SSLSocketFactory
+symptom	Which Java interface decides whether a peer certificate chain can be trusted?	javax.net.ssl::TrustManager

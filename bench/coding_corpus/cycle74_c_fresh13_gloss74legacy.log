@@ -1,0 +1,25 @@
+budget=500
+coding-c-musl-v1.2.5: 12537 statements, 226727 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=12537 active=12537 superseded=0 in 1.96s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 4/8 mean precision 0.043 owner precision 0.782 mean pack tokens 443 foreign facts 0/150 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=22 tok=500 Which C function initializes parsing of a received DNS message buffer?
+  MISS [symptom] pack=20 tok=499 Which C enum constant is the DNS record type holding a DNSSEC public key for a zone?
+  MISS [symptom] pack=14 tok=342 Which C enum constant is the DNS response code meaning the queried domain name does not exist?
+  MISS [symptom] pack=22 tok=485 Which C function expands a compressed DNS domain name into a full name?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.14s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=33403 active=33238 superseded=165 in 5.11s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 4/8 mean precision 0.041 owner precision 0.793 mean pack tokens 450 foreign facts 0/153 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=22 tok=500 Which C function initializes parsing of a received DNS message buffer?
+  MISS [symptom] pack=20 tok=499 Which C enum constant is the DNS record type holding a DNSSEC public key for a zone?
+  MISS [symptom] pack=15 tok=366 Which C enum constant is the DNS response code meaning the queried domain name does not exist?
+  MISS [symptom] pack=23 tok=500 Which C function expands a compressed DNS domain name into a full name?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 154 foreign facts 0/210 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=12537 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

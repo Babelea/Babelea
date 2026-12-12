@@ -1,0 +1,26 @@
+budget=500
+coding-java-std-v21-ga: 29743 statements, 635614 statement tokens (o200k, titles excluded)
+coding-java-std-v21-ga-only store: facts=29743 active=29743 superseded=0 in 5.99s
+coding-java-std-v21-ga queries / coding-java-std-v21-ga-only: gold reach 4/8 mean precision 0.070 owner precision 0.108 mean pack tokens 337 foreign facts 0/125 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=22 tok=490 Which Java type is the entry point for a TLS protocol implementation that creates secure sockets and engines?
+  MISS [symptom] pack=10 tok=212 Which Java interface verifies that a hostname matches the certificate presented during a TLS connection?
+  MISS [symptom] pack=24 tok=496 Which Java type creates secure TLS client sockets?
+  MISS [symptom] pack=22 tok=490 Which Java interface decides whether a peer certificate chain can be trusted?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.59s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=50609 active=50444 superseded=165 in 8.27s
+coding-java-std-v21-ga queries / full-mix: gold reach 3/8 mean precision 0.021 owner precision 0.038 mean pack tokens 262 foreign facts 55/130 unrelated leaked 0/0
+  symptom: reach 3/8
+  MISS [symptom] pack=14 tok=174 Which Java functional interface produces a value without taking any argument?
+  MISS [symptom] pack=23 tok=294 Which Java type is the entry point for a TLS protocol implementation that creates secure sockets and engines?
+  MISS [symptom] pack=9 tok=167 Which Java interface verifies that a hostname matches the certificate presented during a TLS connection?
+  MISS [symptom] pack=5 tok=90 Which Java type creates secure TLS client sockets?
+  MISS [symptom] pack=23 tok=497 Which Java interface decides whether a peer certificate chain can be trusted?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.982 owner precision 0.982 mean pack tokens 147 foreign facts 0/201 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-java-std-v21-ga): removed=29743 facts=20866 active=20701
+PROD queries / after coding-java-std-v21-ga removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

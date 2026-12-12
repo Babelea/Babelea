@@ -1,0 +1,8 @@
+symptom	Which Java type lists X.509 certificates revoked by a certificate authority?	java.security.cert::X509CRL
+symptom	Which Java type is an X.509 public key certificate with subject issuer validity and extensions?	java.security.cert::X509Certificate
+symptom	Which Java type is a repository retrieving certificates and revocation lists by selector criteria?	java.security.cert::CertStore
+symptom	Which Java type tests whether a path matches a glob pattern?	java.nio.file::PathMatcher
+symptom	Which Java type computes a cryptographic hash digest of data?	java.security::MessageDigest
+symptom	Which Java type creates and verifies digital signatures over data?	java.security::Signature
+symptom	Which Java type listens for incoming TCP connection requests on a port?	java.net::ServerSocket
+symptom	Which Java type represents an IP address host name and address bytes?	java.net::InetAddress

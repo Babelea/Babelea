@@ -662,6 +662,34 @@ pub fn pack<T: Tokenizer>(
     } else {
         (cfg.min_relative_score, cfg.min_marginal_gain_ratio)
     };
+    // Cycle 74 floor-scale pricing toggle (SPEC §12.74): the
+    // X509CRL family-band miss sits at 0.519x top with budget
+    // to spare (pack 10 facts / 213 tokens); its saturated
+    // marginal gain falls under the effective floor (the prose
+    // regime floor, 0.35, applies to these packs).
+    // `BABELEA_FLOOR_SCALE` multiplies both effective floors
+    // for same-binary pricing; default 1.0 is the calibrated
+    // behaviour. The unbounded form (scale 0.9: coding-mix
+    // 150 -> 152, full-mix 152 -> 154, but production
+    // precision 0.981 -> 0.971 and foreign 0/204 -> 1/244)
+    // is not adopted; `BABELEA_FLOOR_SCALE_TYPED` prices the
+    // bounded form that scales only outside the prose regime
+    // (priced on sealed fresh cpp15: identical to the
+    // unbounded form, so no bounded form separates here).
+    let env_scale = |name: &str| -> Option<f64> {
+        std::env::var(name).ok().and_then(|v| v.parse().ok())
+    };
+    let floor_scale: f64 = if prose_regime {
+        env_scale("BABELEA_FLOOR_SCALE").unwrap_or(1.0)
+    } else {
+        env_scale("BABELEA_FLOOR_SCALE_TYPED")
+            .or_else(|| env_scale("BABELEA_FLOOR_SCALE"))
+            .unwrap_or(1.0)
+    };
+    let (eff_relative, eff_marginal) = (
+        eff_relative * floor_scale,
+        eff_marginal * floor_scale,
+    );
     if eff_relative > 0.0 {
         if let Some(top) = candidates.first().map(|(_, s)| *s) {
             let floor = top * eff_relative;

@@ -1,0 +1,8 @@
+symptom	Which C function initializes parsing of a received DNS message buffer?	arpa::nameser::ns_initparse
+symptom	Which C enum constant is the DNS record type holding a DNSSEC public key for a zone?	arpa::nameser::ns_t_dnskey
+symptom	Which C enum constant is the DNS response code meaning the queried domain name does not exist?	arpa::nameser::ns_r_nxdomain
+symptom	Which C function expands a compressed DNS domain name into a full name?	arpa::nameser::ns_name_uncompress
+symptom	Which C macro is the DNS record type holding an IPv6 address?	arpa::nameser::T_AAAA
+symptom	Which C macro is the DNS response code for a nonexistent domain name?	arpa::nameser::NXDOMAIN
+symptom	Which C type is the structure of a DNS message header with flags and section counts?	arpa::nameser::HEADER
+symptom	Which C macro gives the maximum size of a DNS packet message?	arpa::nameser::NS_PACKETSZ

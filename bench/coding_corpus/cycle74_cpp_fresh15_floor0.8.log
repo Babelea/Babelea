@@ -1,0 +1,19 @@
+budget=500
+coding-cpp-stdlib-v20.1.0: 14351 statements, 299185 statement tokens (o200k, titles excluded)
+coding-cpp-stdlib-v20.1.0-only store: facts=14351 active=14351 superseded=0 in 6.58s
+coding-cpp-stdlib-v20.1.0 queries / coding-cpp-stdlib-v20.1.0-only: gold reach 7/8 mean precision 0.118 owner precision 0.728 mean pack tokens 300 foreign facts 0/117 unrelated leaked 0/0
+  symptom: reach 7/8
+  MISS [symptom] pack=24 tok=488 Which C++ type is a mutual exclusion lock protecting shared data between threads?
+prod-only store: facts=20866 active=20701 superseded=165 in 2.98s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.916 owner precision 0.916 mean pack tokens 204 foreign facts 0/278 unrelated leaked 0/0
+  MISS [prod] pack=13 tok=166 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=35217 active=35052 superseded=165 in 4.73s
+coding-cpp-stdlib-v20.1.0 queries / full-mix: gold reach 7/8 mean precision 0.081 owner precision 0.648 mean pack tokens 356 foreign facts 2/142 unrelated leaked 0/0
+  symptom: reach 7/8
+  MISS [symptom] pack=25 tok=485 Which C++ type is a mutual exclusion lock protecting shared data between threads?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.916 owner precision 0.916 mean pack tokens 207 foreign facts 0/281 unrelated leaked 0/0
+  MISS [prod] pack=13 tok=166 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-cpp-stdlib-v20.1.0): removed=14351 facts=20866 active=20701
+PROD queries / after coding-cpp-stdlib-v20.1.0 removal: gold reach 15/16 mean precision 0.916 owner precision 0.916 mean pack tokens 204 foreign facts 0/278 unrelated leaked 0/0
+  MISS [prod] pack=13 tok=166 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

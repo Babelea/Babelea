@@ -1,0 +1,8 @@
+symptom	Which C++ type is a non owning view of a character sequence without copying it?	std::string_view
+symptom	Which C++ type is a non owning view over a contiguous sequence of elements?	std::span
+symptom	Which C++ type holds either a value or an unexpected error value?	std::expected
+symptom	Which C++ type exclusively owns a heap object and deletes it automatically?	std::unique_ptr
+symptom	Which C++ type may or may not contain a value of a given type?	std::optional
+symptom	Which C++ type holds one value chosen from several alternative types?	std::variant
+symptom	Which C++ type represents a thread of execution running a callable?	std::thread
+symptom	Which C++ type is a mutual exclusion lock protecting shared data between threads?	std::mutex

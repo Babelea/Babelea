@@ -1,0 +1,8 @@
+symptom	Which address family is used for local unix domain sockets named by filesystem paths in C?	AF_UNIX
+symptom	Which protocol family is used for IPv4 internet protocol networking in C?	PF_INET
+symptom	Which socket type gives connectionless datagram messages with boundaries preserved in C?	SOCK_DGRAM
+symptom	Which socket option periodically probes an idle TCP connection to detect a dead peer in C?	SO_KEEPALIVE
+symptom	Which message flag peeks at incoming socket data without removing it from the queue in C?	MSG_PEEK
+symptom	Which protocol number selects UDP when creating a socket in C?	IPPROTO_UDP
+symptom	Which C constant is the IPv4 loopback address for the local host?	INADDR_LOOPBACK
+symptom	Which C function converts a 32 bit value from network byte order to host byte order?	ntohl
