@@ -452,8 +452,16 @@ def parse_header(rel, text):
     macros = []
     kept = []
     lines = text.splitlines()
+    pp_cont = False  # inside a backslash-continued # directive
     for i, line in enumerate(lines):
         s = line.strip()
+        # Cycle 56: a multi-line #if/#define directive's
+        # continuation lines do not start with '#', so they were
+        # kept and glued onto the next prototype's return type
+        # (16 signature facts carried `|| defined(...)` residue).
+        if pp_cont:
+            pp_cont = s.endswith("\\")
+            continue
         # Cycle 44: musl wraps declarations in extern "C" { ... }
         # (131 headers); the opening brace otherwise puts every
         # prototype at brace depth 1 and the splitter below drops
@@ -469,8 +477,10 @@ def parse_header(rel, text):
             m = re.match(r"#define\s+([A-Za-z_][A-Za-z0-9_]*)(\([^)]*\))?\s*(.*)", s)
             if m and not m.group(1).startswith("_"):
                 macros.append((m.group(1), bool(m.group(2))))
+            pp_cont = s.endswith("\\")
             continue
         if s.startswith("#"):
+            pp_cont = s.endswith("\\")
             continue
         kept.append(line)
     body = strip_comments("\n".join(kept))
@@ -535,14 +545,33 @@ def parse_header(rel, text):
         # with parentheses inside braces stay excluded. Public
         # _Capital names (_Exit) are allowed; trailing attribute
         # macros (__setjmp_attr) are allowed after the args.
-        m = re.match(r"(.+?)\b([A-Za-z_]\w*)\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)\s*(?:__attribute__.*|(?:__\w+\s*)*)?$", decl)
+        # Cycle 56: an anonymous enum/struct/union definition
+        # immediately before a prototype (no ';' between) glued
+        # its tail onto the return type (ns_get16, adjtimex).
+        # Strip a leading definition block and match the
+        # remainder as the prototype.
+        decl_proto = decl
+        dm = re.match(r"(?:struct|union|enum)(?:\s+[A-Za-z_]\w*)?\s*\{", decl)
+        if dm:
+            depth = 0
+            for j in range(dm.end() - 1, len(decl)):
+                if decl[j] == "{":
+                    depth += 1
+                elif decl[j] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        rest = decl[j + 1:].strip()
+                        if rest and "(" in rest:
+                            decl_proto = rest
+                        break
+        m = re.match(r"(.+?)\b([A-Za-z_]\w*)\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)\s*(?:__attribute__.*|(?:__\w+\s*)*)?$", decl_proto)
         struct_ret = re.match(
-            r"(?:struct|union|enum)\s+[A-Za-z_]\w*\s*\*?\s*[A-Za-z_]\w*\s*\(", decl)
+            r"(?:struct|union|enum)\s+[A-Za-z_]\w*\s*\*?\s*[A-Za-z_]\w*\s*\(", decl_proto)
         if m and (not m.group(2).startswith("_")
                   or re.match(r"_[A-Z]", m.group(2))) \
-                and "=" not in decl \
+                and "=" not in decl_proto \
                 and not decl.startswith("typedef") \
-                and (not decl.startswith(("struct", "union", "enum"))
+                and (not decl_proto.startswith(("struct", "union", "enum"))
                      or struct_ret):
             ret, name, args = m.group(1).strip(), m.group(2), m.group(3).strip()
             ret = re.sub(r"\b(extern|static|inline|__inline__|__restrict|restrict)\b", "", ret)

@@ -113,7 +113,7 @@ prose CC-BY-SA not used, held decision):
   `cycle49_cpp_gloss.py` → `out-cpp-stdlib/facts.tsv`.
 - `coding-c-musl-v1.2.5` — C standard library (musl
   `include/**/*.h` at pinned tag v1.2.5, commit 0784374d, MIT;
-  glibc LGPL headers not used) → 10,807 facts / 188,645
+  glibc LGPL headers not used) → 10,823 facts (cycle 56; 10,807 before) / 188,645
   statement tokens (§12.44–§12.47). Structure/signature from
   headers (musl carries almost no purpose prose) plus a
   self-authored purpose gloss for 377 functions (ISO C +
@@ -563,3 +563,27 @@ deprecated items only; macro-generated items not expanded).
   alone 162/192, full-mix 147/192, production identical
   (15/16, 0.981, foreign 0/203), removal exact. Logs
   `cycle55_*.log`, harness `cycle55_run.sh` (SPEC §12.55).
+- Cycle 56: per-child selection priced on the builtin-base
+  and depth-3+ instances; C signature residue cleaned.
+  Builtin leaf/nearest (5,231 pairs / 355 children): sealed
+  fresh13 declaring reach 3/8 -> 8/8 but in-set alone
+  17/24 -> 16/24 (defaultdict pack floods with the dict
+  surface; leaf selection does not shrink a leaf child's
+  surface). Public-members-only (2,412 pairs) 15/24. Both
+  rejected; builtin-base registration is rejected in every
+  priced form. Depth-3+ leaf/nearest (8,003 pairs / 108
+  children, tkinter.Misc 6,597): sealed fresh14 7/8 -> 8/8,
+  precision 0.095 -> 0.150, in-set flat 17/24 alone /
+  16/24 prod mix, adopted as `out-python-stdlib/facts.tsv`
+  (regenerates from `out-python-stdlib-pred356/` via
+  `cycle56_python_childsel.py depth3-leaf`). C: full audit
+  found 18 signature residue facts (2 enum tails + 16
+  preprocessor-continuation tails); `c_atomize.py` fixes
+  both, residue 0, facts 10,807 -> 10,823, fresh4 4/4 with
+  pack 108 -> 85 tokens, in-set flat 23/24, adopted as
+  `out-c-musl/facts.tsv`. Eight-patch full mix 200,276
+  facts, alone 162/192, full-mix 145/192 (-2: Python
+  list.pop, C one point, both marginal non-default-mix
+  packs), production identical (15/16, 0.981, foreign
+  0/203), removal exact. Logs `cycle56_*.log`, harness
+  `cycle56_run.sh` (SPEC §12.56).

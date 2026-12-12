@@ -1,0 +1,8 @@
+named	What does collections.Counter.keys return for a counter?	collections.Counter::keys
+named	What does bool.bit_count return for a boolean value?	bool::bit_count
+named	What does traceback.StackSummary.pop remove from the summary?	traceback.StackSummary::pop
+named	What does abc.ABCMeta.mro return for an abstract base class?	abc.ABCMeta::mro
+named	What does zipimport.ZipImportError.name hold for a failed import?	zipimport.ZipImportError::name
+named	What does xml.etree.ElementTree.ParseError.lineno report for a parse failure?	xml.etree.ElementTree.ParseError::lineno
+named	What does PermissionError.strerror describe for a denied operation?	PermissionError::strerror
+named	What does os.stat_result.count count in a stat result?	os.stat_result::count
