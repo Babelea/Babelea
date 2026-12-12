@@ -1,0 +1,37 @@
+budget=500
+coding-python-stdlib-v3.12: 51436 statements, 1082017 statement tokens (o200k, titles excluded)
+coding-python-stdlib-v3.12-only store: facts=51436 active=51436 superseded=0 in 56.11s
+coding-python-stdlib-v3.12 queries / coding-python-stdlib-v3.12-only: gold reach 17/24 mean precision 0.149 owner precision 0.257 mean pack tokens 423 foreign facts 0/361 unrelated leaked 0/4
+  named: reach 7/8
+  symptom: reach 3/8
+  constraint: reach 7/8
+  MISS [named] pack=14 tok=318 What does collections.defaultdict do when a key is missing?
+  MISS [symptom] pack=6 tok=362 How can I count how many times each word appears in a list?
+  MISS [symptom] pack=14 tok=494 How do I copy a file to another location in Python?
+  MISS [symptom] pack=16 tok=485 How do I get the current date and time in Python?
+  MISS [symptom] pack=19 tok=482 How do I generate a random integer between 1 and 10 inclusive?
+  MISS [symptom] pack=20 tok=494 How do I encode bytes as a base64 string in Python?
+  MISS [constraint] pack=16 tok=495 What happens when str.index cannot find the substring?
+prod-only store: facts=20866 active=20701 superseded=165 in 3.00s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=72302 active=72137 superseded=165 in 56.20s
+coding-python-stdlib-v3.12 queries / full-mix: gold reach 16/24 mean precision 0.136 owner precision 0.242 mean pack tokens 439 foreign facts 26/399 unrelated leaked 1/4
+  named: reach 7/8
+  symptom: reach 2/8
+  constraint: reach 7/8
+  MISS [named] pack=14 tok=318 What does collections.defaultdict do when a key is missing?
+  MISS [symptom] pack=9 tok=381 How can I count how many times each word appears in a list?
+  MISS [symptom] pack=17 tok=497 How do I copy a file to another location in Python?
+  MISS [symptom] pack=18 tok=493 How do I get the current date and time in Python?
+  MISS [symptom] pack=18 tok=484 How can I find all email addresses in a text using a regular expression?
+  MISS [symptom] pack=18 tok=499 How do I generate a random integer between 1 and 10 inclusive?
+  MISS [symptom] pack=20 tok=498 How do I encode bytes as a base64 string in Python?
+  MISS [constraint] pack=16 tok=489 What happens when str.index cannot find the substring?
+  LEAK pack=17 tok=270 What is the capital of France?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.982 owner precision 0.982 mean pack tokens 148 foreign facts 0/202 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-python-stdlib-v3.12): removed=51436 facts=20866 active=20701
+PROD queries / after coding-python-stdlib-v3.12 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

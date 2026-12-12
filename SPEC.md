@@ -10832,3 +10832,178 @@ default co-ingest decision with the updated materials
 (eight-patch full-mix 145/192, alone 162/192, coding-mix
 144/192). (4) Reader A/B at large on HotpotQA after quota
 reset (§12.20). (5) LongMemEval for supersession.
+
+### 12.67 Cycle 67: patch A/B headline complete (paired n=40, strict 5/40 vs 1/40, resolved 1/5 vs 1/1 FAIL_TO_PASS-only), cf_r450 freeze prepared (pin replication 40/40), C++ regex/locale gloss adopted (116, fresh11 0/8 -> 8/8, in-set flat), Python tkinter.EventType gloss rejected (fresh18 2/8 -> 8/8 but in-set -1 in every bounded form), CAND_K=128 priced (alone 162 -> 164, coding-mix 144 -> 145, full-mix 145 -> 146; not adopted) (2026-12-12/13)
+
+Roadmap: §12.66 next candidates (1) patch A/B headline
+completion then the cf_r450 freeze, (2) gloss scope
+expansion (C++ locale/regex/format remainder, Python
+tkinter.EventType), plus the coding-mix tax. Sealed fresh
+sets before any variant was built (sha256 in
+`cycle67_fresh_seal.log`): `queries_python_fresh18.tsv`
+(8 symptom inside tkinter.EventType) and
+`queries_cpp_fresh11.tsv` (8 symptom inside the C++
+regex/locale scope). No library change. Bench additions:
+the query sets, `cycle67_python_gloss.py`,
+`cycle67_cpp_gloss.py`, `bench/swe_bench/make_prompts_cf.py`,
+cycle-67 pricing logs, `cycle67_run.sh`, the adopted C++
+patch, and the synced patch A/B results/scores/resolved.
+No push.
+
+**Patch A/B headline: complete.** The Pi runner was not
+restarted; the last headline row (django-11265 code-pin)
+landed after a 1,611s 429 patient sleep, completing the
+headline at 80/80 (hybrid-pin 40/40, code-pin 40/40). The
+runner continues into the auxiliary hybrid1000 tier
+(85/160 rows at sync, hybrid1000 5/40, TPD still saturated,
+429 sleeps continuing); EMPTY rows stay recorded failures
+(8 total: hybrid-pin 3, code-pin 5) and are counted as
+failures in every paired denominator below. Headline
+paired n=40, gpt-oss-20b, reasoning_effort low,
+temperature 0: applies raw 0/40 vs 0/40, loose-repaired
+2/40 vs 0/40, strict-repaired 5/40 vs 1/40, gold contact
+26/40 vs 24/40, diff present 35/40 vs 34/40 (hybrid-pin vs
+code-pin); scored 72 headline rows (77 with the auxiliary
+tier, whose 5 hybrid1000 rows score strict 1/5, gold 2/5);
+paired-complete (both answers non-empty) 33/40. Claim
+scope: at n=40 the strict-applies gap (5 vs 1) is the
+headline signal and raw applies is 0 in both arms, so the
+claim is only that hybrid evidence produces more
+strict-repairable, gold-touching patches under this
+template and reader; no resolved-rate ranking follows
+(below). Resolved, strict-applied rows only,
+FAIL_TO_PASS only with PASS_TO_PASS unchecked (§12.23
+deviation): hybrid-pin 1/5 (django-12155 passes;
+django-17029 fails; xarray-6992, pytest-7324 and
+scikit-learn-14710 fail on environment/collection, not on
+the patch), code-pin 1/1 (django-16333 passes), auxiliary
+hybrid1000 0/1 (scikit-learn-14710, same environment
+failure). No gold/test material was ingested; gold contact
+is diff-header file paths on the scoring side only, and
+test_patch was read only by the post-generation resolved
+evaluation.
+
+**cf_r450 freeze: prepared, not launched.**
+`make_prompts_cf.py` wraps the cycle-29 evidence packs
+(hybrid-cf_r4501000, 40 packs, mean 997 evidence tokens vs
+hybrid-pin 996) in the identical tiered-freeze template
+and verifies byte-for-byte that re-wrapping the hybrid-pin
+evidence reproduces the tiered freeze's hybrid-pin1000
+prompts 40/40 -- so the completed pin arm (EMPTY retained)
+is the paired control and only the 40 cf rows need reader
+quota (`patch_prompts_cf.jsonl`, sha256 in
+`cycle67_cf_freeze.log`, gitignored like the other prompt
+freezes). Launch waits until the running auxiliary tier no
+longer competes for the saturated TPD quota; scoring is
+score_patches.py (raw/repaired/strict, gold contact) then
+cycle44_resolved.py (FAIL_TO_PASS only), reader
+gpt-oss-20b as the main result. The optional
+cf_r450+beam1000+dedupe arm (§12.29) still has no prepared
+packs and is not part of this freeze.
+
+**C++ regex/locale gloss: adopted (116).**
+`cycle67_cpp_gloss.py` appends one self-authored
+purpose fact per subject in the stated bounded scope: the
+top-level regex types/aliases and regex_constants enums,
+the non-alias, non-operator, non-constructor members of
+basic_regex/match_results/sub_match/regex_error/
+regex_traits, and the locale surface (locale members,
+collate/ctype/codecvt/messages/money/num/time facets and
+byname forms, get_money/put_money, use_facet/has_facet,
+setlocale/localeconv/lconv, chars_format). No external
+text copied or consulted. std::format itself has no
+subject in the patch, so the format remainder is only
+chars_format here; that coverage hole is recorded, not
+glossed over. Sealed fresh11 prices 0/8 -> 8/8 alone
+(precision 0.000 -> 0.150) and 8/8 in prod mix (0.136).
+In-set flat: 19/24 alone (0.227 -> 0.226) and 20/24 prod
+mix (0.231 -> 0.236), identical miss sets; production
+unchanged (15/16, 0.988 in the single-patch prod mix);
+removal exact. Adopted: C++ patch 14,070 -> 14,186 facts,
+glossed 792 -> 908 of 4,985 subjects. Claim scope:
+fresh11 targets are inside the glossed scope by
+construction, n=8; reader impact unpriced (quota).
+
+**Python tkinter.EventType gloss: rejected (39).**
+`cycle67_python_gloss.py` appends one self-authored
+purpose fact per EventType member (the whole tkinter
+surface is purpose-less in the patch). Sealed fresh18
+prices 2/8 -> 8/8 alone (precision 0.035 -> 0.235) and
+8/8 in prod mix (0.221), but in-set falls 18/24 -> 17/24
+alone (0.152 -> 0.149) and 17/24 -> 16/24 prod mix: the
+collections.defaultdict named query flips in both, its
+class fact crowded out by its own members (pack dump
+shows no tkinter fact entering the pack; the flip is a
+global score shift, not lexical overlap). Every bounded
+form flips identically: nokey (35, Key family dropped;
+fresh18 7/8), first20 and last19 alphabetical halves.
+CAND_K=128 on the glossed form restores prod mix only
+(17/24; alone still 17/24). Dilution cost wins under the
+cycle-61 precedent; the tranche is rejected and the
+Python patch is unchanged at 51,417 facts. The gloss
+script and logs stay as the priced record; a future
+mechanism that protects class facts at the pack margin
+would re-price it.
+
+**Coding-mix tax: CAND_K=128 priced, not adopted.**
+Bench-side candidate-list widening (CAND_K env, default
+64; no library change) on the adopted eight-patch set:
+in-set alone 162/192 -> 164/192 (Rust 19 -> 20, Python
+18 -> 19, Go 16 -> 17, C++ 19 -> 18), coding-mix
+144/192 -> 145/192 (Python 16 -> 17, C 16 -> 17, Java
+20 -> 19), full-mix 145/192 -> 146/192 (Python 15 -> 17,
+C 16 -> 17, Go 16 -> 15, Java 21 -> 20); production flat
+(15/16, 0.981, foreign 0/206 vs 0/203). The tax is
+therefore partly candidate truncation, but the gain is
++2/+1/+1 on the same in-set the knob was priced on, with
+per-language flips in both directions; adopting it means
+changing the library caller default (lib.rs/main/repack
+64) and re-pricing gates, probe and a fresh set first.
+Recorded as a measured candidate, not adopted. (The
+CAND_K=128 run's removal phase was interrupted by a
+runtime restart after all reach numbers and the
+production row were recorded; removal exactness is claimed
+only for the adopted CAND_K=64 form.)
+
+**Eight-patch full mix, adopted forms** (204,765 facts
+with production, 183,899 coding): in-set alone 162/192
+flat (TS 24, DOM 21, Rust 19, Python 18, Go 16, Java 22,
+C++ 19, C 23), coding-mix 144/192 flat, full-mix 145/192
+flat (TS 23, DOM 21, Rust 18, Python 15, Go 16, Java 21,
+C++ 15, C 16); production identical (15/16, 0.981,
+foreign 0/203); patch removal exact in every mix, final
+counts equal prod-only. All patches remain available, not
+default co-ingest; default co-ingest remains a user
+decision, as do the HTML/CSS MDN CC-BY-SA license and the
+Java/C++ purpose-prose questions.
+
+**Invariants.** Library source unchanged. Test suite
+127/127 (115+6+6) plus 12 atomizer unit tests; probe,
+Japanese gate (relevant 30/30, leaks 0/24) and English
+production gate (leaks 0/10) logs byte-identical to
+§12.66; production gold 15/16 prod-only (0.991) and in
+the eight-patch full mix (0.981, foreign 0/203); patch
+removal exact in every mix. Corpus totals: eight
+available coding patches (plus WebWorker and common core,
+also available), eight-patch coding mix 183,899 facts,
+in-set alone 162/192, full-mix 145/192; common core 148
+topics / 671 facts; glossed C++ 908/4,985, Java
+646/13,115, C 1,043/9,075 (denominators as recorded in
+§12.66).
+
+**Next candidates**: (1) Launch the prepared cf_r450
+freeze (40 cf rows against the completed pin control)
+once the auxiliary tier stops competing for quota; then
+reader impact of the symptom packs. (2) CAND_K=128
+validation on a sealed fresh set plus gates/probe/Hotpot
+re-pricing before any library-default change. (3) Gloss
+scope expansion continues (Java stream/time/io remainder
+and the recovered deprecated surface, C nameser/tcp enum
+long tail, Python socket long tail; self-authored, sealed
+fresh per tranche), and the std::format coverage hole in
+the C++ patch. (4) Coding corpus: HTML/CSS (MDN
+CC-BY-SA) license decision held; default co-ingest
+decision with the updated materials (eight-patch full-mix
+145/192, alone 162/192, coding-mix 144/192). (5) Reader
+A/B at large on HotpotQA after quota reset (§12.20).
+(6) LongMemEval for supersession.

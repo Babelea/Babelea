@@ -1,0 +1,8 @@
+symptom	Which std::basic_regex flag makes pattern matching ignore letter case in C++?	std.basic_regex::icase
+symptom	How do I iterate over every regular expression match in a string in C++?	std::sregex_iterator
+symptom	How do I get the text captured by one parenthesized group of a regex match in C++?	std.sub_match::str
+symptom	How do I build a replacement string from a regex match using dollar references to capture groups in C++?	std.match_results::format
+symptom	How do I install a locale as the global default for streams in C++?	std.locale::global
+symptom	How do I read a monetary amount from a stream using locale rules in C++?	std::get_money
+symptom	Which locale facet formats numbers as text according to locale conventions in C++?	std::num_put
+symptom	Which locale facet compares strings for locale-aware alphabetical ordering in C++?	std::collate

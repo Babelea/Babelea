@@ -1,0 +1,8 @@
+symptom	Which tkinter.EventType member is reported when a mouse button is pressed down on a widget in Python?	tkinter.EventType::ButtonPress
+symptom	Which tkinter.EventType member is reported when the mouse pointer moves within a widget in Python?	tkinter.EventType::Motion
+symptom	Which tkinter.EventType member is reported when the user scrolls the mouse wheel over a widget in Python?	tkinter.EventType::MouseWheel
+symptom	Which tkinter.EventType member is reported when a keyboard key is pressed while a widget has focus in Python?	tkinter.EventType::KeyPress
+symptom	Which tkinter.EventType member is reported when a widget is resized or moved in Python?	tkinter.EventType::Configure
+symptom	Which tkinter.EventType member is reported when a widget is destroyed in Python?	tkinter.EventType::Destroy
+symptom	Which tkinter.EventType member is reported when keyboard focus moves into a widget in Python?	tkinter.EventType::FocusIn
+symptom	Which tkinter.EventType member is reported when the mouse pointer enters a widget in Python?	tkinter.EventType::Enter
