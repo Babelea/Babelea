@@ -1,0 +1,29 @@
+budget=500
+coding-c-musl-v1.2.5: 11388 statements, 200855 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=11388 active=11388 superseded=0 in 0.97s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 21/24 mean precision 0.387 owner precision 0.070 mean pack tokens 167 foreign facts 0/200 unrelated leaked 0/4
+  named: reach 7/8
+  symptom: reach 7/8
+  constraint: reach 7/8
+  MISS [named] pack=8 tok=149 What does exit do in C?
+  MISS [symptom] pack=15 tok=315 How do I find the length of a string in C?
+  MISS [constraint] pack=0 tok=0 Is the result of rand guaranteed to be evenly distributed in C?
+prod-only store: facts=20866 active=20701 superseded=165 in 0.97s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=32254 active=32089 superseded=165 in 2.01s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 20/24 mean precision 0.302 owner precision 0.040 mean pack tokens 176 foreign facts 86/254 unrelated leaked 1/4
+  named: reach 7/8
+  symptom: reach 8/8
+  constraint: reach 5/8
+  MISS [named] pack=9 tok=151 What does exit do in C?
+  MISS [constraint] pack=20 tok=408 What does malloc return when allocation fails in C?
+  MISS [constraint] pack=8 tok=174 Does free accept a null pointer in C?
+  MISS [constraint] pack=0 tok=0 Is the result of rand guaranteed to be evenly distributed in C?
+  LEAK pack=18 tok=288 What is the capital of France?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=11388 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

@@ -9943,3 +9943,145 @@ license decision held; default co-ingest decision with
 the updated materials (eight-patch full-mix 144/192,
 alone 162/192). (4) Reader A/B at large on HotpotQA after
 quota reset (§12.20). (5) LongMemEval for supersession.
+
+### 12.61 Cycle 61: C remainder gloss rejected (415 self-authored/derived, fresh6 0/8 -> 8/8 but in-set alone 23/24 -> 21/24 and prod mix 21/24 -> 20/24 in every bounded form), common-core tranche 6 adopted (16 topics, fresh6 0/8 -> 8/8, prod-mix in-set flat, alone -1 recorded); patch A/B 71/160, paired n=35 (2026-12-12)
+
+Roadmap: §12.60 next candidates (2) gloss scope expansion,
+C remainder (math/complex/tgmath variants, wchar, termios,
+sched), plus (1) patch A/B quota, and core tranche 6.
+Sealed fresh6 sets (8 C symptom queries inside the declared
+tranche scope: cfmakeraw, sched_setaffinity, sched_yield,
+cabs, conj, mbsnrtowcs, wcwidth, hypotf; 8 core symptom
+queries: priority-queue, huffman-coding, diffie-hellman,
+websocket, memory-paging, file-descriptor, context-switch,
+cpu-cache), sha256 in `cycle61_fresh_seal.log` before any
+gloss/core authoring. No library change. Bench additions:
+the two query sets, `cycle61_c_gloss.py`, core tranche 6 in
+`core_atomize.py`, the gloss61/core61 pricing artifacts
+including area ablations, cycle-61 logs, `cycle61_run.sh`.
+No push.
+
+**Patch A/B progress.** 70/160 -> 71/160 rows: the Pi runner
+is alive, was not restarted, and TPD quota is still
+saturated (200,000/day) with the sliding window admitting
+roughly one row per 11-13-minute 429 patient sleep, so the
+headline is still trickling rather than stalled. The
+symptom-pack reader measurement remains deferred rather
+than competing with the headline run. Headline paired n
+stays 35 (the 71st row is an unpaired hybrid-pin row;
+EMPTY rows counted as recorded failures, six in total):
+applies raw 0/35 vs 0/35, strict 4/35 vs 0/35, gold
+contact 23/35 vs 21/35 (hybrid-pin vs code-pin); scored
+65, paired-complete instances 30. No ranking claim at
+this n. 9 headline rows remain of 80. Resolved remains
+FAIL_TO_PASS-only on the venv-feasible slice with
+PASS_TO_PASS unchecked (§12.23 deviation; django-12155 the
+one pass); no gold/test material ingested.
+
+**C remainder gloss: rejected.** `cycle61_c_gloss.py`
+appends one self-authored `purpose` fact per subject (no
+external text copied or consulted), scope stated in the
+script: function subjects only in math (float/long-double
+variants and remainder), complex, tgmath type-generic
+forms, wchar remainder plus wctype, termios, and sched
+(CPU sets, scheduling, namespaces); constants and types
+(FP_*, M_*, CLONE_*, SCHED_*, cc_t, cpu_set_t, ...) stay
+unglossed. 415 gloss (136 explicitly authored base
+functions + 279 derived variants reusing the base gloss
+with a stated precision/form suffix: f/l, _unlocked, _l
+locale, CPU_*_S, tgmath type-generic), C patch would go
+11,032 -> 11,447 facts, glossed subjects 586 -> 1,001 of
+8,855. Sealed fresh6 reach 0/8 -> 8/8 alone and in prod
+mix, precision 0.000 -> 0.436 alone, mean pack 152 -> 140
+tokens; production unchanged (15/16, 0.991, foreign
+0/209); removal exact. But in-set reach fell 23/24 ->
+21/24 alone (new misses: strlen symptom, rand constraint)
+and 21/24 -> 20/24 in prod mix, precision 0.405 -> 0.387
+alone. Unlike the Java reflect tranche (§12.60), the harm
+does not localize: dropping any single area (math,
+complex, tgmath, wchar, wctype, termios) left in-set
+alone at 21/24, dropping sched recovered only to 22/24;
+authored-only (136), no-derived-math/tgmath (226),
+no-wchar/wctype (330), no-wchar/wctype/sched (295), and
+termios+sched+complex-only (119) forms all priced
+21-22/24 alone and 20/24 in prod mix. No bounded form
+recovers the base reach, so the tranche is rejected as a
+whole and `out-c-musl/facts.tsv` stays the gloss59 form;
+the script and pricing artifacts are kept for a future
+mechanism cycle. Claim scope: fresh6 targets are inside
+the declared gloss scope by construction, n=8; this
+prices purpose surface for the tranche, not reader
+impact (quota). The broad-dilution pattern (generic
+vocabulary in new purpose facts displacing in-set gold,
+cf. §12.59/§12.60) now costs reach, not only precision,
+at this tranche size; why is unmeasured.
+
+**Common-core tranche 6: adopted.** 16 self-authored
+topics added to `core_atomize.py` (priority-queue, deque,
+quickselect, huffman-coding, run-length-encoding,
+diffie-hellman, hmac, websocket, remote-procedure-call,
+container, hypervisor, memory-paging, file-descriptor,
+system-call, context-switch, cpu-cache), each kind + 4
+aspect facts, aliases are alternative names only. Core
+patch 132 -> 148 topics, 591 -> 671 facts; the first 591
+facts are byte-identical to the pre-61 form. Sealed core
+fresh6 reach 0/8 -> 8/8 alone and in prod mix, precision
+0.000 -> 0.675 alone (0.625 prod mix), mean pack 441 ->
+85 tokens alone. In-set reach 21/24 -> 20/24 alone (the
+observer-pattern symptom flips to miss, pack 483 tokens)
+but flat 22/24 in prod mix, precision 0.466 -> 0.426
+alone; production unchanged (15/16, 0.991, foreign
+0/209); removal exact. Half-tranche ablations localize
+the alone displacement to the first eight topics, but
+dropping websocket (or websocket+hmac+diffie-hellman)
+does not recover it, so it is the same broad dilution,
+not one topic. Adopted on reach grounds: fresh +8,
+prod-mix in-set flat, production identical; the alone
+-1 and precision cost are recorded here rather than
+hidden. This is the line against the C tranche above,
+which also lost prod-mix reach. `out-coding-core/
+facts.tsv` is the tranche-6 form, regenerated
+byte-identically by `core_atomize.py`. Claim scope:
+fresh6 subjects were absent from the base patch by
+construction, so this prices coverage+facts jointly for
+the 16 topics, not retrieval over pre-existing subjects.
+
+**Eight-patch full mix, adopted forms** (201,019 facts,
+unchanged from §12.60 since the C tranche was rejected
+and core is not in the eight): identical to §12.60 except ingest
+timing lines; in-set alone 162/192, full-mix 144/192;
+production identical (15/16, 0.981, foreign 0/203);
+patch removal exact in every mix. All patches remain
+available, not default co-ingest; if default co-ingest
+is ever adopted, the mix trade needs re-pricing at that
+budget (§12.56).
+
+**Invariants.** Library source unchanged. Test suite
+126/126 (114+6+6) plus 12 atomizer unit tests; probe,
+Japanese gate (relevant 30/30, leaks 0/24) and English
+production gate (leaks 0/10) logs byte-identical to
+§12.60; production gold 15/16 prod-only (0.991) and in
+the eight-patch full mix (0.981, foreign 0/203); patch
+removal exact in every mix; adopted core patch
+regenerates byte-identically; C patch unchanged (gloss59
+form, 11,032 facts, glossed subjects 586/8,855). Corpus
+totals: eight available coding patches (plus WebWorker
+and common core, also available), eight-patch full mix
+201,019 facts, in-set alone 162/192, full-mix 144/192;
+common core 148 topics / 671 facts.
+
+**Next candidates**: (1) Patch A/B headline completion as
+quota trickles (9 headline rows remain of 80; EMPTY rows
+stay recorded failures); then the cf_r450 freeze (§12.29),
+and reader impact of the symptom packs. (2) Dilution
+mechanism: gloss/core additions now cost in-set reach
+(C remainder rejected, core alone -1, Java reflect
+rejected §12.60) — a mechanism hypothesis and pricing
+(e.g. purpose-fact scoring weight, owner caps) before
+further gloss tranches; Java reflect and C remainder
+re-price under it. (3) Coding corpus: HTML/CSS (MDN
+CC-BY-SA) license decision held; default co-ingest
+decision with the updated materials (eight-patch
+full-mix 144/192, alone 162/192). (4) Reader A/B at
+large on HotpotQA after quota reset (§12.20).
+(5) LongMemEval for supersession.

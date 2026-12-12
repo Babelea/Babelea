@@ -1,0 +1,8 @@
+symptom	I need a queue where the highest priority item always comes out first regardless of insertion order. What data structure is that?	priority-queue
+symptom	How does lossless compression assign shorter bit codes to symbols that occur more often, using a prefix tree?	huffman-coding
+symptom	How can two parties agree on a shared secret over a public channel without ever sending the secret itself?	diffie-hellman
+symptom	How does a browser keep a full-duplex connection open so the server can push messages at any time after an HTTP upgrade?	websocket
+symptom	How does an operating system give each process its own virtual address space by mapping fixed-size pages to physical frames?	memory-paging
+symptom	What small integer handle does a process use to refer to an open file, socket, or pipe in Unix-like systems?	file-descriptor
+symptom	What happens when the CPU stops running one thread and resumes another, saving and restoring registers and stack state?	context-switch
+symptom	Why is accessing memory that was recently used much faster than random access to main memory, and what hardware structure causes that?	cpu-cache

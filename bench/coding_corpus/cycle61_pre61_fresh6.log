@@ -1,0 +1,33 @@
+budget=500
+coding-core-v1: 591 statements, 11171 statement tokens (o200k, titles excluded)
+coding-core-v1-only store: facts=591 active=591 superseded=0 in 0.05s
+coding-core-v1 queries / coding-core-v1-only: gold reach 0/8 mean precision 0.000 owner precision 0.000 mean pack tokens 441 foreign facts 0/125 unrelated leaked 0/0
+  symptom: reach 0/8
+  MISS [symptom] pack=17 tok=451 I need a queue where the highest priority item always comes out first regardless of insertion order. What data structure is that?
+  MISS [symptom] pack=17 tok=494 How does lossless compression assign shorter bit codes to symbols that occur more often, using a prefix tree?
+  MISS [symptom] pack=16 tok=496 How can two parties agree on a shared secret over a public channel without ever sending the secret itself?
+  MISS [symptom] pack=17 tok=500 How does a browser keep a full-duplex connection open so the server can push messages at any time after an HTTP upgrade?
+  MISS [symptom] pack=4 tok=93 How does an operating system give each process its own virtual address space by mapping fixed-size pages to physical frames?
+  MISS [symptom] pack=19 tok=500 What small integer handle does a process use to refer to an open file, socket, or pipe in Unix-like systems?
+  MISS [symptom] pack=17 tok=498 What happens when the CPU stops running one thread and resumes another, saving and restoring registers and stack state?
+  MISS [symptom] pack=18 tok=495 Why is accessing memory that was recently used much faster than random access to main memory, and what hardware structure causes that?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.39s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=21457 active=21292 superseded=165 in 1.44s
+coding-core-v1 queries / full-mix: gold reach 0/8 mean precision 0.000 owner precision 0.000 mean pack tokens 320 foreign facts 9/98 unrelated leaked 0/0
+  symptom: reach 0/8
+  MISS [symptom] pack=24 tok=493 I need a queue where the highest priority item always comes out first regardless of insertion order. What data structure is that?
+  MISS [symptom] pack=18 tok=492 How does lossless compression assign shorter bit codes to symbols that occur more often, using a prefix tree?
+  MISS [symptom] pack=16 tok=497 How can two parties agree on a shared secret over a public channel without ever sending the secret itself?
+  MISS [symptom] pack=2 tok=51 How does a browser keep a full-duplex connection open so the server can push messages at any time after an HTTP upgrade?
+  MISS [symptom] pack=1 tok=31 How does an operating system give each process its own virtual address space by mapping fixed-size pages to physical frames?
+  MISS [symptom] pack=1 tok=9 What small integer handle does a process use to refer to an open file, socket, or pipe in Unix-like systems?
+  MISS [symptom] pack=18 tok=495 What happens when the CPU stops running one thread and resumes another, saving and restoring registers and stack state?
+  MISS [symptom] pack=18 tok=494 Why is accessing memory that was recently used much faster than random access to main memory, and what hardware structure causes that?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-core-v1): removed=591 facts=20866 active=20701
+PROD queries / after coding-core-v1 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

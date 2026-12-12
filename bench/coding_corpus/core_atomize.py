@@ -6,13 +6,15 @@ core (algorithms, data structures, design patterns, generic error
 causes, systems concepts). No external text is copied; every
 statement below was written for this patch, so there is no
 third-party license surface. Scope is deliberately small and
-explicit: 132 topics (68 cycle-33 + 16 cycle-57 tranche 2 +
+explicit: 148 topics (68 cycle-33 + 16 cycle-57 tranche 2 +
 16 cycle-58 tranche 3: graph/string algorithms, sketches,
 distributed-systems mechanisms + 16 cycle-59 tranche 4:
 string/sort algorithms, OS memory, network transport, web
 security and cryptography basics + 16 cycle-60 tranche 5:
 data structures, search indexing, runtime and concurrency
-mechanisms, encoding and symmetric cryptography).
+mechanisms, encoding and symmetric cryptography + 16 cycle-61
+tranche 6: structures, compression, key agreement, networking,
+OS and hardware mechanisms).
 This is a seed core, not a
 textbook; coverage claims are limited to the topics listed here.
 
@@ -762,6 +764,104 @@ TOPICS = {
         ("property", "expands data by about a third and is an encoding, not encryption; anyone can decode it"),
         ("pitfall", "the standard alphabet contains plus and slash, which need the URL-safe variant in URLs and filenames"),
     ], ["base64"]),
+    # --- cycle-61 tranche 6: structures, compression, crypto,
+    # networking, OS and hardware mechanisms ---
+    "priority-queue": ("a queue ordered by priority rather than arrival", [
+        ("purpose", "always returns the highest priority item first, regardless of insertion order"),
+        ("mechanism", "usually a binary heap where insertion and removal of the extreme element cost O(log n)"),
+        ("property", "ties between equal priorities have no guaranteed order unless a sequence number is added"),
+        ("pitfall", "changing an item's priority in place needs a decrease-key operation many implementations lack"),
+    ], []),
+    "deque": ("a double-ended queue data structure", [
+        ("purpose", "supports pushing and popping at both the front and the back in O(1)"),
+        ("mechanism", "implemented as a ring buffer or linked blocks so neither end shifts the whole contents"),
+        ("property", "generalizes both stack and queue; a sliding-window maximum uses it to keep candidates in order"),
+        ("pitfall", "random access by index may be slower than a plain array depending on the implementation"),
+    ], ["double-ended queue"]),
+    "quickselect": ("a selection algorithm related to quicksort", [
+        ("purpose", "finds the k-th smallest element without fully sorting the array"),
+        ("mechanism", "partitions around a pivot like quicksort but recurses only into the side containing k"),
+        ("property", "average O(n) time, though a bad pivot sequence degrades it to O(n^2)"),
+        ("pitfall", "it rearranges the input in place, so copy first if the original order matters"),
+    ], []),
+    "huffman-coding": ("a lossless prefix-code compression scheme", [
+        ("purpose", "assigns shorter bit codes to symbols that occur more often, shrinking the encoded data"),
+        ("mechanism", "repeatedly merges the two least frequent symbols into a tree; paths from the root are the codes"),
+        ("property", "no code is a prefix of another, so the bit stream decodes unambiguously without separators"),
+        ("pitfall", "the code table itself must be stored or rebuilt, which eats the gain on small inputs"),
+    ], ["huffman code"]),
+    "run-length-encoding": ("a simple lossless compression scheme", [
+        ("purpose", "replaces runs of a repeated value with one copy plus a count of repetitions"),
+        ("mechanism", "scans the input and emits a value and run length whenever the value changes"),
+        ("property", "works well on data with long repeats such as simple images and sparse bitmaps"),
+        ("pitfall", "on data without repeats it expands the output instead of compressing it"),
+    ], ["rle"]),
+    "diffie-hellman": ("a key-agreement protocol", [
+        ("purpose", "lets two parties agree on a shared secret over a public channel without sending the secret itself"),
+        ("mechanism", "each side publishes a public value derived from a private exponent; both combine them into the same secret"),
+        ("property", "security rests on the discrete logarithm problem being hard to reverse"),
+        ("pitfall", "unauthenticated exchange is open to a man-in-the-middle, so it is paired with signatures or certificates"),
+    ], ["diffie-hellman key exchange"]),
+    "hmac": ("a keyed message authentication code", [
+        ("purpose", "proves a message came from a holder of the secret key and was not altered"),
+        ("mechanism", "hashes the message together with the key in a nested two-pass construction over a hash function"),
+        ("property", "unlike a plain hash, an attacker without the key cannot forge a valid tag"),
+        ("pitfall", "comparing tags with early-exit equality leaks timing; use a constant-time comparison"),
+    ], ["hash-based message authentication code"]),
+    "websocket": ("a full-duplex web communication protocol", [
+        ("purpose", "keeps a connection open so the server can push messages at any time, not only in reply to requests"),
+        ("mechanism", "starts as an HTTP request that upgrades the connection, then exchanges framed messages both ways"),
+        ("property", "lower overhead than polling, with small frame headers after the handshake"),
+        ("pitfall", "connections are stateful, so load balancers and proxies must handle long-lived sockets"),
+    ], ["web socket"]),
+    "remote-procedure-call": ("a distributed communication abstraction", [
+        ("purpose", "lets a program call a function that executes on another machine as if it were local"),
+        ("mechanism", "a stub serializes the arguments, sends them over the network, and unmarshals the reply"),
+        ("property", "hides transport details but not latency, partial failure, or version skew between sides"),
+        ("pitfall", "a timeout does not say whether the call ran, so retries need idempotency"),
+    ], ["rpc"]),
+    "container": ("an operating-system-level isolation unit", [
+        ("purpose", "packages an application with its dependencies and runs it isolated from other workloads on one host"),
+        ("mechanism", "namespaces give private views of processes, network, and filesystem while cgroups limit CPU and memory"),
+        ("property", "shares the host kernel, so it starts faster and uses less memory than a virtual machine"),
+        ("pitfall", "isolation is weaker than a hypervisor's; a kernel exploit can escape to the host"),
+    ], ["os container"]),
+    "hypervisor": ("software that runs virtual machines", [
+        ("purpose", "lets several guest operating systems share one physical machine as separate virtual machines"),
+        ("mechanism", "traps privileged guest operations and emulates or passes through hardware devices"),
+        ("property", "each guest has its own kernel, giving stronger isolation than containers at higher overhead"),
+        ("pitfall", "device emulation is a large attack surface; passthrough reduces it but complicates migration"),
+    ], ["virtual machine monitor", "vmm"]),
+    "memory-paging": ("a virtual memory management scheme", [
+        ("purpose", "gives each process its own virtual address space mapped onto physical memory"),
+        ("mechanism", "the address space is split into fixed-size pages that a page table maps to physical frames"),
+        ("property", "pages can be swapped to disk, shared between processes, or marked read-only for protection"),
+        ("pitfall", "touching a non-resident page faults into the kernel, and thrashing collapses performance"),
+    ], ["paging", "virtual memory paging"]),
+    "file-descriptor": ("a small integer handle for an open resource", [
+        ("purpose", "refers to an open file, socket, or pipe within a process in Unix-like systems"),
+        ("mechanism", "indexes a per-process table whose entries point at kernel objects with a file position and flags"),
+        ("property", "the same descriptor API works uniformly for files, sockets, pipes, and devices"),
+        ("pitfall", "descriptors are a finite per-process resource; leaking them eventually fails opens with EMFILE"),
+    ], ["fd"]),
+    "system-call": ("the controlled entry point into the kernel", [
+        ("purpose", "lets a user program request kernel services such as file I/O, process creation, or memory mapping"),
+        ("mechanism", "a trap instruction switches the CPU to privileged mode with a call number and arguments in registers"),
+        ("property", "the boundary lets the kernel validate pointers and permissions before acting"),
+        ("pitfall", "each call has fixed overhead, so batching many small operations is much faster"),
+    ], ["syscall"]),
+    "context-switch": ("the CPU handover between threads", [
+        ("purpose", "stops running one thread and resumes another so many threads share one core"),
+        ("mechanism", "saves registers and stack state of the outgoing thread and restores those of the incoming one"),
+        ("property", "enables preemptive multitasking but costs cache warmth as well as the switch itself"),
+        ("pitfall", "excessive switching from lock contention or tiny time slices wastes most of the CPU"),
+    ], []),
+    "cpu-cache": ("fast on-chip memory between CPU and RAM", [
+        ("purpose", "makes recently used memory much faster to access again than going to main memory"),
+        ("mechanism", "stores copies of memory in cache lines across levels, exploiting temporal and spatial locality"),
+        ("property", "sequential access prefetches well, while pointer-chasing over scattered objects misses constantly"),
+        ("pitfall", "two cores writing different variables in one cache line cause false sharing and slow both down"),
+    ], ["cache memory"]),
 }
 
 

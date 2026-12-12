@@ -1,0 +1,33 @@
+budget=500
+coding-c-musl-v1.2.5: 11032 statements, 192796 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=11032 active=11032 superseded=0 in 6.11s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 0/8 mean precision 0.000 owner precision 0.000 mean pack tokens 152 foreign facts 0/59 unrelated leaked 0/0
+  symptom: reach 0/8
+  MISS [symptom] pack=14 tok=329 How do I put a terminal into raw mode so keystrokes arrive immediately without echo or line editing in C?
+  MISS [symptom] pack=7 tok=128 How do I pin my process to run only on specific CPU cores in C?
+  MISS [symptom] pack=4 tok=73 How do I voluntarily give up the CPU so other runnable threads can run in C?
+  MISS [symptom] pack=7 tok=136 How do I get the magnitude, the absolute value, of a complex number in C?
+  MISS [symptom] pack=13 tok=242 How do I flip the sign of the imaginary part of a complex number in C?
+  MISS [symptom] pack=10 tok=221 How do I convert a bounded multibyte string into wide characters in C?
+  MISS [symptom] pack=3 tok=68 How do I find how many terminal columns a wide character occupies when printed in C?
+  MISS [symptom] pack=1 tok=20 How do I compute the length of the hypotenuse from two float sides without undue overflow in C?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.60s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=31898 active=31733 superseded=165 in 2.90s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 0/8 mean precision 0.000 owner precision 0.000 mean pack tokens 174 foreign facts 11/73 unrelated leaked 0/0
+  symptom: reach 0/8
+  MISS [symptom] pack=17 tok=376 How do I put a terminal into raw mode so keystrokes arrive immediately without echo or line editing in C?
+  MISS [symptom] pack=3 tok=45 How do I pin my process to run only on specific CPU cores in C?
+  MISS [symptom] pack=4 tok=73 How do I voluntarily give up the CPU so other runnable threads can run in C?
+  MISS [symptom] pack=8 tok=137 How do I get the magnitude, the absolute value, of a complex number in C?
+  MISS [symptom] pack=14 tok=199 How do I flip the sign of the imaginary part of a complex number in C?
+  MISS [symptom] pack=11 tok=242 How do I convert a bounded multibyte string into wide characters in C?
+  MISS [symptom] pack=15 tok=296 How do I find how many terminal columns a wide character occupies when printed in C?
+  MISS [symptom] pack=1 tok=20 How do I compute the length of the hypotenuse from two float sides without undue overflow in C?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 154 foreign facts 0/210 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=11032 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

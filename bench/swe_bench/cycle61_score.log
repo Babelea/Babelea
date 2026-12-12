@@ -1,0 +1,5 @@
+scored=65
+condition                n  diff  applies  rep  gold  only_gold  apply+gold  rep+gold  strict  strict+gold
+babelea1000-code-pin    31    30        0    0    21         21           0         0       0            0
+hybrid-pin1000          34    32        0    1    23         23           0         1       4            4
+paired-complete instances=30 (conditions: babelea1000-code-pin, hybrid-pin1000)
