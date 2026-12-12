@@ -1,0 +1,235 @@
+warning: field `sentence_initial` is never read
+   --> src/entities.rs:310:5
+    |
+306 | struct Word {
+    |        ---- field in this struct
+...
+310 |     sentence_initial: bool,
+    |     ^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `babelea` (lib) generated 1 warning
+warning: `babelea` (lib test) generated 1 warning (1 duplicate)
+warning: unused variable: `f`
+   --> examples/cycle13_sweep.rs:747:37
+    |
+747 |                         if let Some(f) = plain.get(*id) {
+    |                                     ^ help: if this is intentional, prefix it with an underscore: `_f`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `babelea` (example "cycle13_sweep") generated 1 warning (run `cargo fix --example "cycle13_sweep" -p babelea` to apply 1 suggestion)
+warning: unused variable: `store`
+   --> examples/cycle20_sweep.rs:218:9
+    |
+218 |         store: &Store,
+    |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_store`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `babelea` (example "cycle20_sweep") generated 1 warning (run `cargo fix --example "cycle20_sweep" -p babelea` to apply 1 suggestion)
+warning: unused import: `Tokenizer`
+  --> examples/cycle40_shape.rs:16:42
+   |
+16 | use babelea::tokenizer::{O200kTokenizer, Tokenizer};
+   |                                          ^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `babelea` (example "cycle40_shape") generated 1 warning (run `cargo fix --example "cycle40_shape" -p babelea` to apply 1 suggestion)
+warning: variable does not need to be mutable
+   --> examples/reader_bench_export.rs:139:9
+    |
+139 |     let mut push = |sentences: &mut Vec<String>, s: String| sentences.push(s);
+    |         ----^^^^
+    |         |
+    |         help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `forced_word` is never used
+  --> examples/cycle41_diag.rs:43:4
+   |
+43 | fn forced_word(w: f64) -> RegimeParams {
+   |    ^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `babelea` (example "reader_bench_export") generated 1 warning (run `cargo fix --example "reader_bench_export" -p babelea` to apply 1 suggestion)
+warning: `babelea` (example "cycle41_diag") generated 1 warning
+warning: function `forced_word` is never used
+  --> examples/cycle42_diag.rs:46:4
+   |
+46 | fn forced_word(w: f64) -> RegimeParams {
+   |    ^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `babelea` (example "cycle42_diag") generated 1 warning
+warning: unused variable: `tok`
+   --> examples/cycle43_diag.rs:133:15
+    |
+133 | fn own_scores(tok: &O200kTokenizer, index: &Index, store: &Store, id: FactId,
+    |               ^^^ help: if this is intentional, prefix it with an underscore: `_tok`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `babelea` (example "cycle43_diag") generated 1 warning (run `cargo fix --example "cycle43_diag" -p babelea` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 2.49s
+     Running unittests src/lib.rs (target/release/build/babelea/31a7ea24bc66cd52/out/babelea-31a7ea24bc66cd52)
+
+running 114 tests
+test code::tests::ambiguous_bare_names_mint_no_edge ... ok
+test atomize::tests::empty_source_yields_nothing ... ok
+test atomize::tests::splits_english_and_japanese_sentences ... ok
+test atomize::tests::skips_blank_lines_and_groups_terminators ... ok
+test code::tests::atomizes_defined_in_calls_imports_implements ... ok
+test code::tests::mentions_facts_are_pure_addition ... ok
+test code::tests::named_symbol_pin_selects_unique_named_symbol ... ok
+test derive::tests::algebra_depth_cap_bounds_chain ... ok
+test derive::tests::algebra_transitive_inheritance_constraint_syllogism ... ok
+test derive::tests::alternative_path_survives_one_premise_death ... ok
+test derive::tests::algebra_patch_removal_retracts ... ok
+test derive::tests::citizen_located_is_not_composed ... ok
+test derive::tests::capital_succession_supersedes_and_recomposes ... ok
+test derive::tests::born_in_city_derives_born_in_country ... ok
+test derive::tests::composition_patch_removal_retracts ... ok
+test derive::tests::citizen_capital_composes_both_orders ... ok
+test derive::tests::closure_reaches_country_through_region ... ok
+test derive::tests::derived_born_does_not_feed_creator_composition ... ok
+test derive::tests::direct_conclusion_blocks_composition ... ok
+test derive::tests::direct_fact_blocks_derivation ... ok
+test derive::tests::historical_capital_composes_nothing ... ok
+test derive::tests::origin_capital_and_creator_born_compose ... ok
+test derive::tests::historical_located_edge_derives_nothing ... ok
+test derive::tests::patch_removal_retracts_cross_patch_derived ... ok
+test entities::tests::comma_list_names_each_entity ... ok
+test entities::tests::english_date_and_number ... ok
+test entities::tests::english_person_sequence ... ok
+test entities::tests::english_single_mid_sentence_and_org ... ok
+test entities::tests::japanese_org_suffix_and_prefix ... ok
+test entities::tests::japanese_person_and_place ... ok
+test entities::tests::japanese_station_place ... ok
+test entities::tests::possessive_mention_names_the_plain_entity ... ok
+test entities::tests::qualified_code_path_is_an_entity ... ok
+test entities::tests::sentence_initial_single_name_population ... ok
+test ingest::tests::aliases_join_index_surface_and_entity_tokens ... ok
+test ingest::tests::auto_supersession_on_same_subject_and_kind ... ok
+test ingest::tests::auto_supersession_with_one_word_sentence_initial_name ... ok
+test ingest::tests::contained_exception_does_not_supersede_open_span ... ok
+test ingest::tests::disjoint_explicit_intervals_never_supersede ... ok
+test ingest::tests::ingest_fills_entities_and_valid_from ... ok
+test derive::tests::superseded_premise_retracts_derived ... ok
+test ingest::tests::no_auto_supersession_without_dates ... ok
+test ingest::tests::no_supersession_across_predicates ... ok
+test ingest::tests::older_update_does_not_supersede_newer_fact ... ok
+test ingest::tests::overlapping_explicit_intervals_still_supersede ... ok
+test ingest::tests::predicate_signature_distinguishes_frames ... ok
+test ingest::tests::remove_patch_clears_cross_patch_supersession_links ... ok
+test ingest::tests::remove_patch_deletes_batch_and_cleans_index ... ok
+test ingest::tests::remove_patch_restores_explicit_valid_to ... ok
+test ingest::tests::supersession_candidates_track_activity ... ok
+test ingest::tests::supersession_same_predicate_newer_date_still_fires ... ok
+test ingest::tests::validity_clause_parses_all_forms ... ok
+test ingest::tests::validity_clause_sets_interval_and_stays_out_of_signature ... ok
+test normalize::tests::dates_unify_to_canonical_form ... ok
+test normalize::tests::fullwidth_becomes_halfwidth ... ok
+test normalize::tests::long_numbers_are_grouped ... ok
+test normalize::tests::relative_dates_resolve_against_base ... ok
+test normalize::tests::short_and_special_numbers_untouched ... ok
+test derive::tests::located_in_facts_at_different_granularity_coexist ... ok
+test derive::tests::superseding_premise_rederives_conclusion ... ok
+test ingest::tests::japanese_query_packs_english_fact_only_with_aliases_o200k ... ok
+test pack::tests::gate_disabled_packs_the_weak_hits ... ok
+test pack::tests::gate_empties_pack_for_unrelated_query ... ok
+test pack::tests::gate_blocks_single_generic_content_token_o200k ... ok
+test pack::tests::gate_blocks_single_rare_function_token_match_o200k ... ok
+test pack::tests::gate_keeps_pack_for_related_query ... ok
+test pack::tests::marginal_gain_floor_cuts_band_but_exempts_gold ... ok
+test pack::tests::derived_band_does_not_claim_predicate_exemption ... ok
+test pack::tests::predicate_class_saturation_cuts_value_leaked_band ... ok
+test pack::tests::object_mention_band_does_not_claim_predicate_exemption ... ok
+test pack::tests::reference_day_prioritizes_currently_valid_fact ... ok
+test pack::tests::relative_floor_stops_pack_below_half_top_score ... ok
+test pack::tests::top_seed_is_always_packed ... ok
+test pack::tests::validity_priority_does_not_override_relevance ... ok
+test repack::tests::anchor_identifiers_need_internal_structure ... ok
+test repack::tests::extract_keys_camel_and_pascal ... ok
+test repack::tests::extract_keys_dedup_and_determinism ... ok
+test repack::tests::extract_keys_error_codes_and_keywords ... ok
+test repack::tests::extract_keys_snake_case_whole_and_parts ... ok
+test repack::tests::next_task_words_and_identifiers_anchor ... ok
+test repack::tests::query_text_is_request_keys_next_task ... ok
+test repack::tests::spec_texts_retain_identifiers_the_state_dropped ... ok
+test resolve::tests::absolute_formats_agree ... ok
+test resolve::tests::civil_roundtrip ... ok
+test resolve::tests::epoch_is_zero ... ok
+test resolve::tests::find_dates_in_text ... ok
+test resolve::tests::invalid_dates_rejected ... ok
+test resolve::tests::known_day_2026_12_09 ... ok
+test resolve::tests::relative_month_year_clamp ... ok
+test resolve::tests::relative_roundtrip ... ok
+test pack::tests::gate_japanese_howto_blocked_relevant_passes_o200k ... ok
+test pack::tests::gate_japanese_interrogative_route_o200k ... ok
+test pack::tests::prose_regime_floor_lowers_floors_for_long_candidates ... ok
+test retrieve::tests::anchor_bonus_matches_mid_sentence_entity ... ok
+test retrieve::tests::anchor_bonus_needs_whole_identifier_not_part ... ok
+test retrieve::tests::anchor_parity_sentence_initial_subject_not_underpriced ... ok
+test retrieve::tests::bridge_max_raises_weak_seed_reachable_by_bridge ... ok
+test retrieve::tests::bridge_score_prices_hub_entities_down ... ok
+test retrieve::tests::content_token_classification_by_script ... ok
+test retrieve::tests::interrogative_properties_by_answer_type ... ok
+test retrieve::tests::bridge_subject_rescoring_raises_name_matching_tail_fact ... ok
+test retrieve::tests::prose_bridge_gamma_ramp_endpoints ... ok
+test retrieve::tests::store_scale_ramp_endpoints ... ok
+test retrieve::tests::code_shaped_seeds_discriminates_qualified_names ... ok
+test retrieve::tests::gate_entity_evidence_survives_bpe_boundary ... ok
+test tokenizer::tests::naive_decode_is_placeholder_per_token ... ok
+test tokenizer::tests::naive_delimiter_is_zero_and_unreachable ... ok
+test retrieve::tests::typed_evidence_veto_reads_best_evidence_not_seed_tail ... ok
+test retrieve::tests::japanese_query_anchors_are_katakana_and_kanji_runs ... ok
+test retrieve::tests::surface_fold_matches_sentence_initial_word ... ok
+test tokenizer::tests::o200k_decode_roundtrips_fact_text ... ok
+test tokenizer::tests::o200k_delimiter_is_endoftext ... ok
+test tokenizer::tests::o200k_delimiter_never_appears_inside_fact_blocks ... ok
+test tokenizer::tests::o200k_decode_renders_delimiter_as_endoftext ... ok
+
+test result: ok. 114 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 35.71s
+
+     Running unittests src/main.rs (target/release/build/babelea/ae1981f94054b1ab/out/babelea-ae1981f94054b1ab)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/repack.rs (target/release/build/babelea/492439a3c80c3ce7/out/repack-492439a3c80c3ce7)
+
+running 6 tests
+test repack_on_error_pulls_the_error_concept_fact ... ok
+test repack_pulls_fact_the_initial_request_cannot_reach ... ok
+test repack_of_unrelated_state_is_gated_to_empty ... ok
+test stage_boundary_reserve_keeps_next_task_evidence_in_budget ... ok
+test shape_retention_keeps_return_shape_fact_the_band_missed ... ok
+test anchor_retention_keeps_named_band_the_floor_dropped ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.08s
+
+     Running tests/structure.rs (target/release/build/babelea/63462116f0d57c3a/out/structure-63462116f0d57c3a)
+
+running 6 tests
+test pack_never_exceeds_exact_budget ... ok
+test snapshot_version_advances_on_write ... ok
+test query_pipeline_is_deterministic ... ok
+test superseded_facts_are_never_packed ... ok
+test redundant_title_prefix_is_skipped_and_word_index_removes_cleanly ... ok
+test titled_facts_serialize_with_budget_charged_title_by_default ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.43s
+
+   Doc-tests babelea
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

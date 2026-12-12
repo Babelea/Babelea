@@ -544,3 +544,22 @@ deprecated items only; macro-generated items not expanded).
   alone 162/192, full-mix 146/192, production identical
   (15/16, 0.981, foreign 0/203), removal exact. Logs
   `cycle54_*.log`, harness `cycle54_run.sh` (SPEC §12.54).
+- Cycle 55: per-child member selection adopted for Python
+  private-module bases. Inherited-member registration was
+  all-members x all-children alias fanout (cycle-54 full form:
+  596 pairs, in-set 17/24 -> 16/24; noalias ablation flat, so
+  the alias surface is the cost). Selection form: register only
+  for public written-owner leaf children, nearest declaring
+  ancestor only, one registration per (child, member).
+  `cycle55_python_childsel.py leaf` = cycle-54 bounded patch +
+  131 private-module declaring facts + 262 selected pairs over
+  66 children (Python patch 49,595): sealed fresh12 declaring
+  reach 0/8 -> 8/8 alone and prod mix, fresh11 4/8 -> 8/8,
+  in-set flat 17/24 alone / 16/24 prod mix, adopted as
+  `out-python-stdlib/facts.tsv`. No-leaf ablation (362 pairs)
+  drops in-set to 16/24: the leaf rule is the active
+  ingredient. Builtin-base and depth-3+ instances of the same
+  form designed, unpriced. Eight-patch full mix 200,260 facts,
+  alone 162/192, full-mix 147/192, production identical
+  (15/16, 0.981, foreign 0/203), removal exact. Logs
+  `cycle55_*.log`, harness `cycle55_run.sh` (SPEC §12.55).

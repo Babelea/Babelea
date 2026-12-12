@@ -9157,3 +9157,110 @@ co-ingest decision with the updated materials (eight-patch
 full-mix 146/192, alone 162/192). (4) Reader A/B at large
 on HotpotQA after quota reset (§12.20). (5) LongMemEval
 for supersession.
+
+### 12.55 Cycle 55: per-child member selection adopted for Python private-module bases (sealed fresh12 declaring reach 0/8 -> 8/8, in-set flat; no-leaf ablation 16/24); patch A/B 60/160, paired n=30 (2026-12-12)
+
+Roadmap: §12.54 next candidates (2) Python private-module
+member coverage via per-child member selection, plus (1)
+patch A/B quota. Per-child selection priced as the single
+change. No library change. Bench additions:
+`queries_python_fresh12.tsv` (+ declaring form),
+`cycle55_fresh_seal.log`, `cycle55_python_childsel.py`, the
+childsel55 pricing artifacts and cycle-55 logs,
+`cycle55_run.sh`, the adopted Python patch, and the synced
+patch A/B results/score. No push.
+
+**Patch A/B progress.** 60/160 rows (+1 from §12.54): the Pi
+runner is alive, was not restarted, and produced one row
+during this cycle between 429 patient sleeps; quota is still
+saturated (TPD 200,000 used), so the symptom-pack reader
+measurement remains deferred rather than competing with the
+headline run. EMPTY rows stay six and stay recorded
+failures. Headline paired n=30: applies raw 0/30 vs 0/30,
+strict 4/30 vs 0/30, gold contact 18/30 vs 16/30
+(hybrid-pin vs code-pin); scored paired-complete instances
+25. No ranking claim at this n. 20 headline rows remain of
+80. Resolved remains FAIL_TO_PASS-only on the venv-feasible
+slice with PASS_TO_PASS unchecked (§12.23 deviation;
+django-12155 the one pass); no gold/test material ingested.
+
+**Per-child member selection: leaf form adopted.** The open
+form shared by private-module bases (§12.54), builtin bases
+(§12.53) and depth-3+ closure is all-members x all-children
+alias fanout: the cycle-54 full form added 596 dotted alias
+pairs and displaced an in-set symptom pack, while its
+noalias ablation was flat — the alias surface, not the
+declaring facts, is the cost. Selection form, one rule set
+for all three instances: register an inherited member for a
+child only when (a) the child is a public written owner,
+(b) the child is a leaf in the emitted class graph (concrete
+written owners; an abstract base's members stay reachable
+through its concrete descendants), and (c) the declaring
+ancestor is the nearest one for that (child, member) — one
+registration per pair, not one per declaring level. Priced
+instance: the 12 private-module classes of §12.54.
+`cycle55_python_childsel.py leaf` = cycle-54 bounded patch
++ 131 private-module declaring facts (byte-identical rows
+from the cycle-54 full form, full-form alias fanout
+stripped) + 262 selected pairs over 66 children (898 alias
+entries; Python patch 49,595). Sealed fresh12 (8
+private-module written-owner queries: BytesIO.write,
+StringIO.write, TextIOWrapper.flush, BufferedRandom.read1,
+c_float.value, SSLContext.load_cert_chain, Compat32.clone,
+FileIO.write; declaring-gold scoring, sha256 sealed before
+any variant was built): base 0/8 alone and in prod mix,
+precision 0.000; leaf form 8/8 alone and in prod mix,
+precision 0.109/0.114. Fresh11 (the §12.54 set) moves
+4/8 -> 8/8 alone and in prod mix, precision 0.138: the
+io/ctypes cases left uncovered by the bounded form are now
+covered. In-set flat 17/24 alone (precision 0.148, equal to
+base) and 16/24 in prod mix (precision 0.131 -> 0.127,
+foreign 36/401 -> 27/412); production unchanged (15/16,
+0.982 in prod mix, foreign 0/205); removal exact. Ablation
+`public` (rules (a)+(c) only, 362 pairs): in-set alone
+16/24, precision 0.146 — the leaf rule (b) is the active
+ingredient, and dropping it reproduces the §12.54 full-form
+loss at lower pair count. Adopted:
+`out-python-stdlib/facts.tsv` is the leaf form, regenerated
+byte-identically by `cycle55_python_childsel.py leaf` from
+`out-python-stdlib-priv54pub/` (BASE override). Claim scope:
+fresh12 is private-module cases by construction, n=8; the
+gain is declaring-fact presence plus selected child-owner
+registration for private-module bases, not reader impact
+(quota); builtin-base and depth-3+ instances of the same
+form are designed but unpriced — leaf/nearest selection may
+behave differently where the child set is large and shallow
+(builtin) rather than deep and narrow (io).
+
+**Eight-patch full mix, adopted forms** (200,260 facts):
+in-set alone 162/192 (unchanged from §12.54) and full-mix
+147/192 (+1 from §12.54; full-mix TS 24/24, DOM 21/24,
+Rust 18/24, Python 17/24, Go 15/24, Java 20/24, C++ 15/24,
+C 17/24 — Python gains the one query); production
+identical (15/16, 0.981, foreign 0/203); patch removal
+exact in every mix. All patches remain available, not
+default co-ingest.
+
+**Invariants.** Library source unchanged. Test suite
+126/126 (114+6+6); probe, Japanese gate (relevant 30/30,
+leaks 0/24) and English production gate (leaks 0/10) logs
+byte-identical to §12.54; production gold 15/16 prod-only
+(0.991) and in the eight-patch full mix (0.981, foreign
+0/203); patch removal exact in every mix; adopted Python
+patch regenerates byte-identically. Corpus totals: eight
+available coding patches (plus WebWorker and common core,
+also available), eight-patch full mix 200,260 facts,
+in-set alone 162/192, full-mix 147/192.
+
+**Next candidates**: (1) Patch A/B headline completion when
+quota frees (20 headline rows remain of 80; EMPTY rows stay
+recorded failures); then the cf_r450 freeze (§12.29), and
+reader impact of the symptom packs. (2) Per-child selection
+priced on the builtin-base instance (leaf/nearest form vs
+the §12.53 caps) and depth-3+ closure; gloss scope
+expansion for the long tail per language; C signature leak
+cleanup (2). (3) Coding corpus: HTML/CSS (MDN CC-BY-SA)
+license decision held; default co-ingest decision with the
+updated materials (eight-patch full-mix 147/192, alone
+162/192). (4) Reader A/B at large on HotpotQA after quota
+reset (§12.20). (5) LongMemEval for supersession.
