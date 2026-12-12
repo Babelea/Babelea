@@ -1,0 +1,29 @@
+budget=500
+coding-java-std-v21-ga: 28680 statements, 613782 statement tokens (o200k, titles excluded)
+coding-java-std-v21-ga-only store: facts=28680 active=28680 superseded=0 in 6.73s
+coding-java-std-v21-ga queries / coding-java-std-v21-ga-only: gold reach 2/8 mean precision 0.017 owner precision 0.038 mean pack tokens 494 foreign facts 0/171 unrelated leaked 0/0
+  symptom: reach 2/8
+  MISS [symptom] pack=22 tok=494 How do I compute a fixed-size fingerprint hash of some bytes in Java, for example to check a file has not changed?
+  MISS [symptom] pack=18 tok=488 How do I encrypt or decrypt the final block of data and get the resulting bytes in Java?
+  MISS [symptom] pack=22 tok=499 How do I get a formatter that prints money amounts with the right currency symbol and grouping for a locale in Java?
+  MISS [symptom] pack=22 tok=494 How does a TCP server wait for and pick up the next incoming client connection in Java?
+  MISS [symptom] pack=22 tok=500 How do I call a method reflectively on an object when I only have its reflective handle in Java?
+  MISS [symptom] pack=21 tok=498 How do I compare two strings in the ordering rules of a language, where accented letters sort near their base letters, in Java?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.75s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=49546 active=49381 superseded=165 in 8.47s
+coding-java-std-v21-ga queries / full-mix: gold reach 2/8 mean precision 0.018 owner precision 0.037 mean pack tokens 358 foreign facts 111/188 unrelated leaked 0/0
+  symptom: reach 2/8
+  MISS [symptom] pack=28 tok=475 How do I compute a fixed-size fingerprint hash of some bytes in Java, for example to check a file has not changed?
+  MISS [symptom] pack=23 tok=346 How do I get a formatter that prints money amounts with the right currency symbol and grouping for a locale in Java?
+  MISS [symptom] pack=40 tok=493 How do I percent-encode a value so it can go safely into an HTML form or query string in Java?
+  MISS [symptom] pack=7 tok=132 How does a TCP server wait for and pick up the next incoming client connection in Java?
+  MISS [symptom] pack=24 tok=302 How do I call a method reflectively on an object when I only have its reflective handle in Java?
+  MISS [symptom] pack=25 tok=338 How do I compare two strings in the ordering rules of a language, where accented letters sort near their base letters, in Java?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.982 owner precision 0.982 mean pack tokens 147 foreign facts 0/201 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-java-std-v21-ga): removed=28680 facts=20866 active=20701
+PROD queries / after coding-java-std-v21-ga removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

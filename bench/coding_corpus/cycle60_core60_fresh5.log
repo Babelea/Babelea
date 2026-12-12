@@ -1,0 +1,17 @@
+budget=500
+coding-core-v1: 591 statements, 11171 statement tokens (o200k, titles excluded)
+coding-core-v1-only store: facts=591 active=591 superseded=0 in 0.05s
+coding-core-v1 queries / coding-core-v1-only: gold reach 8/8 mean precision 0.779 owner precision 0.779 mean pack tokens 117 foreign facts 0/31 unrelated leaked 0/0
+  symptom: reach 8/8
+prod-only store: facts=20866 active=20701 superseded=165 in 1.13s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=21457 active=21292 superseded=165 in 1.11s
+coding-core-v1 queries / full-mix: gold reach 8/8 mean precision 0.762 owner precision 0.762 mean pack tokens 99 foreign facts 0/26 unrelated leaked 0/0
+  symptom: reach 8/8
+PROD queries / full-mix: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-core-v1): removed=591 facts=20866 active=20701
+PROD queries / after coding-core-v1 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

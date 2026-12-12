@@ -6,11 +6,13 @@ core (algorithms, data structures, design patterns, generic error
 causes, systems concepts). No external text is copied; every
 statement below was written for this patch, so there is no
 third-party license surface. Scope is deliberately small and
-explicit: 116 topics (68 cycle-33 + 16 cycle-57 tranche 2 +
+explicit: 132 topics (68 cycle-33 + 16 cycle-57 tranche 2 +
 16 cycle-58 tranche 3: graph/string algorithms, sketches,
 distributed-systems mechanisms + 16 cycle-59 tranche 4:
 string/sort algorithms, OS memory, network transport, web
-security and cryptography basics).
+security and cryptography basics + 16 cycle-60 tranche 5:
+data structures, search indexing, runtime and concurrency
+mechanisms, encoding and symmetric cryptography).
 This is a seed core, not a
 textbook; coverage claims are limited to the topics listed here.
 
@@ -663,6 +665,103 @@ TOPICS = {
         ("property", "tokens carry scopes and expiry, so access is narrower and revocable compared with a password"),
         ("pitfall", "OAuth2 is authorization, not authentication; treating an access token as proof of identity is a classic bug"),
     ], ["oauth"]),
+    # --- cycle-60 tranche 5: structures, indexing, runtime ---
+    "circular-buffer": ("a fixed-size ring data structure", [
+        ("purpose", "keeps the most recent samples in a fixed-size buffer where new values overwrite the oldest ones in place"),
+        ("mechanism", "head and tail indices advance modulo the capacity, wrapping around the underlying array"),
+        ("property", "push and pop are O(1) with no allocation after creation, suiting audio and sensor streams"),
+        ("pitfall", "when full, overwriting silently discards unread data unless the producer checks occupancy first"),
+    ], ["ring buffer"]),
+    "cuckoo-hashing": ("an open-addressing hash table scheme", [
+        ("purpose", "stores each key in one of two candidate slots given by two hash functions, keeping lookup to at most two probes"),
+        ("mechanism", "inserting into an occupied slot evicts the resident key to its alternate slot, possibly cascading"),
+        ("property", "worst-case O(1) lookup, at the cost of occasional rehashing when eviction cycles form"),
+        ("pitfall", "high load factors make insertion loops likely; practical tables keep load below about half"),
+    ], []),
+    "b-plus-tree": ("a balanced tree index structure", [
+        ("purpose", "indexes records so point lookups and range scans are both fast, as in database indexes"),
+        ("mechanism", "internal nodes hold only separator keys for routing; all records live in leaf nodes linked in key order"),
+        ("property", "the leaf chain makes range scans a sequential walk instead of repeated tree descents"),
+        ("pitfall", "updates must maintain separators and leaf links; a stale separator silently misroutes searches"),
+    ], ["b+ tree"]),
+    "log-structured-merge-tree": ("a write-optimized storage structure", [
+        ("purpose", "absorbs heavy write loads by buffering updates in memory and flushing them as sorted immutable runs"),
+        ("mechanism", "writes go to a memtable and a write-ahead log; background compaction merges runs and drops overwritten versions"),
+        ("property", "writes are mostly sequential, but reads may check several runs and deleted keys linger until compaction"),
+        ("pitfall", "compaction debt under sustained writes causes space and latency blowups if it falls behind"),
+    ], ["lsm tree", "lsmtree"]),
+    "inverted-index": ("a term-to-documents index structure", [
+        ("purpose", "answers which documents contain a word without scanning every document, the core of text search"),
+        ("mechanism", "each term maps to a posting list of document ids, often with positions and frequencies"),
+        ("property", "multi-term queries intersect or merge posting lists instead of reading document bodies"),
+        ("pitfall", "very common terms have huge posting lists and carry little signal, so they are downweighted or dropped"),
+    ], []),
+    "tf-idf": ("a term weighting scheme for search ranking", [
+        ("purpose", "scores how important a word is to a document relative to the whole collection"),
+        ("mechanism", "term frequency in the document is multiplied by inverse document frequency across the collection"),
+        ("property", "rare terms that appear often in one document score high; words appearing everywhere score near zero"),
+        ("pitfall", "it is a bag-of-words score with no notion of word order, synonyms, or meaning"),
+    ], ["term frequency inverse document frequency"]),
+    "pagerank": ("a link-based importance ranking algorithm", [
+        ("purpose", "turns links between web pages into an importance score for each page, where a link from an important page counts more"),
+        ("mechanism", "iteratively, each page distributes its score equally over its outgoing links, with a damping factor for random jumps"),
+        ("property", "converges to the stationary distribution of a random surfer following links"),
+        ("pitfall", "link farms and dangling pages with no outgoing links distort scores unless handled explicitly"),
+    ], []),
+    "kruskal-algorithm": ("a minimum spanning tree algorithm", [
+        ("purpose", "builds the cheapest set of edges connecting all vertices of a weighted graph without cycles"),
+        ("mechanism", "edges are considered in increasing weight order and added when they join two different components, tracked by union-find"),
+        ("property", "runs in O(E log E) dominated by sorting the edges"),
+        ("pitfall", "on a disconnected graph it yields a forest, not a tree, which callers often forget to check"),
+    ], ["kruskal"]),
+    "counting-sort": ("a non-comparison integer sort", [
+        ("purpose", "sorts integer keys by counting how often each value occurs instead of comparing elements"),
+        ("mechanism", "a histogram over the value range is prefix-summed into output positions, then elements are placed stably"),
+        ("property", "runs in O(n + k) time for range k, beating comparison sorts when the range is small"),
+        ("pitfall", "a huge value range makes the histogram infeasible even for few elements"),
+    ], []),
+    "insertion-sort": ("a simple comparison sort", [
+        ("purpose", "sorts by growing a sorted prefix and inserting each next element into its place"),
+        ("mechanism", "each element shifts larger predecessors right until its slot is found"),
+        ("property", "O(n^2) worst case but O(n) on nearly sorted input and stable, so it is used for small runs inside larger sorts"),
+        ("pitfall", "quadratic shifting makes it unusable beyond a few dozen unsorted elements"),
+    ], []),
+    "garbage-collection": ("automatic memory reclamation in a runtime", [
+        ("purpose", "reclaims memory of objects that are no longer reachable, without the programmer freeing them"),
+        ("mechanism", "the collector traces reachability from roots such as stack and globals, then frees or compacts the rest"),
+        ("property", "prevents use-after-free and double-free at the cost of collector pauses and tuning complexity"),
+        ("pitfall", "objects still referenced by forgotten caches or listeners are never collected, so leaks remain possible"),
+    ], ["gc"]),
+    "just-in-time-compilation": ("runtime compilation of hot code", [
+        ("purpose", "compiles frequently executed bytecode or interpreted code to native machine code while the program runs"),
+        ("mechanism", "a profiler finds hot methods; the compiler optimizes them using observed types and branch behavior"),
+        ("property", "speculative optimizations such as inlining guarded by checks can beat ahead-of-time code, with deoptimization as fallback"),
+        ("pitfall", "warmup time and unpredictable pauses make latency-sensitive cold starts suffer"),
+    ], ["jit compilation", "jit"]),
+    "thread-pool": ("a bounded set of reusable worker threads", [
+        ("purpose", "runs many short background tasks on a bounded set of reusable worker threads instead of starting a new thread per task"),
+        ("mechanism", "tasks are queued and workers pull the next task when free; pool size and queue bounds cap concurrency"),
+        ("property", "amortizes thread creation cost and protects downstream resources from unbounded parallelism"),
+        ("pitfall", "tasks that block waiting on other queued tasks can deadlock a fixed-size pool"),
+    ], []),
+    "actor-model": ("a message-passing concurrency model", [
+        ("purpose", "structures concurrency as isolated actors that communicate only by asynchronous messages, avoiding shared mutable state"),
+        ("mechanism", "each actor processes its mailbox one message at a time, so its internal state needs no locks"),
+        ("property", "failure isolation and location transparency make it suit distributed and fault-tolerant systems"),
+        ("pitfall", "unbounded mailboxes hide overload until memory runs out; backpressure must be designed in"),
+    ], []),
+    "symmetric-encryption": ("shared-secret key cryptography", [
+        ("purpose", "encrypts and decrypts data with the same secret key, as in AES"),
+        ("mechanism", "a block or stream cipher transforms plaintext under the key; the identical key reverses it"),
+        ("property", "fast enough for bulk data, but both parties must share and protect the key, and it alone gives no sender authentication"),
+        ("pitfall", "reusing a nonce or IV with the same key in modes such as GCM or CTR destroys confidentiality"),
+    ], ["shared secret encryption"]),
+    "base64-encoding": ("a binary-to-text encoding", [
+        ("purpose", "represents arbitrary binary bytes as printable ASCII text, for example inside JSON or email"),
+        ("mechanism", "every three bytes become four characters from a 64-symbol alphabet, with padding to a multiple of four"),
+        ("property", "expands data by about a third and is an encoding, not encryption; anyone can decode it"),
+        ("pitfall", "the standard alphabet contains plus and slash, which need the URL-safe variant in URLs and filenames"),
+    ], ["base64"]),
 }
 
 

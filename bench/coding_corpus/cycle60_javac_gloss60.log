@@ -1,0 +1,68 @@
+budget=500
+coding-java-std-v21-ga: 28840 statements, 617319 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5: 11032 statements, 192796 statement tokens (o200k, titles excluded)
+coding-java-std-v21-ga-only store: facts=28840 active=28840 superseded=0 in 9.27s
+coding-java-std-v21-ga queries / coding-java-std-v21-ga-only: gold reach 22/24 mean precision 0.174 owner precision 0.354 mean pack tokens 259 foreign facts 0/285 unrelated leaked 0/4
+  named: reach 8/8
+  symptom: reach 7/8
+  constraint: reach 7/8
+  MISS [symptom] pack=17 tok=406 How do I sort a list of numbers in Java?
+  MISS [constraint] pack=12 tok=257 Does ArrayList allow null elements in Java?
+coding-c-musl-v1.2.5-only store: facts=11032 active=11032 superseded=0 in 0.91s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 23/24 mean precision 0.405 owner precision 0.075 mean pack tokens 162 foreign facts 0/196 unrelated leaked 0/4
+  named: reach 8/8
+  symptom: reach 8/8
+  constraint: reach 7/8
+  MISS [constraint] pack=0 tok=0 Is the result of rand guaranteed to be evenly distributed in C?
+coding-mix store: facts=39872 active=39872 superseded=0 in 5.41s
+coding-java-std-v21-ga queries / coding-mix: gold reach 22/24 mean precision 0.178 owner precision 0.327 mean pack tokens 250 foreign facts 20/276 unrelated leaked 0/4
+  named: reach 8/8
+  symptom: reach 7/8
+  constraint: reach 7/8
+  MISS [symptom] pack=5 tok=107 How do I sort a list of numbers in Java?
+  MISS [constraint] pack=12 tok=257 Does ArrayList allow null elements in Java?
+coding-c-musl-v1.2.5 queries / coding-mix: gold reach 16/24 mean precision 0.237 owner precision 0.008 mean pack tokens 225 foreign facts 134/231 unrelated leaked 0/4
+  named: reach 2/8
+  symptom: reach 7/8
+  constraint: reach 7/8
+  MISS [named] pack=0 tok=0 What does malloc do in C?
+  MISS [named] pack=0 tok=0 What does printf return in C?
+  MISS [named] pack=0 tok=0 What does strlen compute in C?
+  MISS [named] pack=0 tok=0 What does fopen do in C?
+  MISS [named] pack=0 tok=0 What does memcpy do in C?
+  MISS [named] pack=0 tok=0 What does exit do in C?
+  MISS [symptom] pack=11 tok=255 How do I find the length of a string in C?
+  MISS [constraint] pack=13 tok=297 Does free accept a null pointer in C?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.00s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=60738 active=60573 superseded=165 in 6.10s
+coding-java-std-v21-ga queries / full-mix: gold reach 22/24 mean precision 0.109 owner precision 0.236 mean pack tokens 305 foreign facts 232/467 unrelated leaked 1/4
+  named: reach 8/8
+  symptom: reach 7/8
+  constraint: reach 7/8
+  MISS [symptom] pack=17 tok=215 How do I sort a list of numbers in Java?
+  MISS [constraint] pack=12 tok=257 Does ArrayList allow null elements in Java?
+  LEAK pack=17 tok=270 What is the capital of France?
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 16/24 mean precision 0.216 owner precision 0.013 mean pack tokens 254 foreign facts 186/292 unrelated leaked 1/4
+  named: reach 2/8
+  symptom: reach 7/8
+  constraint: reach 7/8
+  MISS [named] pack=0 tok=0 What does malloc do in C?
+  MISS [named] pack=0 tok=0 What does printf return in C?
+  MISS [named] pack=0 tok=0 What does strlen compute in C?
+  MISS [named] pack=0 tok=0 What does fopen do in C?
+  MISS [named] pack=0 tok=0 What does memcpy do in C?
+  MISS [named] pack=0 tok=0 What does exit do in C?
+  MISS [symptom] pack=22 tok=500 How do I find the length of a string in C?
+  MISS [constraint] pack=13 tok=297 Does free accept a null pointer in C?
+  LEAK pack=17 tok=270 What is the capital of France?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.982 owner precision 0.982 mean pack tokens 148 foreign facts 0/203 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=11032 facts=49706 active=49541
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.982 owner precision 0.982 mean pack tokens 147 foreign facts 0/201 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-java-std-v21-ga): removed=28840 facts=20866 active=20701
+PROD queries / after coding-java-std-v21-ga removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)
