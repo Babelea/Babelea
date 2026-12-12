@@ -1,0 +1,31 @@
+budget=500
+coding-cpp-stdlib-v20.1.0: 14351 statements, 299407 statement tokens (o200k, titles excluded)
+coding-cpp-stdlib-v20.1.0-only store: facts=14351 active=14351 superseded=0 in 9.50s
+coding-cpp-stdlib-v20.1.0 queries / coding-cpp-stdlib-v20.1.0-only: gold reach 1/8 mean precision 0.010 owner precision 0.404 mean pack tokens 244 foreign facts 0/102 unrelated leaked 0/0
+  symptom: reach 1/8
+  MISS [symptom] pack=12 tok=230 Which C++ standard library function prints formatted text to standard output using brace placeholders?
+  MISS [symptom] pack=17 tok=319 Which type do I specialize to teach the C++ standard library how to render my own type in a format string?
+  MISS [symptom] pack=9 tok=163 Which C++ standard library function builds a formatted string from brace placeholders and arguments?
+  MISS [symptom] pack=10 tok=185 How do I send formatted output to a chosen output stream in the C++ standard library?
+  MISS [symptom] pack=9 tok=159 Which C++ standard library type represents a date and time point on the system clock?
+  MISS [symptom] pack=16 tok=301 Which C++ standard library container stores key value pairs sorted by key?
+  MISS [symptom] pack=17 tok=359 Which C++ standard library function sorts a range of elements into ascending order?
+prod-only store: facts=20866 active=20701 superseded=165 in 3.00s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=35217 active=35052 superseded=165 in 15.98s
+coding-cpp-stdlib-v20.1.0 queries / full-mix: gold reach 1/8 mean precision 0.011 owner precision 0.400 mean pack tokens 230 foreign facts 0/96 unrelated leaked 0/0
+  symptom: reach 1/8
+  MISS [symptom] pack=11 tok=208 Which C++ standard library function prints formatted text to standard output using brace placeholders?
+  MISS [symptom] pack=17 tok=338 Which type do I specialize to teach the C++ standard library how to render my own type in a format string?
+  MISS [symptom] pack=9 tok=163 Which C++ standard library function builds a formatted string from brace placeholders and arguments?
+  MISS [symptom] pack=10 tok=185 How do I send formatted output to a chosen output stream in the C++ standard library?
+  MISS [symptom] pack=8 tok=139 Which C++ standard library type represents a date and time point on the system clock?
+  MISS [symptom] pack=13 tok=236 Which C++ standard library container stores key value pairs sorted by key?
+  MISS [symptom] pack=17 tok=359 Which C++ standard library function sorts a range of elements into ascending order?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 151 foreign facts 0/206 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-cpp-stdlib-v20.1.0): removed=14351 facts=20866 active=20701
+PROD queries / after coding-cpp-stdlib-v20.1.0 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

@@ -11158,3 +11158,140 @@ held; default co-ingest decision with the updated materials
 (eight-patch full-mix 145/192, alone 162/192, coding-mix
 144/192). (4) Reader A/B at large on HotpotQA after quota
 reset (§12.20). (5) LongMemEval for supersession.
+
+### 12.69 Cycle 69: C++ deprecated-boilerplate template fix adopted (bare form; fresh13 1/8 -> 6/8, fresh12 6/8 -> 7/8, C++ in-set alone 19/24 -> 24/24, coding-mix C++ 15/24 -> 20/24), Java time/stream + io class gloss adopted (27+81, fresh15 0/8 -> 8/8, fresh16 1/8 -> 6/8, in-set flat), patch A/B auxiliary 87 -> 88/160 (2026-12-13)
+
+Roadmap: §12.68 next candidates (1) cf_r450 freeze after the
+auxiliary tier, (2) gloss expansion and the
+std::print/std::formatter fresh12 misses. Sealed fresh sets
+before any variant was built (sha256 in
+`cycle69_fresh_seal.log`): `queries_cpp_fresh13.tsv` (8
+symptom, format/print family plus standard-library-worded
+queries), `queries_java_fresh15.tsv` (8 symptom inside
+java.time/java.util.stream class level), and
+`queries_java_fresh16.tsv` (8 symptom inside java.io class
+level); gold subjects verified present. No library change.
+Bench additions: the query sets, `cycle69_java_gloss.py`,
+the `cpp_atomize.py` template fix, `examples/cycle69_diag.rs`
+(candidate rank/score vs pack membership), cycle-69 pricing
+logs, `cycle69_price.sh`, `cycle69_run.sh`, the adopted
+C++/Java patches, and the synced patch A/B results/score.
+No push.
+
+**Patch A/B auxiliary tier.** 87 -> 88/160 rows at sync
+(hybrid1000 7 answered + 1 EMPTY); the Pi runner is alive,
+was not restarted, and quota is still trickling (TPD 429
+patient sleep, ~27 min retry-after at last check), so the
+cf_r450 freeze (prepared §12.67, pin replication 40/40,
+sha256 recorded) was not launched -- it would compete with
+the running tier for the same TPD quota. Headline unchanged
+and complete: paired n=40, gpt-oss-20b, reasoning_effort
+low, temperature 0, EMPTY 8 rows retained as failures,
+applies raw 0/40 vs 0/40, strict 5/40 vs 1/40, gold contact
+26/40 vs 24/40 (hybrid-pin vs code-pin); scored 79 rows
+total (auxiliary hybrid1000 strict 1/7, gold 2/7). Resolved
+remains strict-applied, FAIL_TO_PASS only, PASS_TO_PASS
+unchecked (hybrid 1/5, code-pin 1/1); no resolved ranking
+claimed. No gold/test material ingested.
+
+**std::print/std::formatter diagnosis: deprecated
+boilerplate, fixed generally and adopted.** Candidate
+diagnosis (`cycle69_diag`) showed the fresh12 misses were
+not a gloss gap (both subjects already carry purpose
+facts): the 37 deprecated facts all read "X is deprecated
+in the C++ standard library", putting the rare tokens
+C++/standard/library on every one. Any query mentioning
+standard output or the C++ standard library ranked
+deprecated junk at the top score (57.3, 1.000x) above the
+std::print purpose fact (39.8, 0.694x, candidate rank 38);
+std::formatter purpose sat at rank 192 (0.229x). The Java
+and Python atomizers already emit the bare "X is
+deprecated" form; `cpp_atomize.py` now does the same -- a
+template normalization, no name list. Regenerated base
+differs from the cycle-68 base in exactly the 37
+deprecated statements; the 48/49/58/63/64/67/68 gloss chain
+re-applies unchanged and the adopted patch differs from
+pre-69 in exactly those 37 statements (14,351 facts,
+unchanged count). Pricing: sealed fresh13 1/8 -> 6/8 alone
+(precision 0.010 -> 0.124) and 1/8 -> 6/8 prod mix
+(0.011 -> 0.080); fresh12 6/8 -> 7/8 alone (0.103 ->
+0.432; std::print recovered) and 7/8 prod mix; C++ in-set
+alone 19/24 -> 24/24 (0.229 -> 0.389), prod mix 20/24 ->
+24/24 (0.361); production unchanged (15/16); removal
+exact. Remaining misses, diagnosed not patched:
+std::formatter (fresh12 rank 192 pre-fix; fresh13 purpose
+fact not in candidates at all -- "renders" vs query
+"render/specialize" bridge gap) and one fresh13
+std::print phrasing (candidate rank 1 at 0.785x top but
+not packed -- pack saturation behind std::format_to).
+Both are library candidate/pack-margin datapoints, not
+corpus gaps; no name-level patch made. Claim scope:
+fresh13 is standard-library-worded by construction, n=8;
+reader impact unpriced (quota).
+
+**Java class-level gloss: adopted (27 + 81).**
+`cycle69_java_gloss.py` appends one self-authored purpose
+fact per class-level subject without one, in two bounded
+tranches priced separately: time-stream (19 java.time + 8
+java.util.stream classes, none glossed before) and io (81
+java.io classes, none glossed before, priced incremental
+on the time-stream form); no external text copied or
+consulted, OpenJDK prose still held. Sealed fresh15 prices
+0/8 -> 8/8 alone (precision 0.000 -> 0.244) and 0/8 ->
+8/8 prod mix (0.116); fresh16 prices 1/8 -> 6/8 alone
+(0.010 -> 0.096) and 0/8 -> 5/8 prod mix (0.057). In-set
+flat in both tranches: 22/24 alone (0.158 -> 0.158 ->
+0.150) and 22/24 prod mix; production unchanged (15/16,
+0.982 single-patch prod mix); removal exact. Adopted:
+Java patch 29,226 -> 29,334 facts, glossed 672 -> 780 of
+13,115. Claim scope: fresh15/16 targets are inside the
+glossed scopes by construction, n=8 each; reader impact
+unpriced (quota).
+
+**Eight-patch full mix, adopted forms** (205,064 facts with
+production, 184,198 coding): in-set alone 162/192 ->
+167/192 (TS 24, DOM 21, Rust 19, Python 18, Go 16, Java
+22, C++ 24, C 23), coding-mix 144/192 -> 149/192 (C++
+15 -> 20, rest flat), full-mix 145/192 -> 150/192 (TS 23,
+DOM 21, Rust 18, Python 15, Go 16, Java 21, C++ 20, C
+16); production identical (15/16, 0.981, foreign 0/203);
+patch removal exact in every mix, final counts equal
+prod-only. The coding-mix tax (alone minus coding-mix)
+stays 18: the deprecated fix lifted C++ alone and mix by
+the same +5, so it was a corpus-template defect, not a
+mixing effect. All patches remain available, not
+default co-ingest; default co-ingest remains a user
+decision, as do the HTML/CSS MDN CC-BY-SA license and the
+Java/C++ purpose-prose questions.
+
+**Invariants.** Library source unchanged (one bench
+example added). Test suite 127/127 (115+6+6) plus 12
+atomizer unit tests; probe, Japanese gate (relevant
+30/30, leaks 0/24) and English production gate (leaks
+0/10) logs byte-identical to §12.68; production gold
+15/16 prod-only (0.991) and in the eight-patch full mix
+(0.981, foreign 0/203); patch removal exact in every mix.
+Corpus totals: eight available coding patches (plus
+WebWorker and common core, also available), eight-patch
+coding mix 184,198 facts, in-set alone 167/192, full-mix
+150/192; common core 148 topics / 671 facts; glossed C++
+958/5,029, Java 780/13,115, C 1,043/9,075.
+
+**Next candidates**: (1) Launch the prepared cf_r450
+freeze (40 cf rows against the completed pin control) once
+the auxiliary tier stops competing for quota; then reader
+impact of the symptom packs. (2) Boilerplate-template
+audit across the other atomizers (the deprecated suffix
+was worth +5 alone / +5 coding-mix on C++; kind/signature
+templates carrying rare language-name tokens are the same
+shape); gloss scope expansion continues (Java
+lang/util/concurrent class level, C nameser/tcp enum long
+tail, Python socket long tail; self-authored, sealed
+fresh per tranche). (3) std::formatter candidate-generation
+gap and std::print pack-saturation datapoint as library
+pricing candidates, sealed fresh first. (4) Coding corpus:
+HTML/CSS (MDN CC-BY-SA) license decision held; default
+co-ingest decision with the updated materials (eight-patch
+full-mix 150/192, alone 167/192, coding-mix 149/192).
+(5) Reader A/B at large on HotpotQA after quota reset
+(§12.20). (6) LongMemEval for supersession.

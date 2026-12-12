@@ -1,0 +1,60 @@
+warning: field `sentence_initial` is never read
+   --> src/entities.rs:310:5
+    |
+306 | struct Word {
+    |        ---- field in this struct
+...
+310 |     sentence_initial: bool,
+    |     ^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `babelea` (lib) generated 1 warning
+   Compiling babelea v0.1.0 (/home/hatch/workspace/Babelea)
+    Finished `release` profile [optimized] target(s) in 26.38s
+     Running `target/release/examples/cycle69_diag coding-cpp-stdlib-v20.1.0=bench/coding_corpus/out-cpp-stdlib/facts.tsv=bench/coding_corpus/queries_cpp_fresh12.tsv 'std::print' 'std::formatter'`
+== gold=std::print seeds=64 cand=493 top=57.31 packed=12/223tok
+   How do I write formatted text directly to standard output with placeholders in C++?
+  0 PACK   57.31 (1.000x) std.allocator::construct is deprecated in the C++ standard library.
+  1        57.31 (1.000x) std::bind2nd is deprecated in the C++ standard library.
+  2 PACK   57.31 (1.000x) std::visit_format_arg is deprecated in the C++ standard library.
+  3 PACK   57.31 (1.000x) std.multimap.value_compare::result_type is deprecated in the C++ standard library.
+  4        57.31 (1.000x) std.allocator::address is deprecated in the C++ standard library.
+  5        57.31 (1.000x) std::Fn is deprecated in the C++ standard library.
+  6        57.31 (1.000x) std.allocator::const_reference is deprecated in the C++ standard library.
+  7        57.31 (1.000x) std::random_shuffle is deprecated in the C++ standard library.
+  8        57.31 (1.000x) std::mem_fun_ref is deprecated in the C++ standard library.
+  9        57.31 (1.000x) std::result_of_t is deprecated in the C++ standard library.
+ 10        57.31 (1.000x) std.allocator::is_always_equal is deprecated in the C++ standard library.
+ 11        57.31 (1.000x) std::result_of is deprecated in the C++ standard library.
+ 12        57.31 (1.000x) std::aligned_storage is deprecated in the C++ standard library.
+ 13        57.31 (1.000x) std.allocator::const_pointer is deprecated in the C++ standard library.
+ 14        57.31 (1.000x) std.allocator::destroy is deprecated in the C++ standard library.
+ 15 PACK   57.31 (1.000x) std.multimap.value_compare::first_argument_type is deprecated in the C++ standard library.
+ 38        39.80 (0.694x) std::print purpose: Writes formatted text to standard output.
+191        16.55 (0.289x) std::print signature: template<class... Args> void print(ostream& os, format_string<Args...> fmt, Args&&... args).
+192        16.55 (0.289x) std::print is a function in namespace std.
+193        16.55 (0.289x) std::print signature: template<class... Args> void print(FILE* stream, format_string<Args...> fmt, Args&&... args).
+194        16.55 (0.289x) std::print signature: template<class... Args> void print(format_string<Args...> fmt, Args&&... args).
+== gold=std::formatter seeds=64 cand=346 top=59.82 packed=23/450tok
+   Which type customizes how a value is rendered by std::format in C++?
+  0 PACK   59.82 (1.000x) std::format_kind purpose: Variable template selecting how a range is rendered by formatting, map set sequence or string.
+  1 PACK   56.98 (0.952x) std::visit_format_arg is deprecated in the C++ standard library.
+  2 PACK   56.47 (0.944x) std.multimap.value_compare::result_type is deprecated in the C++ standard library.
+  3 PACK   56.47 (0.944x) std.multimap.value_compare::first_argument_type is deprecated in the C++ standard library.
+  4        56.47 (0.944x) std.multimap.value_compare::second_argument_type is deprecated in the C++ standard library.
+  5 PACK   56.47 (0.944x) std.map.value_compare::first_argument_type is deprecated in the C++ standard library.
+  6 PACK   56.47 (0.944x) std.map.value_compare::result_type is deprecated in the C++ standard library.
+  7        56.47 (0.944x) std.map.value_compare::second_argument_type is deprecated in the C++ standard library.
+  8        52.58 (0.879x) std::is_literal_type is deprecated in the C++ standard library.
+  9        52.58 (0.879x) std::is_literal_type_v is deprecated in the C++ standard library.
+ 10        50.44 (0.843x) std.allocator::construct is deprecated in the C++ standard library.
+ 11        50.44 (0.843x) std::bind2nd is deprecated in the C++ standard library.
+ 12        50.44 (0.843x) std.allocator::address is deprecated in the C++ standard library.
+ 13        50.44 (0.843x) std::Fn is deprecated in the C++ standard library.
+ 14        50.44 (0.843x) std.allocator::const_reference is deprecated in the C++ standard library.
+ 15        50.44 (0.843x) std::random_shuffle is deprecated in the C++ standard library.
+192        13.72 (0.229x) std::formatter purpose: Customization point type that renders a value inside std::format brace placeholders.
+  NOT-CAND std::formatter signature: template<ranges::input_range R, class charT> requires (format_kind<R> != range_format::disabled) && formattable<ranges::range_reference_t<R>, charT> struct formatter<R, charT> : range-default-formatter<format_kind<R>, R, charT>.
+  NOT-CAND std::formatter signature: template<class T, class charT = char> struct formatter.
+  NOT-CAND std::formatter is a struct in namespace std.

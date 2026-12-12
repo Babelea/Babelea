@@ -120,9 +120,15 @@ class Patch:
                      f"{subject} signature: {signature}", subject)
         if deprecated:
             self.stats["deprecated"] += 1
+            # Cycle 69: bare deprecated form, matching the Java/
+            # Python atomizers. The former "...in the C++ standard
+            # library" suffix put rare boilerplate tokens (C++,
+            # standard, library) on every deprecated fact, so any
+            # query mentioning the C++ standard library ranked
+            # deprecated junk above the gold purpose fact
+            # (fresh13 base 1/8; SPEC 12.69).
             self.add("deprecated", title,
-                     f"{subject} is deprecated in the C++ standard "
-                     f"library", subject)
+                     f"{subject} is deprecated", subject)
         self.stats[stat_key] += 1
 
 
