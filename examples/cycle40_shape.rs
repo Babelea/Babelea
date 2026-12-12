@@ -74,6 +74,38 @@ fn main() {
                 report(&tok, &store, &index, &format!("{label} {qpath}"), &queries);
             }
         }
+        // Cycle 63: production statements + one coding patch in
+        // one store, pricing the mixed-store seed shape (the
+        // §12.62 unmeasured population: code queries whose first
+        // seeds are not code-shaped keep the old ranking).
+        // Usage: cycle40_shape <label> prodpatch <statements.txt>
+        //   <facts.tsv> <queries.tsv>...
+        "prodpatch" => {
+            for line in std::fs::read_to_string(&args[2]).unwrap()
+                .lines().filter(|l| !l.trim().is_empty()) {
+                ingest(&mut store, &mut index, &SentenceAtomizer, &tok, line,
+                       "wikidata-batch-003", day);
+            }
+            let raws: Vec<RawFact> = std::fs::read_to_string(&args[3]).unwrap()
+                .lines().filter_map(|line| {
+                    let f: Vec<&str> = line.splitn(4, '\t').collect();
+                    if f.len() < 3 { return None; }
+                    let aliases = if f.len() == 4 {
+                        f[3].split(';').filter(|a| !a.is_empty())
+                            .filter_map(|a| a.split_once('='))
+                            .map(|(s, a)| (s.to_string(), a.to_string())).collect()
+                    } else { Vec::new() };
+                    Some(RawFact { statement: f[2].into(), source_span: (0, 0),
+                                   aliases, title: Some(f[1].into()) })
+                }).collect();
+            ingest_raw_facts(&mut store, &mut index, &tok, &raws, label, day);
+            for qpath in &args[4..] {
+                let queries: Vec<String> = std::fs::read_to_string(qpath).unwrap()
+                    .lines().filter(|l| !l.trim().is_empty())
+                    .map(|l| l.split('\t').nth(1).unwrap_or("").to_string()).collect();
+                report(&tok, &store, &index, &format!("{label} {qpath}"), &queries);
+            }
+        }
         "prod" => {
             for line in std::fs::read_to_string(&args[2]).unwrap()
                 .lines().filter(|l| !l.trim().is_empty()) {

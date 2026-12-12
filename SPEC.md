@@ -10245,3 +10245,124 @@ license decision held; default co-ingest decision with
 the updated materials (eight-patch full-mix 145/192,
 alone 162/192). (4) Reader A/B at large on HotpotQA after
 quota reset (§12.20). (5) LongMemEval for supersession.
+
+### 12.63 Cycle 63: C++ modern-remainder gloss adopted (150 self-authored, fresh9 1/8 -> 7/8, in-set flat), seed-shape population measured; patch A/B 75/160, paired n=37 (2026-12-12)
+
+Roadmap: §12.62 next candidates (2) gloss scope expansion
+under the mechanism and (1) patch A/B quota, plus the §12.62
+unmeasured seed-shape population. Sealed fresh set before any
+gloss authoring: `queries_cpp_fresh9.tsv` (8 symptom queries
+inside the declared tranche scope: views::filter, views::zip,
+views::split, ranges::fold_left, chrono::floor,
+chrono::current_zone, future::wait_for, optional::and_then),
+sha256 in `cycle63_fresh_seal.log`. No library change; one
+bench-harness addition (`prodpatch` mode in
+`examples/cycle40_shape.rs`). Bench additions: the query set,
+`cycle63_cpp_gloss.py`, cycle-63 pricing/shape logs,
+`cycle63_run.sh`, and the adopted C++ patch. No push.
+
+**Patch A/B progress.** 73/160 -> 75/160 rows: the Pi
+runner is alive, was not restarted, and TPD quota is still
+saturated with the sliding window admitting roughly one row
+per 12-17-minute 429 patient sleep, so the headline is still
+trickling rather than stalled. The symptom-pack reader
+measurement remains deferred rather than competing with the
+headline run. Headline paired n 36 -> 37 (EMPTY rows counted
+as recorded failures, seven in total): applies raw 0/37 vs
+0/37, strict 5/37 vs 0/37, gold contact 24/37 vs 21/37
+(hybrid-pin vs code-pin); scored 68, paired-complete
+instances 31. No ranking claim at this n. 5 headline rows
+remain of 80. Resolved remains FAIL_TO_PASS-only on the
+venv-feasible slice with PASS_TO_PASS unchecked (§12.23
+deviation; django-12155 the one pass); no gold/test material
+ingested.
+
+**C++ modern-remainder gloss: adopted.** C++ was chosen over
+Java/C for this tranche: lowest in-set reach of the three
+(19/24 vs 22/24 and 23/24) and a completely unglossed modern
+surface (ranges views 0 glossed). `cycle63_cpp_gloss.py`
+appends one self-authored `purpose` fact per subject (no
+external text copied or consulted), scope stated in the
+script: ranges views and the ranges algorithms present in
+the patch, chrono durations/clocks/calendar/time-zone
+lookup, the thread/future/promise/packaged_task/
+shared_future remainder, and optional's monadic operations
+plus make_optional; concepts, traits, result types,
+operators, constructors/destructors and literals stay
+unglossed. 150 gloss, C++ patch 13,710 -> 13,860 facts,
+glossed subjects 585 -> 735 of 4,925. Sealed fresh9 reach
+1/8 -> 7/8 alone and in prod mix, precision 0.011 -> 0.086
+alone (0.014 -> 0.081 prod mix), mean pack 244 -> 259
+tokens alone; the views::zip symptom stays a miss in both
+stores (pack 22 facts / 469 tokens alone, generic
+range/element vocabulary dilution, recorded not tuned
+against the sealed set). In-set reach flat 19/24 alone
+(precision 0.228 flat) and 20/24 in prod mix (0.233 ->
+0.232); production unchanged (15/16, 0.991 prod-only, 0.988
+and foreign 1/111 on the fresh9 prod mix); removal exact;
+regeneration byte-identical from
+`out-cpp-stdlib-pregloss63/`. `out-cpp-stdlib/facts.tsv` is
+the gloss63 form. Claim scope: fresh9 targets are inside
+the declared gloss scope by construction, n=8; this prices
+purpose surface for the tranche, not reader impact (quota).
+Coverage hole recorded: the patch carries only part of the
+views adaptor objects (no views::transform / take / drop
+subjects), so those written forms stay uncovered regardless
+of gloss; atomizer coverage for them is a separate tranche.
+
+**Seed-shape population (§12.62 hole), measured.** The
+code-shaped gate reads the first retrieval's seed shape, so
+a code query whose first seeds are not code-shaped keeps
+the old ranking. On the authored in-set queries (24 per
+patch, unrelated excluded) in patch-alone stores, all
+192/192 have seed code fraction >= 0.5 (medians 0.906-1.000),
+which is near-vacuous since the store holds only code
+facts. In production+patch mixed stores (new `prodpatch`
+shape mode; C++/Java/C/DOM priced), C++ and DOM stay 24/24
+>= 0.5 and Java and C each have exactly 1/24 below 0.5
+(minima 0.438 and 0.328); C++ fresh9 in prod mix is 8/8
+(min 0.953). So on authored in-set queries the non-code-
+shaped population is small (2/96 in the mixed pricing), not
+zero. Claim limits: the shape tool reads the final scored
+seed set, a proxy for the gate's first-retrieval seeds;
+authored queries only; the eight-patch full-mix shape and
+real user phrasing remain unmeasured.
+
+**Eight-patch full mix, adopted forms** (201,615 facts):
+in-set alone 162/192 (TS 24, DOM 21, Rust 19, Python 18,
+Go 16, Java 22, C++ 19, C 23), coding-mix 147/192,
+full-mix 145/192 (flat from §12.62; TS 24, DOM 21, Rust 18,
+Python 16, Go 15, Java 20, C++ 15, C 16); production
+identical (15/16, 0.981, foreign 0/203); patch removal
+exact in every mix, final counts equal prod-only. All
+patches remain available, not default co-ingest; if
+default co-ingest is ever adopted, the mix trade needs
+re-pricing at that budget (§12.56).
+
+**Invariants.** Library source unchanged. Test suite
+127/127 (115+6+6) plus 12 atomizer unit tests; probe,
+Japanese gate (relevant 30/30, leaks 0/24) and English
+production gate (leaks 0/10) logs byte-identical to
+§12.62; production gold 15/16 prod-only (0.991) and in
+the eight-patch full mix (0.981, foreign 0/203); patch
+removal exact in every mix; adopted C++ patch regenerates
+byte-identically. Corpus totals: eight available coding
+patches (plus WebWorker and common core, also available),
+eight-patch full mix 201,615 facts, in-set alone 162/192,
+full-mix 145/192; common core 148 topics / 671 facts;
+C++ glossed 735/4,925, Java glossed 642/13,024, C glossed
+1,001/8,855.
+
+**Next candidates**: (1) Patch A/B headline completion as
+quota trickles (5 headline rows remain of 80; EMPTY rows
+stay recorded failures); then the cf_r450 freeze (§12.29),
+and reader impact of the symptom packs. (2) Gloss scope
+expansion continues under the mechanism (Java stream/time/
+io remainder, C++ locale/regex/format remainder, or the
+C++ views-adaptor atomizer coverage hole above;
+self-authored, sealed fresh per tranche). (3) Coding
+corpus: HTML/CSS (MDN CC-BY-SA) license decision held;
+default co-ingest decision with the updated materials
+(eight-patch full-mix 145/192, alone 162/192). (4) Reader
+A/B at large on HotpotQA after quota reset (§12.20).
+(5) LongMemEval for supersession.
