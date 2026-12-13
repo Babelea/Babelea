@@ -1,0 +1,8 @@
+symptom	Which C macro sets the name of the calling thread?	sys::prctl::PR_SET_NAME
+symptom	Which C macro gets the name of the calling thread?	sys::prctl::PR_GET_NAME
+symptom	Which C macro sets whether the process can gain new privileges?	sys::prctl::PR_SET_NO_NEW_PRIVS
+symptom	Which C macro sets the signal sent when the parent thread dies?	sys::prctl::PR_SET_PDEATHSIG
+symptom	Which C macro sets the seccomp mode of the calling thread?	sys::prctl::PR_SET_SECCOMP
+symptom	Which C macro sets whether the process memory can be dumped?	sys::prctl::PR_SET_DUMPABLE
+symptom	Which C function performs operations on a process or thread?	sys::prctl::prctl
+symptom	Which C macro marks the process as a child subreaper for orphaned descendants?	sys::prctl::PR_SET_CHILD_SUBREAPER

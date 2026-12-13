@@ -1,0 +1,31 @@
+budget=500
+coding-c-musl-v1.2.5: 13145 statements, 239835 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=13145 active=13145 superseded=0 in 2.91s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 1/8 mean precision 0.025 owner precision 0.139 mean pack tokens 388 foreign facts 0/147 unrelated leaked 0/0
+  symptom: reach 1/8
+  MISS [symptom] pack=25 tok=500 Which C macro sets the name of the calling thread?
+  MISS [symptom] pack=24 tok=492 Which C macro gets the name of the calling thread?
+  MISS [symptom] pack=23 tok=493 Which C macro sets whether the process can gain new privileges?
+  MISS [symptom] pack=23 tok=453 Which C macro sets the signal sent when the parent thread dies?
+  MISS [symptom] pack=19 tok=368 Which C macro sets the seccomp mode of the calling thread?
+  MISS [symptom] pack=12 tok=283 Which C macro sets whether the process memory can be dumped?
+  MISS [symptom] pack=16 tok=397 Which C function performs operations on a process or thread?
+prod-only store: facts=20866 active=20701 superseded=165 in 2.79s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=34011 active=33846 superseded=165 in 7.20s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 1/8 mean precision 0.025 owner precision 0.141 mean pack tokens 402 foreign facts 1/153 unrelated leaked 0/0
+  symptom: reach 1/8
+  MISS [symptom] pack=24 tok=480 Which C macro sets the name of the calling thread?
+  MISS [symptom] pack=24 tok=492 Which C macro gets the name of the calling thread?
+  MISS [symptom] pack=24 tok=498 Which C macro sets whether the process can gain new privileges?
+  MISS [symptom] pack=24 tok=467 Which C macro sets the signal sent when the parent thread dies?
+  MISS [symptom] pack=20 tok=389 Which C macro sets the seccomp mode of the calling thread?
+  MISS [symptom] pack=12 tok=283 Which C macro sets whether the process memory can be dumped?
+  MISS [symptom] pack=20 tok=490 Which C function performs operations on a process or thread?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 154 foreign facts 0/210 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=13145 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

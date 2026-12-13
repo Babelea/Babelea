@@ -1058,12 +1058,59 @@ pub fn pack<T: Tokenizer>(
     };
     let pack_subject_cap = env_cap("BABELEA_PACK_SUBJECT_CAP");
     let pack_title_cap = env_cap("BABELEA_PACK_TITLE_CAP");
-    let pack_caps_on = (pack_subject_cap > 0 || pack_title_cap > 0)
+    // Cycle 79 sibling-band saturation pricing toggles
+    // (SPEC §12.79): the cycle-78 diagnosis put the
+    // SimpleDateFormat/Collator band in sibling subjects of
+    // the same package, which neither subject nor title caps
+    // reach. Two soft forms are priced on sealed fresh:
+    // `BABELEA_PACK_SUBJECT_SAT=<f>` multiplies a candidate's
+    // gain by f^(facts already selected of its subject), so
+    // a gold subject's first fact competes against sibling
+    // subjects' discounted repeat facts (breadth before
+    // depth); `BABELEA_PACK_PKG_SAT=<f>` multiplies by
+    // f^(distinct subjects already selected from the same
+    // container — the source title's directory part, or the
+    // title itself when it has no directory — excluding the
+    // candidate's own subject). Code-shaped gated like the
+    // caps, leaving production/prose unchanged by
+    // construction. Subject saturation 0.7 adopted as the
+    // default (sealed fresh37 java prod-mix 6/8 -> 7/8 with
+    // c24/cpp20 reach flat; eight-patch alone 170 -> 172,
+    // coding-mix 150 -> 152, full-mix 152 -> 153, production
+    // identical 15/16 / 0.981 / foreign 0/204; pack
+    // precision falls in the mixes as breadth replaces
+    // repeat-subject depth). Package saturation priced and
+    // not adopted (fresh37 java reach 6/8 -> 5/8 at 0.9,
+    // c24/cpp20 precision up, reach flat), default 1.0 =
+    // off. `BABELEA_PACK_SUBJECT_SAT=1` reproduces the
+    // pre-cycle-79 packing.
+    let env_sat = |name: &str, default: f64| -> f64 {
+        std::env::var(name)
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(default)
+    };
+    let pack_subject_sat = env_sat("BABELEA_PACK_SUBJECT_SAT", 0.7);
+    let pack_pkg_sat = env_sat("BABELEA_PACK_PKG_SAT", 1.0);
+    let pack_caps_on = (pack_subject_cap > 0
+        || pack_title_cap > 0
+        || pack_subject_sat < 1.0
+        || pack_pkg_sat < 1.0)
         && crate::retrieve::code_shaped_seeds(store, &candidates);
     let mut subject_counts: std::collections::HashMap<String, usize> =
         std::collections::HashMap::new();
     let mut title_counts: std::collections::HashMap<String, usize> =
         std::collections::HashMap::new();
+    let mut pkg_subjects: std::collections::HashMap<
+        String,
+        std::collections::HashSet<String>,
+    > = std::collections::HashMap::new();
+    let container_of = |fact: &Fact| -> Option<String> {
+        fact.source.title.as_ref().map(|t| match t.rfind('/') {
+            Some(i) => t[..i].to_string(),
+            None => t.clone(),
+        })
+    };
     // Selected mention counts per entity surface (cycle 4
     // per-entity saturation / cap).
     let mut entity_counts: std::collections::HashMap<String, usize> =
@@ -1175,10 +1222,32 @@ pub fn pack<T: Tokenizer>(
             } else {
                 0
             };
+            let (subj_n, pkg_n) = if pack_caps_on {
+                let subj_n = fact
+                    .subject
+                    .as_ref()
+                    .map(|s| subject_counts.get(s).copied().unwrap_or(0))
+                    .unwrap_or(0);
+                let pkg_n = container_of(fact)
+                    .and_then(|c| pkg_subjects.get(&c).cloned())
+                    .map(|set| {
+                        let own = fact
+                            .subject
+                            .as_ref()
+                            .is_some_and(|s| set.contains(s));
+                        set.len() - usize::from(own)
+                    })
+                    .unwrap_or(0);
+                (subj_n, pkg_n)
+            } else {
+                (0, 0)
+            };
             let gain = s
                 * eff_saturation.powi(n as i32)
                 * cfg.entity_saturation.powi(entity_n as i32)
-                * pack_sat.powi(pack_n as i32);
+                * pack_sat.powi(pack_n as i32)
+                * pack_subject_sat.powi(subj_n as i32)
+                * pack_pkg_sat.powi(pkg_n as i32);
             if eff_marginal > 0.0
                 && gain < top_score * eff_marginal
                 && !(cfg.predicate_evidence_exempt && predicate_evidence.contains(id))
@@ -1215,6 +1284,9 @@ pub fn pack<T: Tokenizer>(
             }
             if let Some(t) = &fact.source.title {
                 *title_counts.entry(t.clone()).or_insert(0) += 1;
+            }
+            if let (Some(c), Some(s)) = (container_of(fact), &fact.subject) {
+                pkg_subjects.entry(c).or_default().insert(s.clone());
             }
         }
         if multi_pack {

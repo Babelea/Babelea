@@ -1,0 +1,8 @@
+symptom	Which C macro is the access mode opening a file for reading only?	fcntl::O_RDONLY
+symptom	Which C macro is the access mode opening a file for reading and writing?	fcntl::O_RDWR
+symptom	Which C macro seeks relative to the current file position?	fcntl::SEEK_CUR
+symptom	Which C macro seeks relative to the start of a file?	fcntl::SEEK_SET
+symptom	Which C macro is the write lock type for advisory record locking?	fcntl::F_WRLCK
+symptom	Which C macro blocks the signals in a signal mask set?	signal::SIG_BLOCK
+symptom	Which C function waits for a signal after atomically setting the mask?	signal::sigpause
+symptom	Which C macro resets the signal handler to the default after one delivery?	signal::SA_ONESHOT

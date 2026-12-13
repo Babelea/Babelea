@@ -1,0 +1,19 @@
+budget=500
+coding-cpp-stdlib-v20.1.0: 14351 statements, 299185 statement tokens (o200k, titles excluded)
+coding-cpp-stdlib-v20.1.0-only store: facts=14351 active=14351 superseded=0 in 5.56s
+coding-cpp-stdlib-v20.1.0 queries / coding-cpp-stdlib-v20.1.0-only: gold reach 7/8 mean precision 0.070 owner precision 0.596 mean pack tokens 377 foreign facts 0/132 unrelated leaked 0/0
+  symptom: reach 7/8
+  MISS [symptom] pack=18 tok=485 Which C++ class template is a dynamic array container?
+prod-only store: facts=20866 active=20701 superseded=165 in 2.56s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=35217 active=35052 superseded=165 in 8.09s
+coding-cpp-stdlib-v20.1.0 queries / full-mix: gold reach 7/8 mean precision 0.066 owner precision 0.581 mean pack tokens 386 foreign facts 0/130 unrelated leaked 0/0
+  symptom: reach 7/8
+  MISS [symptom] pack=18 tok=492 Which C++ class template is a dynamic array container?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 151 foreign facts 0/206 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-cpp-stdlib-v20.1.0): removed=14351 facts=20866 active=20701
+PROD queries / after coding-cpp-stdlib-v20.1.0 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

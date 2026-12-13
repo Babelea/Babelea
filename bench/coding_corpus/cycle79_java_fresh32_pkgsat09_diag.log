@@ -1,0 +1,21 @@
+budget=500
+coding-java-std-v21-ga: 30036 statements, 641230 statement tokens (o200k, titles excluded)
+coding-java-std-v21-ga-only store: facts=30036 active=30036 superseded=0 in 10.15s
+coding-java-std-v21-ga queries / coding-java-std-v21-ga-only: gold reach 6/8 mean precision 0.264 owner precision 0.300 mean pack tokens 164 foreign facts 0/65 unrelated leaked 0/0
+  symptom: reach 6/8
+  MISS [symptom] pack=8 tok=167 Which Java class formats dates and times for a locale with a pattern?
+  MISS [symptom] pack=8 tok=169 Which Java class compares strings according to locale collation rules?
+prod-only store: facts=20866 active=20701 superseded=165 in 2.11s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=50902 active=50737 superseded=165 in 12.60s
+coding-java-std-v21-ga queries / full-mix: gold reach 6/8 mean precision 0.228 owner precision 0.258 mean pack tokens 157 foreign facts 8/66 unrelated leaked 0/0
+  symptom: reach 6/8
+  MISS [symptom] pack=10 tok=196 Which Java class formats dates and times for a locale with a pattern?
+  MISS [symptom] pack=7 tok=146 Which Java class compares strings according to locale collation rules?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.982 owner precision 0.982 mean pack tokens 147 foreign facts 0/201 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-java-std-v21-ga): removed=30036 facts=20866 active=20701
+PROD queries / after coding-java-std-v21-ga removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)
