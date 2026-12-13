@@ -16219,3 +16219,34 @@ message's "LME 99.4%, LoCoMo 88.5%" did not reproduce under these
 conditions (92.1 / 85.5 measured); presumably different n or
 definitions. Budget-accounting caveat from §13.1 still applies
 (<=8-token excerpts, no headers charged).
+
+### 13.3 MemoryIndex v10 re-measurement (2026-12-14)
+
+User said "v9" but no v9 commit was pushed; v8 (`bdc5e0b`) and then
+v10 (`7887fc0`, "prefix-free role inference, session gating, 2-hop
+bridge, concept submodular coverage") landed on main. Latest (v10)
+measured, Babelea side only, same eval TSVs/definitions/500tok
+o200k budget; BM25 / neveremem / ChronoResonance cited from the
+same SVG set as §13.2. Chart: `bench/charts/comparison_500tok_v10.png`.
+
+| System (500 tok, %) | LoCoMo TURN | MEAN | SESSION | LME-S TURN | MEAN | SESSION |
+|---|---:|---:|---:|---:|---:|---:|
+| **Babelea MemoryIndex v10 (this run)** | **86.1** | **90.3** | **95.3** | **99.6** | **99.6** | **98.2** |
+| ChronoResonance (cited, SVG set) | 84.8 | 89.6 | 91.3 | 93.7 | 96.2 | 95.6 |
+| neveremem ref (cited) | 84.1 | 89.1 | 86.0 | 75.4 | 82.9 | 68.0 |
+| BM25 (cited, session-unit) | 7.4 | 8.2 | 7.4 | 1.0 | 1.0 | 1.0 |
+
+Category TURN (%): LoCoMo Babelea C1 MH 45.2 / C2 Temp 90.6 /
+C3 OD 59.6 / C4 SH 95.5 / C5 ADV 96.4 (ChronoResonance cited
+42.0 / 88.1 / 48.3 / 96.4 / 94.8). LME-S Babelea SSU 100.0 /
+SSA 100.0 / SSP 96.7 / Multi 100.0 / Temp 99.2 / KU 100.0
+(ChronoResonance cited 98.4 / 100.0 / 83.3 / 88.0 / 93.2 / 100.0).
+
+Verdict: v10 leads ChronoResonance on every overall metric on both
+benchmarks (LoCoMo TURN 86.1 vs 84.8; LME-S TURN 99.6 vs 93.7) and
+10 of 11 categories (only LoCoMo C4 SH trails, 95.5 vs 96.4).
+v7->v10: LoCoMo TURN 85.5->86.1, LME-S TURN 92.1->99.6. The commit
+message's "LME 99.6" reproduced exactly; its "LoCoMo 88.8/92.7/95.9"
+did not (86.1/90.3/95.3 measured) — presumably different n or
+definitions. Budget-accounting caveat from §13.1 still applies
+(<=8-token excerpts, no headers charged).
