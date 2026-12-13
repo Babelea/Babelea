@@ -15408,3 +15408,82 @@ band: alias-side seed form next. (5) HTML/CSS license and
 default co-ingest decisions held. (6) Reader A/B at large
 on HotpotQA after quota reset (§12.20). (7) LongMemEval
 for supersession.
+
+### 12.96 Cycle 96: push done; repair4 stuck census (minus_absent dominant, trailer pricing 0 flips); C net/route + sys/mount gloss adopted (2026-12-13)
+
+**Push.** Local main (16 commits ahead, through cycle 95
+`051aed4`) pushed to origin (private
+github.com/deshihito/Babelea) at a clean cycle boundary.
+`.gitignore` already excludes the large bench data (fetched
+upstream sources, `out-*/` pricing facts, SWE repos /
+instances / gold packs, external corpora, aliases, bands,
+model weights); tracked content is source, SPEC, examples,
+tools, bench scripts and small results (~25 MiB objects).
+
+**SWE patch A/B: unchanged, quota-bound.** Auxiliary tier
+still 158/160 (raw1000 missing django-16333, django-11265);
+Pi runner alive in patient 429 sleep (TPD window), retry
+watcher alive behind it. Quota order unchanged: raw 2 rows
+-> validator-retry 54 -> cf_r450. No ranking claim.
+
+**Repair4 stuck census** (`cycle96_stuck_census.py`, 143
+scored rows, stuck state after every repair4 transform):
+repair4_ok 34; failures minus_absent 70, target_missing
+14, context_absent_no_minus 10, no_diff 9,
+all_locate_apply_fail 5, malformed_other 1. Per condition
+minus_absent: code-pin 22, hybrid-pin 18, hybrid 17, raw
+13 — the dominant failure is the reader quoting '-'
+lines absent verbatim from the target file, which no
+meaning-preserving mechanical repair can invent. A raw-diff
+census first suggested malformed_body (51 rows), but those
+are trailer lines the pipeline already strips: explicit
+trailer-strip pricing flips 0/109. Mechanical repair is
+saturated at this reader; applies-rate gains must come
+from validator-retry / exact-replacement generation
+(queued, quota-bound), not repair5 shapes.
+
+**C net/route gloss: adopted (57).**
+`cycle96_c_route_gloss.py`, self-authored. Sealed fresh52
+alone 1/8 -> 6/8 all form (precision 0.006 -> 0.051);
+flag form 4/8, rest form 4/8; in-set flat 24/24 alone,
+23/24 full-mix. Misses RTF_UP, RTF_MTU.
+
+**C sys/mount gloss: adopted (55), chained on route all.**
+`cycle96_c_mount_gloss.py`, self-authored. Sealed fresh53
+alone 1/8 -> 7/8 all form (precision 0.010 -> 0.113);
+ms form 4/8, rest form 4/8; in-set flat 24/24 alone,
+23/24 full-mix. Miss MS_PRIVATE. C patch 15,261 -> 15,373
+facts, glossed 4,591 -> 4,703 of 9,075. Claim scope:
+fresh targets inside the glossed scope by construction,
+n=8; reader impact unpriced.
+
+**Eight-patch full mix, adopted forms** (209,628 facts
+with production, 188,762 coding): in-set alone 172/192,
+coding-mix 152/192, full-mix 153/192 — all identical to
+cycle 95; production identical (15/16, 0.981, foreign
+0/204); patch removal exact, final counts equal prod-only.
+Coding-mix tax 20. All patches remain available, not
+default co-ingest; default co-ingest, HTML/CSS MDN
+CC-BY-SA license, and Java/C++ purpose-prose remain user
+decisions.
+
+**Invariants.** Test suite 127/127 plus 12 atomizer unit
+tests; probe, Japanese gate and English production gate
+logs byte-identical to cycle 95; production gold 15/16
+prod-only (0.991) and in the eight-patch full mix (0.981,
+foreign 0/204); patch removal exact in every mix.
+
+**Next candidates**: (1) raw1000 2 rows finish, then
+validator-retry generation (54 rows) and cf_r450 freeze,
+in that quota order; paired strict resolved ranking only
+inside the completed paired set. (2) Exact-replacement
+format generation (54 frozen prompts) if retry does not
+lift applies. (3) Gloss expansion (C sys/quota 55,
+sys/timex 53, syslog 52, net/if 50; elf 2,615 is a
+separate scale; Java class level java.util 110 and
+java.util.concurrent 62 need a form that survives
+pack-margin competition). (4) Coding-mix tax (20),
+alias-side seed form. (5) HTML/CSS license and default
+co-ingest decisions held. (6) HotpotQA reader A/B at
+large after quota reset. (7) LongMemEval for
+supersession.

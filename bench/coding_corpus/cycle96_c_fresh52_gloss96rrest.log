@@ -1,0 +1,25 @@
+budget=500
+coding-c-musl-v1.2.5: 15288 statements, 284901 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=15288 active=15288 superseded=0 in 1.81s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 4/8 mean precision 0.032 owner precision 0.287 mean pack tokens 394 foreign facts 0/142 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=22 tok=500 Which C route flag marks a route that forwards packets via an intermediate router?
+  MISS [symptom] pack=22 tok=498 Which C route flag makes matching packets get refused instead of forwarded?
+  MISS [symptom] pack=8 tok=168 Which C route flag shows a routing table entry is active and available for use?
+  MISS [symptom] pack=21 tok=500 Which C route flag indicates a per route packet size limit has been configured?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.56s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=36154 active=35989 superseded=165 in 6.71s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 4/8 mean precision 0.028 owner precision 0.251 mean pack tokens 440 foreign facts 0/160 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=21 tok=486 Which C route flag marks a route that forwards packets via an intermediate router?
+  MISS [symptom] pack=22 tok=486 Which C route flag makes matching packets get refused instead of forwarded?
+  MISS [symptom] pack=20 tok=418 Which C route flag shows a routing table entry is active and available for use?
+  MISS [symptom] pack=21 tok=499 Which C route flag indicates a per route packet size limit has been configured?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=15288 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

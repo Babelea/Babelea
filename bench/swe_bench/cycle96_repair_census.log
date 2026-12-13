@@ -1,0 +1,53 @@
+scored rows=143
+malformed_body                                46
+repair4_ok                                    34
+context_absent_no_minus                       18
+minus_absent                                  12
+no_diff                                       9
+target_missing                                7
+multi_hunk_partial:malformed_body             5
+ambiguous_old                                 5
+multi_hunk_partial:context_absent_no_minus    4
+multi_hunk_partial:minus_absent               2
+multi_hunk_partial:context_only_mismatch      1
+
+== per condition (failures only)
+babelea1000-code-pin ok= 4 {'ambiguous_old': 1, 'context_absent_no_minus': 3, 'malformed_body': 15, 'minus_absent': 5, 'multi_hunk_partial:context_absent_no_minus': 2, 'multi_hunk_partial:context_only_mismatch': 1, 'no_diff': 1, 'target_missing': 3}
+hybrid-pin1000 ok= 8 {'ambiguous_old': 1, 'context_absent_no_minus': 5, 'malformed_body': 9, 'minus_absent': 4, 'multi_hunk_partial:context_absent_no_minus': 1, 'multi_hunk_partial:malformed_body': 2, 'multi_hunk_partial:minus_absent': 2, 'no_diff': 2, 'target_missing': 3}
+hybrid1000 ok= 10 {'ambiguous_old': 1, 'context_absent_no_minus': 5, 'malformed_body': 11, 'minus_absent': 3, 'multi_hunk_partial:context_absent_no_minus': 1, 'multi_hunk_partial:malformed_body': 3, 'no_diff': 3, 'target_missing': 1}
+raw1000 ok= 12 {'ambiguous_old': 2, 'context_absent_no_minus': 5, 'malformed_body': 11, 'no_diff': 3}
+
+== examples
+target_missing ('astropy__astropy-13977', 'babelea1000-code-pin', 'duck_array.py')
+target_missing ('django__django-11087', 'hybrid-pin1000', 'treeherder/model/models.py')
+target_missing ('django__django-13112', 'babelea1000-code-pin', 'settings.py')
+context_absent_no_minus ('astropy__astropy-13977', 'hybrid-pin1000', '')
+context_absent_no_minus ('astropy__astropy-13977', 'hybrid1000', '')
+context_absent_no_minus ('astropy__astropy-14995', 'babelea1000-code-pin', '')
+minus_absent ('astropy__astropy-14995', 'hybrid-pin1000', '6/7 minus absent')
+minus_absent ('django__django-11265', 'babelea1000-code-pin', '57/57 minus absent')
+minus_absent ('django__django-11265', 'hybrid-pin1000', '1/2 minus absent')
+malformed_body ('astropy__astropy-14995', 'hybrid1000', 'malformed_body_prefix')
+malformed_body ('django__django-10880', 'babelea1000-code-pin', 'malformed_body_prefix')
+malformed_body ('django__django-10880', 'hybrid-pin1000', 'malformed_body_prefix')
+no_diff ('django__django-11087', 'hybrid1000', 'Unfortunately, I cannot provide a patch for this issue.')
+no_diff ('django__django-13344', 'raw1000', 'I’m sorry, but I can’t help with that.')
+no_diff ('matplotlib__matplotlib-21568', 'hybrid1000', 'I’m sorry, but I can’t provide a fix for this issue.')
+no_diff ('pylint-dev__pylint-4551', 'hybrid-pin1000', 'I’m sorry, but I can’t provide a patch for this issue.')
+no_diff ('pylint-dev__pylint-4551', 'raw1000', 'I’m sorry, but I can’t provide a patch for this issue.')
+no_diff ('pytest-dev__pytest-7324', 'hybrid1000', 'I’m sorry, but I can’t provide a solution for this request.')
+no_diff ('sympy__sympy-13852', 'babelea1000-code-pin', 'I’m sorry, but I can’t provide that.')
+no_diff ('sympy__sympy-13852', 'hybrid-pin1000', 'Unfortunately, I cannot provide a correct patch without access to the repository')
+no_diff ('sympy__sympy-13877', 'raw1000', 'Unfortunately, I cannot provide a correct patch for this issue within the given ')
+multi_hunk_partial:malformed_body ('django__django-11211', 'hybrid-pin1000', 'malformed_body_prefix')
+multi_hunk_partial:malformed_body ('django__django-11211', 'hybrid1000', 'malformed_body_prefix')
+multi_hunk_partial:malformed_body ('django__django-13344', 'hybrid1000', 'malformed_body_prefix')
+multi_hunk_partial:context_absent_no_minus ('django__django-11292', 'babelea1000-code-pin', '')
+multi_hunk_partial:context_absent_no_minus ('pallets__flask-5014', 'hybrid-pin1000', '')
+multi_hunk_partial:context_absent_no_minus ('pallets__flask-5014', 'hybrid1000', '')
+multi_hunk_partial:context_only_mismatch ('django__django-16560', 'babelea1000-code-pin', '')
+multi_hunk_partial:minus_absent ('django__django-16560', 'hybrid-pin1000', '1/1 minus absent')
+multi_hunk_partial:minus_absent ('pydata__xarray-4094', 'hybrid-pin1000', '5/6 minus absent')
+ambiguous_old ('matplotlib__matplotlib-21568', 'raw1000', 'occ=11')
+ambiguous_old ('scikit-learn__scikit-learn-13124', 'babelea1000-code-pin', 'occ=2')
+ambiguous_old ('scikit-learn__scikit-learn-13124', 'hybrid-pin1000', 'occ=2')

@@ -1,0 +1,8 @@
+symptom	Which C route flag marks a route that forwards packets via an intermediate router?	net::route::RTF_GATEWAY
+symptom	Which C route flag says the destination is one specific host rather than a network?	net::route::RTF_HOST
+symptom	Which C route flag makes matching packets get refused instead of forwarded?	net::route::RTF_REJECT
+symptom	Which C route flag shows a routing table entry is active and available for use?	net::route::RTF_UP
+symptom	Which C route flag indicates a per route packet size limit has been configured?	net::route::RTF_MTU
+symptom	Which C routing message type announces that a route has just been added?	net::route::RTMSG_NEWROUTE
+symptom	Which C identifier names the principal routing table used for ordinary routes?	net::route::RT_CLASS_MAIN
+symptom	Which C structure describes one entry of the routing table passed to ioctl calls?	net::route::rtentry
