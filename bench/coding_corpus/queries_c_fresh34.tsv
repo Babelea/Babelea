@@ -1,0 +1,8 @@
+symptom	Which C struct is the ICMP packet header with type and code fields?	netinet::ip_icmp::icmphdr
+symptom	Which C macro is the ICMP echo request message type for ping?	netinet::ip_icmp::ICMP_ECHO
+symptom	Which C macro is the ICMP destination unreachable message type?	netinet::ip_icmp::ICMP_DEST_UNREACH
+symptom	Which C macro is the ICMP time exceeded message type for expired ttl?	netinet::ip_icmp::ICMP_TIME_EXCEEDED
+symptom	Which C macro is the ICMP redirect message type for alternate gateway routing?	netinet::ip_icmp::ICMP_REDIRECT
+symptom	Which C macro is the ICMP destination unreachable code for port unreachable?	netinet::ip_icmp::ICMP_PORT_UNREACH
+symptom	Which C macro is the ICMP timestamp request message type?	netinet::ip_icmp::ICMP_TIMESTAMP
+symptom	Which C macro is the ICMP router advertisement message type?	netinet::ip_icmp::ICMP_ROUTERADVERT

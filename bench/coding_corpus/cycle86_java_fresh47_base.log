@@ -1,0 +1,30 @@
+budget=500
+coding-java-std-v21-ga: 30207 statements, 644470 statement tokens (o200k, titles excluded)
+coding-java-std-v21-ga-only store: facts=30207 active=30207 superseded=0 in 9.60s
+coding-java-std-v21-ga queries / coding-java-std-v21-ga-only: gold reach 2/8 mean precision 0.017 owner precision 0.017 mean pack tokens 248 foreign facts 0/92 unrelated leaked 0/0
+  symptom: reach 2/8
+  MISS [symptom] pack=12 tok=243 Which Java class provides arbitrary precision signed decimal arithmetic?
+  MISS [symptom] pack=7 tok=148 Which Java enum specifies how a decimal value is rounded to fewer digits?
+  MISS [symptom] pack=9 tok=180 Which Java class is a compiled regular expression pattern for matching text?
+  MISS [symptom] pack=6 tok=130 Which Java class performs match operations of a pattern against input text?
+  MISS [symptom] pack=8 tok=216 Which Java interface is a Diffie Hellman public key?
+  MISS [symptom] pack=21 tok=481 Which Java interface is a password based encryption key?
+prod-only store: facts=20866 active=20701 superseded=165 in 2.03s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=51073 active=50908 superseded=165 in 10.80s
+coding-java-std-v21-ga queries / full-mix: gold reach 1/8 mean precision 0.010 owner precision 0.015 mean pack tokens 211 foreign facts 26/94 unrelated leaked 0/0
+  symptom: reach 1/8
+  MISS [symptom] pack=13 tok=245 Which Java class provides arbitrary precision signed decimal arithmetic?
+  MISS [symptom] pack=9 tok=167 Which Java enum specifies how a decimal value is rounded to fewer digits?
+  MISS [symptom] pack=11 tok=199 Which Java class is a compiled regular expression pattern for matching text?
+  MISS [symptom] pack=7 tok=132 Which Java class performs match operations of a pattern against input text?
+  MISS [symptom] pack=7 tok=191 Which Java interface is a Diffie Hellman public key?
+  MISS [symptom] pack=11 tok=207 Which Java interface is a password based encryption key?
+  MISS [symptom] pack=23 tok=296 Which Java class is a memory mapped file buffer backed by a file region?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.982 owner precision 0.982 mean pack tokens 148 foreign facts 0/203 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-java-std-v21-ga): removed=30207 facts=20866 active=20701
+PROD queries / after coding-java-std-v21-ga removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

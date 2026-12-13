@@ -1,0 +1,18 @@
+budget=500
+coding-java-std-v21-ga: 30228 statements, 644865 statement tokens (o200k, titles excluded)
+coding-java-std-v21-ga-only store: facts=30228 active=30228 superseded=0 in 7.80s
+coding-java-std-v21-ga queries / coding-java-std-v21-ga-only: gold reach 8/8 mean precision 0.151 owner precision 0.215 mean pack tokens 218 foreign facts 0/79 unrelated leaked 0/0
+  symptom: reach 8/8
+prod-only store: facts=20866 active=20701 superseded=165 in 2.38s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=51094 active=50929 superseded=165 in 13.49s
+coding-java-std-v21-ga queries / full-mix: gold reach 7/8 mean precision 0.081 owner precision 0.145 mean pack tokens 228 foreign facts 38/106 unrelated leaked 0/0
+  symptom: reach 7/8
+  MISS [symptom] pack=9 tok=167 Which Java enum specifies how a decimal value is rounded to fewer digits?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.982 owner precision 0.982 mean pack tokens 148 foreign facts 0/203 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-java-std-v21-ga): removed=30228 facts=20866 active=20701
+PROD queries / after coding-java-std-v21-ga removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

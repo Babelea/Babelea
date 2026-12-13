@@ -1,0 +1,8 @@
+django__django-12155 babelea1000-code-pin p2p_n= 6 p2p_pass= True
+django__django-12155 hybrid-pin1000 p2p_n= 6 p2p_pass= True
+django__django-12155 hybrid1000 p2p_n= 6 p2p_pass= True
+django__django-12155 raw1000 p2p_n= 6 p2p_pass= True
+django__django-14493 raw1000 p2p_n= 36 p2p_pass= False
+django__django-16333 babelea1000-code-pin p2p_n= 87 p2p_pass= False
+django__django-16333 hybrid1000 p2p_n= 87 p2p_pass= False
+P2P evaluated=7 pass=4
