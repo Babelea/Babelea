@@ -1,0 +1,8 @@
+symptom	Which C function reads a whole line from a stream allocating the buffer itself?	stdio::getline
+symptom	Which C function opens a stream backed by a memory buffer?	stdio::fmemopen
+symptom	Which C function formats output into a newly allocated string?	stdio::asprintf
+symptom	Which C function writes formatted output directly to a file descriptor?	stdio::dprintf
+symptom	Which C function locks a stream for exclusive use by the calling thread?	stdio::flockfile
+symptom	Which C function opens a stream with caller supplied read and write callbacks?	stdio::fopencookie
+symptom	Which C function seeks within a stream using a wide file offset?	stdio::fseeko
+symptom	Which C function creates a stream that writes into a dynamically grown memory buffer?	stdio::open_memstream

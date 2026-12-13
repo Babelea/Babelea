@@ -1,0 +1,29 @@
+budget=500
+coding-c-musl-v1.2.5: 14959 statements, 278292 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=14959 active=14959 superseded=0 in 4.92s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 2/8 mean precision 0.013 owner precision 0.568 mean pack tokens 483 foreign facts 0/168 unrelated leaked 0/0
+  symptom: reach 2/8
+  MISS [symptom] pack=21 tok=487 Which Linux SCSI generic ioctl submits a command to a device?
+  MISS [symptom] pack=22 tok=487 Which Linux SCSI generic ioctl resets the SCSI bus?
+  MISS [symptom] pack=21 tok=499 Which Linux SCSI generic constant means data transfers from the device to the host?
+  MISS [symptom] pack=22 tok=482 Which Linux SCSI generic ioctl reports how many commands are waiting to be read?
+  MISS [symptom] pack=22 tok=486 Which Linux SCSI generic ioctl sets the command timeout?
+  MISS [symptom] pack=22 tok=500 Which Linux SCSI generic structure carries a command header with sense and data buffers?
+prod-only store: facts=20866 active=20701 superseded=165 in 2.97s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=35825 active=35660 superseded=165 in 3.67s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 2/8 mean precision 0.013 owner precision 0.667 mean pack tokens 488 foreign facts 0/170 unrelated leaked 0/0
+  symptom: reach 2/8
+  MISS [symptom] pack=21 tok=491 Which Linux SCSI generic ioctl submits a command to a device?
+  MISS [symptom] pack=23 tok=498 Which Linux SCSI generic ioctl resets the SCSI bus?
+  MISS [symptom] pack=21 tok=499 Which Linux SCSI generic constant means data transfers from the device to the host?
+  MISS [symptom] pack=22 tok=487 Which Linux SCSI generic ioctl reports how many commands are waiting to be read?
+  MISS [symptom] pack=22 tok=486 Which Linux SCSI generic ioctl sets the command timeout?
+  MISS [symptom] pack=22 tok=491 Which Linux SCSI generic structure carries a command header with sense and data buffers?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=14959 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

@@ -1,0 +1,8 @@
+symptom	Which Linux SCSI generic ioctl submits a command to a device?	scsi::sg::SG_IO
+symptom	Which Linux SCSI generic ioctl resets the SCSI bus?	scsi::sg::SG_SCSI_RESET
+symptom	Which Linux SCSI generic constant means data transfers from the device to the host?	scsi::sg::SG_DXFER_FROM_DEV
+symptom	Which Linux SCSI generic ioctl reports how many commands are waiting to be read?	scsi::sg::SG_GET_NUM_WAITING
+symptom	Which Linux SCSI generic ioctl sets the command timeout?	scsi::sg::SG_SET_TIMEOUT
+symptom	Which Linux SCSI generic structure carries a command header with sense and data buffers?	scsi::sg::sg_io_hdr_t
+symptom	Which Linux SCSI generic flag requests direct IO bypassing the kernel buffer?	scsi::sg::SG_FLAG_DIRECT_IO
+symptom	Which Linux SCSI generic ioctl returns the driver version number?	scsi::sg::SG_GET_VERSION_NUM
