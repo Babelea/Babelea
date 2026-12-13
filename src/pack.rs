@@ -615,6 +615,46 @@ pub fn pack<T: Tokenizer>(
             .then(a.0.cmp(&b.0))
     });
 
+    // Cycle 81 purpose-score boost pricing toggle (SPEC
+    // §12.81): the defining (purpose) fact of a glossed family
+    // is cut by the relative floor below at 0.45-0.49x top
+    // while member facts of the same owner pack (cycle-80
+    // diagnosis); the owner-companion form bought no sealed
+    // reach. This score-side form multiplies the candidate
+    // score of every purpose-predicate fact before the floor,
+    // on code-shaped surfaces only, so the defining fact
+    // competes in the gain race on its boosted score.
+    // `BABELEA_PURPOSE_SCORE_BOOST=<f>`; default 1.0 = off.
+    // Purpose detection is by signature token, not prefix: a
+    // dotted-package subject (`java.text::Collator purpose:
+    // ...`) parses with subject `text::Collator` and predicate
+    // signature `java purpose sensitive comparison ...`, so a
+    // prefix test misses exactly the Java defining facts this
+    // form targets (measured cycle 81: prefix form identical
+    // on every Java set, active on C/C++).
+    let purpose_boost: f64 = std::env::var("BABELEA_PURPOSE_SCORE_BOOST")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1.0);
+    if purpose_boost != 1.0
+        && crate::retrieve::code_shaped_seeds(store, &candidates)
+    {
+        for (id, score) in candidates.iter_mut() {
+            if store.get(*id).is_some_and(|f| {
+                f.predicate.as_deref().is_some_and(|p| {
+                    p.split(' ').any(|w| w == "purpose")
+                })
+            }) {
+                *score *= purpose_boost;
+            }
+        }
+        candidates.sort_by(|a, b| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(a.0.cmp(&b.0))
+        });
+    }
+
     // Relative score floor (SPEC §12.5): drop candidates the
     // structure itself scores far below its best evidence, instead
     // of filling the budget with them. The top candidate always
