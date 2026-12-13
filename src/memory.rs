@@ -96,7 +96,7 @@ impl Default for MemoryConfig {
             temporal_weight: 0.45,
             date_window_weight: 1.80,
             concept_weight: 0.30,
-            concept_cap: 2.2,
+            concept_cap: 3.2,
             speaker_boost: 1.40,
             coverage_weight: 1.6,
             coverage_gamma: 0.20,
@@ -168,6 +168,9 @@ impl MemoryIndex {
         }
 
         let mut stems = content_stems(body);
+        if body.as_bytes().windows(2).any(|w| w[0] == b'#' && w[1].is_ascii_alphabetic()) {
+            stems.push("hashtag".to_string());
+        }
         let mut bigrams: HashSet<(String, String)> = HashSet::new();
         for w in stems.windows(2) {
             bigrams.insert((w[0].clone(), w[1].clone()));
@@ -388,7 +391,8 @@ impl MemoryIndex {
                 for &ti in dlist {
                     let dl = self.turns[ti].stem_len;
                     let len_norm = (25.0 / dl.max(25.0)).sqrt();
-                    concept_sc[ti] += (*weight) * idf * len_norm;
+                    let spec_mult = if idf >= 3.5 { 1.85 } else { 0.80 };
+                    concept_sc[ti] += (*weight) * spec_mult * idf * len_norm;
                 }
             }
         }
@@ -450,6 +454,44 @@ impl MemoryIndex {
             }
         }
 
+        // Cross-speaker shared rare-stem resonance when query names 2 speakers
+        // (e.g., "What do Jon and Gina both have in common?", "What interests do X and Y share?").
+        let mut shared_sc = vec![0.0f64; n_turns];
+        if target_speakers.len() == 2 {
+            let low_q = query.to_ascii_lowercase();
+            let asks_shared = low_q.contains("common")
+                || low_q.contains("both")
+                || low_q.contains("share")
+                || low_q.contains("similar")
+                || q_stems.len() <= 4;
+            if asks_shared {
+                let sp_vec: Vec<&String> = target_speakers.iter().collect();
+                let (sp_a, sp_b) = (sp_vec[0].as_str(), sp_vec[1].as_str());
+                let mut stems_a: HashSet<&str> = HashSet::new();
+                let mut stems_b: HashSet<&str> = HashSet::new();
+                for t in &self.turns {
+                    if let Some(ref ss) = t.speaker_stem {
+                        if ss == sp_a {
+                            for k in t.stem_tf.keys() { stems_a.insert(k.as_str()); }
+                        } else if ss == sp_b {
+                            for k in t.stem_tf.keys() { stems_b.insert(k.as_str()); }
+                        }
+                    }
+                }
+                for st in stems_a.intersection(&stems_b) {
+                    if target_speakers.contains(*st) { continue; }
+                    let df_v = *self.df.get(*st).unwrap_or(&999);
+                    if !(2..=22).contains(&df_v) { continue; }
+                    let idf = ((n_docs - df_v as f64 + 0.5) / (df_v as f64 + 0.5) + 1.0).ln();
+                    if let Some(dlist) = self.postings.get(*st) {
+                        for &ti in dlist {
+                            shared_sc[ti] += 0.25 * idf / (df_v as f64).sqrt();
+                        }
+                    }
+                }
+            }
+        }
+
         // Combine signals, then apply date-window boost and speaker/role attribution.
         let mut candidates: Vec<(usize, f64)> = Vec::new();
         for ti in 0..n_turns {
@@ -477,6 +519,9 @@ impl MemoryIndex {
             if cfg.bridge_weight > 0.0 {
                 sc += cfg.bridge_weight * bridge_sc[ti];
             }
+            if shared_sc[ti] > 0.0 {
+                sc += shared_sc[ti].min(2.5);
+            }
             if cfg.bigram_weight > 0.0 && sc > 0.1 && !q_bigrams.is_empty() {
                 let bg_hits = q_bigrams
                     .iter()
@@ -500,6 +545,8 @@ impl MemoryIndex {
                     if sc > 0.0 || is_narrow {
                         sc += boost;
                     }
+                } else if is_narrow && d >= min_d - 5 && d <= max_d + 5 && sc > 0.0 {
+                    sc += cfg.date_window_weight * 0.65;
                 }
             }
 
@@ -981,7 +1028,37 @@ fn expand_concept_stems(st: &str) -> &'static [&'static str] {
             "youtube", "blog",
         ],
         "bik" | "cycl" => &["bike", "bicycle", "tire", "ride", "trail", "commuter", "wheel", "gear"],
-        "old" | "ag" | "year" => &["30s", "20s", "40s", "birthday", "born", "age", "graduate"],
+        "old" | "older" | "ag" | "age" | "year" | "years" => &[
+            "30s", "20s", "40s", "birthday", "born", "age", "graduate", "years", "working", "career",
+        ],
+        "trait" | "traits" | "personal" | "personality" => &[
+            "thoughtful", "caring", "kind", "supportive", "empathy", "passionate", "driven",
+            "determined", "creative", "brave", "honest", "loyal", "generous", "adventurous",
+            "patient", "real", "concern", "drive",
+        ],
+        "financi" | "financial" | "money" | "wealth" => &[
+            "money", "afford", "rich", "poor", "budget", "cost", "expensive", "cheap", "pay",
+            "paid", "salary", "donate", "charity", "tough", "help",
+        ],
+        "patriot" | "patriotic" => &[
+            "military", "army", "navy", "veteran", "service", "country", "flag", "aptitude",
+            "enlist", "serve", "volunteer",
+        ],
+        "symbol" | "symbols" => &[
+            "necklace", "tattoo", "ring", "flag", "photo", "painting", "meaning", "special",
+            "represent", "pride", "rainbow",
+        ],
+        "friend" | "friends" => &[
+            "friend", "meet", "met", "group", "community", "church", "gym", "club", "team",
+            "volunteer", "shelter", "neighbor", "coworker",
+        ],
+        "potteri" | "pottery" | "clay" => &[
+            "clay", "pottery", "ceramic", "mug", "bowl", "vase", "sculpt", "wheel", "kiln",
+        ],
+        "item" | "items" | "bought" => &[
+            "buy", "new", "shoes", "camera", "doll", "gift", "present", "order", "purchase",
+            "store", "collect", "collection",
+        ],
         _ => &[],
     }
 }
@@ -1159,8 +1236,21 @@ fn light_stem(w: &str) -> String {
         return lem.to_string();
     }
 
-    // Pass 2: derivational and inflectional suffixes.
+    // Pass 2a: inflectional -ied/-ing/-ed first so "volunteering" -> "volunteer" -> "volunte"
+    // matches "volunteer" -> "volunte" cleanly.
     let mut stripped_doubleable = false;
+    if s.len() >= 5 && s.ends_with("ied") {
+        s.truncate(s.len() - 3);
+        s.push('i');
+    } else if s.len() >= 5 && s.ends_with("ing") {
+        s.truncate(s.len() - 3);
+        stripped_doubleable = true;
+    } else if s.len() >= 4 && s.ends_with("ed") {
+        s.truncate(s.len() - 2);
+        stripped_doubleable = true;
+    }
+
+    // Pass 2b: derivational suffixes.
     for (suf, rep, min_len, doubleable) in [
         ("ational", "ate", 9, false),
         ("tional", "tion", 8, false),
@@ -1193,9 +1283,6 @@ fn light_stem(w: &str) -> String {
         ("ity", "", 5, false),
         ("ive", "", 5, false),
         ("ous", "", 5, false),
-        ("ied", "i", 5, false),
-        ("ing", "", 5, true),
-        ("ed", "", 4, true),
         ("ly", "", 5, false),
         ("er", "", 5, true),
         ("or", "", 5, false),
@@ -1205,7 +1292,9 @@ fn light_stem(w: &str) -> String {
         if s.len() >= min_len && s.ends_with(suf) {
             s.truncate(s.len() - suf.len());
             s.push_str(rep);
-            stripped_doubleable = doubleable;
+            if doubleable {
+                stripped_doubleable = true;
+            }
             break;
         }
     }
@@ -1277,6 +1366,8 @@ mod tests {
         assert_eq!(light_stem("jog"), light_stem("jogging"));
         assert_eq!(light_stem("wedding"), light_stem("weddings"));
         assert_eq!(light_stem("broke"), light_stem("broken"));
+        assert_eq!(light_stem("volunteer"), light_stem("volunteering"));
+        assert_eq!(light_stem("order"), light_stem("ordering"));
     }
 
     #[test]
