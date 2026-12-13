@@ -1,0 +1,25 @@
+budget=500
+coding-c-musl-v1.2.5: 16104 statements, 302497 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=16104 active=16104 superseded=0 in 4.12s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 4/8 mean precision 0.129 owner precision 0.488 mean pack tokens 289 foreign facts 0/103 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=18 tok=380 Which spawn attribute flag resets the child effective user and group ids to the real ids?
+  MISS [symptom] pack=21 tok=490 Which spawn attribute flag makes the child start in a new session?
+  MISS [symptom] pack=12 tok=310 Which spawn attribute flag sets the child signal mask from the attributes?
+  MISS [symptom] pack=22 tok=497 Which spawn attribute flag asks for the child to be created with vfork?
+prod-only store: facts=20866 active=20701 superseded=165 in 2.81s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=36970 active=36805 superseded=165 in 4.10s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 4/8 mean precision 0.150 owner precision 0.523 mean pack tokens 314 foreign facts 0/111 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=19 tok=413 Which spawn attribute flag resets the child effective user and group ids to the real ids?
+  MISS [symptom] pack=21 tok=492 Which spawn attribute flag makes the child start in a new session?
+  MISS [symptom] pack=20 tok=492 Which spawn attribute flag sets the child signal mask from the attributes?
+  MISS [symptom] pack=22 tok=497 Which spawn attribute flag asks for the child to be created with vfork?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=16104 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

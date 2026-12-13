@@ -15873,3 +15873,46 @@ arpa/ftp 26, fmtmsg 26; elf 2,615 separate; Java java.util
 (21), alias-side seed form. (5) HTML/CSS license and
 default co-ingest held. (6) HotpotQA reader A/B at large
 after quota reset. (7) LongMemEval for supersession.
+
+### 12.106 Cycle 106: C spawn + sys/ttydefaults gloss adopted; validator-retry 7/54 (2026-12-14)
+
+**SWE patch A/B.** Validator-retry 7/54 rows, quota-bound,
+untouched this cycle. Paired-complete 31 stands. No ranking
+claim.
+
+**C spawn gloss: adopted (27).**
+`cycle106_c_spawn_gloss.py`, self-authored. Sealed fresh72
+alone 0/8 -> 8/8 all form (precision 0.000 -> 0.125);
+flags form 4/8, rest form 4/8; in-set 24/24 alone
+(precision 0.241 -> 0.203, a larger dip than recent
+cycles; reach and owner precision 0.066 flat, mix and
+production unchanged below).
+
+**C sys/ttydefaults gloss: adopted (27), chained on spawn
+all.** `cycle106_c_ttydefaults_gloss.py`, self-authored.
+Sealed fresh73 alone 0/8 -> 8/8 all form (precision 0.000
+-> 0.237); chars form 4/8, rest form 4/8; in-set 24/24
+alone (precision 0.203 cumulative, no further dip). C
+patch 16,085 -> 16,139 facts, glossed 5,415 -> 5,469 of
+9,075. Claim scope as before.
+
+**Eight-patch full mix, adopted forms** (210,394 facts
+with production, 189,528 coding): in-set alone 172/192,
+coding-mix 151/192, full-mix 153/192; production
+identical (15/16, 0.981, foreign 0/204); patch removal
+exact. Coding-mix tax 21. Default co-ingest, HTML/CSS
+license, Java/C++ purpose-prose remain user decisions.
+
+**Invariants.** Test suite 127/127 plus 12 atomizer unit
+tests; probe/gate logs byte-identical to cycle 105; patch
+removal exact.
+
+**Next candidates**: (1) validator-retry 54 complete ->
+paired strict resolved recompute; then cf_r450.
+(2) Exact-replacement if retry does not lift applies.
+(3) Gloss expansion (C arpa/ftp 26, fmtmsg 26, tar 25,
+net/ethernet 24; elf 2,615 separate; Java java.util
+110 / concurrent 62 pack-margin form). (4) Coding-mix tax
+(21), alias-side seed form. (5) HTML/CSS license and
+default co-ingest held. (6) HotpotQA reader A/B at large
+after quota reset. (7) LongMemEval for supersession.

@@ -1,0 +1,8 @@
+symptom	Which macro gives the default terminal interrupt character that sends SIGINT?	sys::ttydefaults::CINTR
+symptom	Which macro gives the default terminal character that erases the whole typed line?	sys::ttydefaults::CKILL
+symptom	Which macro gives the default terminal end of file character?	sys::ttydefaults::CEOF
+symptom	Which macro converts a letter into the matching control character code?	sys::ttydefaults::CTRL
+symptom	Which macro gives the default terminal input mode flag bits?	sys::ttydefaults::TTYDEF_IFLAG
+symptom	Which macro gives the default terminal local mode flag bits?	sys::ttydefaults::TTYDEF_LFLAG
+symptom	Which macro gives the default terminal output mode flag bits?	sys::ttydefaults::TTYDEF_OFLAG
+symptom	Which macro gives the default terminal line speed?	sys::ttydefaults::TTYDEF_SPEED

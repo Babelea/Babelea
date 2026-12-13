@@ -1,0 +1,25 @@
+budget=500
+coding-c-musl-v1.2.5: 16117 statements, 302819 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=16117 active=16117 superseded=0 in 4.07s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 4/8 mean precision 0.138 owner precision 0.493 mean pack tokens 261 foreign facts 0/101 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=24 tok=483 Which macro gives the default terminal interrupt character that sends SIGINT?
+  MISS [symptom] pack=12 tok=264 Which macro gives the default terminal character that erases the whole typed line?
+  MISS [symptom] pack=24 tok=499 Which macro gives the default terminal end of file character?
+  MISS [symptom] pack=24 tok=488 Which macro converts a letter into the matching control character code?
+prod-only store: facts=20866 active=20701 superseded=165 in 2.02s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=36983 active=36818 superseded=165 in 2.88s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 4/8 mean precision 0.138 owner precision 0.482 mean pack tokens 269 foreign facts 0/103 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=24 tok=483 Which macro gives the default terminal interrupt character that sends SIGINT?
+  MISS [symptom] pack=15 tok=339 Which macro gives the default terminal character that erases the whole typed line?
+  MISS [symptom] pack=23 tok=490 Which macro gives the default terminal end of file character?
+  MISS [symptom] pack=24 tok=485 Which macro converts a letter into the matching control character code?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=16117 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)
