@@ -41,6 +41,7 @@ pub struct MemoryTurn {
     stem_len: f64,
     pos_in_session: usize,
     has_temporal_cue: bool,
+    has_self_disclosure: bool,
 }
 
 impl MemoryTurn {
@@ -168,6 +169,7 @@ impl MemoryIndex {
         let has_temp = has_temporal_cue(&norm);
 
         let (speaker, body) = split_speaker(&norm);
+        let has_sd = has_first_person(body);
         let speaker_stem = speaker.as_deref().map(light_stem);
         if let Some(ref sp) = speaker {
             self.speakers.insert(sp.clone());
@@ -230,6 +232,7 @@ impl MemoryIndex {
             stem_len,
             pos_in_session,
             has_temporal_cue: has_temp,
+            has_self_disclosure: has_sd,
         });
         idx
     }
@@ -402,6 +405,53 @@ impl MemoryIndex {
             }
         }
 
+        // Per-facet Reciprocal Rank Fusion (RRF) across non-speaker primary query terms:
+        // ensures multi-hop / multi-clause queries give every high-IDF facet dedicated lift
+        // rather than letting one high-TF facet monopolize all top slots.
+        let mut rrf_sc = vec![0.0f64; n_turns];
+        let mut active_facets = 0usize;
+        for (qi, (st, weight)) in primary_terms.iter().enumerate() {
+            if *weight < 0.5 || target_speakers.contains(st) {
+                continue;
+            }
+            let df_v = *self.df.get(st).unwrap_or(&0) as f64;
+            if df_v == 0.0 {
+                continue;
+            }
+            let idf = term_idfs[qi];
+            if idf < 1.5 {
+                continue;
+            }
+            if let Some(dlist) = self.postings.get(st) {
+                active_facets += 1;
+                let mut facet_hits: Vec<(usize, f64)> = dlist
+                    .iter()
+                    .map(|&ti| {
+                        let tf = *self.turns[ti].stem_tf.get(st).unwrap_or(&0) as f64;
+                        let dl = self.turns[ti].stem_len;
+                        let mut fsc = idf * (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * dl / avgdl));
+                        if single_named_speaker {
+                            if self.turns[ti].speaker_stem.as_ref().map(|x| target_speakers.contains(x)).unwrap_or(false) {
+                                fsc *= 1.35;
+                            }
+                        }
+                        (ti, fsc)
+                    })
+                    .collect();
+                facet_hits.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                for (rank, &(ti, _)) in facet_hits.iter().take(24).enumerate() {
+                    rrf_sc[ti] += (idf.min(5.0) * 1.6) / (12.0 + (rank as f64));
+                }
+            }
+        }
+        if active_facets >= 2 {
+            for ti in 0..n_turns {
+                if rrf_sc[ti] > 0.0 {
+                    base_sc[ti] += rrf_sc[ti];
+                }
+            }
+        }
+
         // Length-normalized, capped concept expansion so verbose assistant essays
         // cannot swamp concise user/dialog turns with incidental concept hits.
         // Also track concept hits in `matched_per_turn` with discounted IDF so submodular
@@ -556,6 +606,96 @@ impl MemoryIndex {
             }
         }
 
+        // Session-level entity-chain bridge: link top seed sessions to other sessions
+        // sharing rare cross-session entity/topic stems (helps multi-hop background chains).
+        let mut sess_chain_sc = vec![0.0f64; n_turns];
+        if !is_user_assistant_log && !sess_sc.is_empty() {
+            let mut top_sess: Vec<(&str, f64)> = sess_sc.iter().map(|(&k, &v)| (k, v)).collect();
+            top_sess.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            let mut seed_sids: HashSet<&str> = HashSet::new();
+            let mut chain_stems: HashMap<&str, f64> = HashMap::new();
+            for &(sid, _ssc) in top_sess.iter().take(4) {
+                seed_sids.insert(sid);
+                if let Some(tis) = self.session_turns.get(sid) {
+                    let mut st_turns: Vec<(usize, f64)> = tis.iter().map(|&ti| (ti, base_sc[ti])).collect();
+                    st_turns.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                    for &(ti, tsc) in st_turns.iter().take(3) {
+                        if tsc <= 0.1 { continue; }
+                        for st in self.turns[ti].stem_tf.keys() {
+                            if q_seen.contains(st) || target_speakers.contains(st) { continue; }
+                            let df_v = *self.df.get(st).unwrap_or(&999);
+                            if !(2..=14).contains(&df_v) { continue; }
+                            let idf = ((n_docs - df_v as f64 + 0.5) / (df_v as f64 + 0.5) + 1.0).ln();
+                            let entry = chain_stems.entry(st.as_str()).or_insert(0.0);
+                            *entry = entry.max(idf / (df_v as f64).sqrt());
+                        }
+                    }
+                }
+            }
+            for (st, w) in chain_stems {
+                if let Some(dlist) = self.postings.get(st) {
+                    for &ti in dlist {
+                        if !seed_sids.contains(self.turns[ti].session_id.as_str()) {
+                            sess_chain_sc[ti] += 0.35 * w;
+                        }
+                    }
+                }
+            }
+            for v in &mut sess_chain_sc {
+                if *v > 1.8 { *v = 1.8; }
+            }
+        }
+
+        // Speaker Salient-Profile Fallback (for open-domain / broad-profile queries on a named speaker
+        // when direct lexical hits are sparse, e.g. "Would X prefer...", "What personality traits...").
+        let mut profile_sc = vec![0.0f64; n_turns];
+        if single_named_speaker {
+            let low_q = query.to_ascii_lowercase();
+            let is_inferential = low_q.starts_with("would ")
+                || low_q.starts_with("is it likely")
+                || low_q.starts_with("based on ")
+                || low_q.contains("likely ")
+                || low_q.contains("personality")
+                || low_q.contains("activities")
+                || low_q.contains("hobbies")
+                || low_q.contains("interests")
+                || low_q.contains("identity")
+                || low_q.contains("what kind of")
+                || low_q.contains("what types of");
+            let strong_hits = base_sc.iter().filter(|&&v| v >= 2.5).count();
+            if strong_hits < 4 || (is_inferential && strong_hits < 6) {
+                let scale = if strong_hits < 3 { 0.65 } else { 0.30 };
+                for ti in 0..n_turns {
+                    let is_target = self.turns[ti]
+                        .speaker_stem
+                        .as_ref()
+                        .map(|x| target_speakers.contains(x))
+                        .unwrap_or(false);
+                    if !is_target || !self.turns[ti].has_self_disclosure || self.turns[ti].stem_len < 6.0 {
+                        continue;
+                    }
+                    let mut idfs: Vec<f64> = self.turns[ti]
+                        .stem_tf
+                        .keys()
+                        .filter_map(|st| {
+                            let df_v = *self.df.get(st).unwrap_or(&0);
+                            if (2..=22).contains(&df_v) {
+                                Some(((n_docs - df_v as f64 + 0.5) / (df_v as f64 + 0.5) + 1.0).ln())
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+                    if idfs.len() >= 2 {
+                        idfs.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+                        let k = idfs.len().min(3);
+                        let sal = idfs.iter().take(k).sum::<f64>() / (k as f64);
+                        profile_sc[ti] = scale * (sal / 5.0).min(1.2);
+                    }
+                }
+            }
+        }
+
         // Combine signals, then apply date-window boost and speaker/role attribution.
         let mut candidates: Vec<(usize, f64)> = Vec::new();
         for ti in 0..n_turns {
@@ -590,6 +730,12 @@ impl MemoryIndex {
             }
             if shared_sc[ti] > 0.0 {
                 sc += shared_sc[ti].min(2.5);
+            }
+            if sess_chain_sc[ti] > 0.0 {
+                sc += sess_chain_sc[ti];
+            }
+            if profile_sc[ti] > 0.0 {
+                sc += profile_sc[ti];
             }
             if cfg.bigram_weight > 0.0 && sc > 0.1 && !q_bigrams.is_empty() {
                 let bg_hits = q_bigrams
