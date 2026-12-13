@@ -1,0 +1,25 @@
+budget=500
+coding-c-musl-v1.2.5: 15811 statements, 295894 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=15811 active=15811 superseded=0 in 3.19s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 4/8 mean precision 0.034 owner precision 0.612 mean pack tokens 420 foreign facts 0/140 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=19 tok=494 Which C structure is the IPv6 hop by hop options extension header examined by every router?
+  MISS [symptom] pack=21 tok=498 Which C structure is the fixed IPv6 packet header with source and destination addresses?
+  MISS [symptom] pack=21 tok=488 Which C structure carries the fragment offset and identification in an IPv6 fragment extension header?
+  MISS [symptom] pack=20 tok=486 Which C field macro gives the next header field identifying the following header or protocol?
+prod-only store: facts=20866 active=20701 superseded=165 in 2.30s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=36677 active=36512 superseded=165 in 5.95s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 4/8 mean precision 0.038 owner precision 0.646 mean pack tokens 410 foreign facts 2/136 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=19 tok=494 Which C structure is the IPv6 hop by hop options extension header examined by every router?
+  MISS [symptom] pack=21 tok=496 Which C structure is the fixed IPv6 packet header with source and destination addresses?
+  MISS [symptom] pack=21 tok=493 Which C structure carries the fragment offset and identification in an IPv6 fragment extension header?
+  MISS [symptom] pack=20 tok=499 Which C field macro gives the next header field identifying the following header or protocol?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=15811 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

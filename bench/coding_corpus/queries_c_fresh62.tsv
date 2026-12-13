@@ -1,0 +1,8 @@
+symptom	Which C clock measures steadily increasing elapsed time unaffected by wall clock changes?	time::CLOCK_MONOTONIC
+symptom	Which C clock measures elapsed time since boot including time spent suspended?	time::CLOCK_BOOTTIME
+symptom	Which C clock measures processor time consumed by the calling thread?	time::CLOCK_THREAD_CPUTIME_ID
+symptom	Which C clock measures International Atomic Time without leap second adjustments?	time::CLOCK_TAI
+symptom	Which C function parses a date and time string into broken down time fields?	time::strptime
+symptom	Which C function creates a per process interval timer that notifies on expiration?	time::timer_create
+symptom	Which C structure holds broken down calendar time fields such as year month day and hour?	time::tm
+symptom	Which C function converts broken down coordinated universal time to seconds since the epoch?	time::timegm

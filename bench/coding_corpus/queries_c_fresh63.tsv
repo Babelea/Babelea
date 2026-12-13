@@ -1,0 +1,8 @@
+symptom	Which C structure is the IPv6 hop by hop options extension header examined by every router?	netinet::ip6::ip6_hbh
+symptom	Which C structure is the fixed IPv6 packet header with source and destination addresses?	netinet::ip6::ip6_hdr
+symptom	Which C structure carries the fragment offset and identification in an IPv6 fragment extension header?	netinet::ip6::ip6_frag
+symptom	Which C field macro gives the next header field identifying the following header or protocol?	netinet::ip6::ip6_nxt
+symptom	Which C flag indicates more fragments follow this one in an IPv6 fragment header?	netinet::ip6::IP6F_MORE_FRAG
+symptom	Which C option action code tells a node to skip an unrecognized option and continue?	netinet::ip6::IP6OPT_TYPE_SKIP
+symptom	Which C router alert value is for multicast listener discovery packets?	netinet::ip6::IP6_ALERT_MLD
+symptom	Which C bit marks option data that may change while the packet travels?	netinet::ip6::IP6OPT_TYPE_MUTABLE
