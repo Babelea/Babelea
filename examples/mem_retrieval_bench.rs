@@ -344,8 +344,9 @@ fn main() {
         std::process::exit(2);
     }
     let tok = O200kTokenizer::try_new().expect("o200k_base tokenizer");
+    let budget: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(500);
     let cfg = MemoryConfig {
-        budget_tokens: 500,
+        budget_tokens: budget,
         max_excerpt_tokens: 8,
         ..MemoryConfig::default()
     };
