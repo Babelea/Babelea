@@ -1,0 +1,8 @@
+symptom	Which C macro is the telnet command asking the other end to enable an option?	arpa::telnet::DO
+symptom	Which C macro is the socket type for reliable stream connections?	sys::socket::SOCK_STREAM
+symptom	Which C macro is the protocol number for TCP in an IP header?	netinet::in::IPPROTO_TCP
+symptom	Which C macro is the socket option allowing reuse of a local address?	sys::socket::SO_REUSEADDR
+symptom	Which C macro is the printf format specifier for a signed 32-bit integer in decimal?	inttypes::PRId32
+symptom	Which C macro is the DNS record type for an IPv4 host address in modern form?	arpa::nameser::ns_t_a
+symptom	Which C macro is the address family for IPv4 internet sockets?	sys::socket::AF_INET
+symptom	Which C macro is the maximum size of a DNS packet in modern form?	arpa::nameser::NS_MAXMSG

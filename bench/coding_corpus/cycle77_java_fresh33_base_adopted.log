@@ -1,0 +1,19 @@
+budget=500
+coding-java-std-v21-ga: 29956 statements, 639675 statement tokens (o200k, titles excluded)
+coding-java-std-v21-ga-only store: facts=29956 active=29956 superseded=0 in 27.82s
+coding-java-std-v21-ga queries / coding-java-std-v21-ga-only: gold reach 7/8 mean precision 0.101 owner precision 0.227 mean pack tokens 344 foreign facts 0/124 unrelated leaked 0/0
+  symptom: reach 7/8
+  MISS [symptom] pack=8 tok=185 Which Java class is an immutable sequence of characters?
+prod-only store: facts=20866 active=20701 superseded=165 in 7.03s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=50822 active=50657 superseded=165 in 25.82s
+coding-java-std-v21-ga queries / full-mix: gold reach 7/8 mean precision 0.101 owner precision 0.229 mean pack tokens 313 foreign facts 22/125 unrelated leaked 0/0
+  symptom: reach 7/8
+  MISS [symptom] pack=20 tok=245 Which Java class is an immutable sequence of characters?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.982 owner precision 0.982 mean pack tokens 147 foreign facts 0/201 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-java-std-v21-ga): removed=29956 facts=20866 active=20701
+PROD queries / after coding-java-std-v21-ga removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

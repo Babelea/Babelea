@@ -1,0 +1,33 @@
+budget=500
+coding-c-musl-v1.2.5: 12896 statements, 235350 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=12896 active=12896 superseded=0 in 1.18s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 0/8 mean precision 0.000 owner precision 0.072 mean pack tokens 299 foreign facts 0/111 unrelated leaked 0/0
+  symptom: reach 0/8
+  MISS [symptom] pack=13 tok=275 Which C macro is the special directory descriptor meaning the current working directory for relative paths?
+  MISS [symptom] pack=14 tok=302 Which C macro is the access mode opening a file for reading only?
+  MISS [symptom] pack=8 tok=190 Which C macro is the access mode opening a file for both reading and writing?
+  MISS [symptom] pack=9 tok=154 Which C macro tests whether a file exists in an access check?
+  MISS [symptom] pack=24 tok=488 Which C macro is the permission bit for owner read access to a file?
+  MISS [symptom] pack=5 tok=107 Which C macro seeks relative to the current file position?
+  MISS [symptom] pack=16 tok=399 Which C function changes file descriptor flags and advisory locking?
+  MISS [symptom] pack=22 tok=477 Which C struct describes a file lock region for advisory locking?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.06s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=33762 active=33597 superseded=165 in 2.31s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 0/8 mean precision 0.000 owner precision 0.092 mean pack tokens 267 foreign facts 0/101 unrelated leaked 0/0
+  symptom: reach 0/8
+  MISS [symptom] pack=4 tok=68 Which C macro is the special directory descriptor meaning the current working directory for relative paths?
+  MISS [symptom] pack=10 tok=213 Which C macro is the access mode opening a file for reading only?
+  MISS [symptom] pack=6 tok=122 Which C macro is the access mode opening a file for both reading and writing?
+  MISS [symptom] pack=9 tok=154 Which C macro tests whether a file exists in an access check?
+  MISS [symptom] pack=24 tok=498 Which C macro is the permission bit for owner read access to a file?
+  MISS [symptom] pack=5 tok=107 Which C macro seeks relative to the current file position?
+  MISS [symptom] pack=19 tok=481 Which C function changes file descriptor flags and advisory locking?
+  MISS [symptom] pack=24 tok=491 Which C struct describes a file lock region for advisory locking?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 154 foreign facts 0/210 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=12896 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

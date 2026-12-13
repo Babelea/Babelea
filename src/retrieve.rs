@@ -643,6 +643,64 @@ fn bridge_subject_alpha() -> f64 {
     })
 }
 
+/// Seed subject cap (cycle 77, SPEC §12.77): at most this many
+/// typed seeds per subject key enter the seed list; the typed
+/// retrieval pool widens 4x and lower-ranked seeds of other
+/// subjects refill the list to `k`. Seed-diversity axis for
+/// the coding-mix tax: in a multi-patch store one subject's
+/// fact band (kind/signature/purpose/member facts of a single
+/// API) can fill the top-64 seeds, so the gold subject never
+/// becomes a seed and reaches the pack only through the
+/// bridge tail, if at all. Default 0 = off (byte-identical
+/// to cycle 76); `BABELEA_SEED_SUBJECT_CAP=<n>` prices it.
+/// Facts without a subject key are never capped. The
+/// prose-regime re-retrieval replaces the seed list wholesale
+/// and is not capped, so prose surfaces are unchanged. The
+/// ungated form priced first destroyed production gold
+/// (15/16 -> 7/16 at cap 2: a production subject's fact band
+/// is the gold evidence itself), so the cap is gated on
+/// code-shaped seeds like the cycle-40/43/62 rules, leaving
+/// production unchanged by construction (measured seed code
+/// fraction 0.000).
+fn seed_subject_cap() -> usize {
+    use std::sync::OnceLock;
+    static CAP: OnceLock<usize> = OnceLock::new();
+    *CAP.get_or_init(|| {
+        std::env::var("BABELEA_SEED_SUBJECT_CAP")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0)
+    })
+}
+
+fn cap_seeds_by_subject(
+    store: &Store,
+    scored: Vec<(FactId, f64)>,
+    k: usize,
+    cap: usize,
+) -> Vec<(FactId, f64)> {
+    if cap == 0 {
+        return scored.into_iter().take(k).collect();
+    }
+    let mut counts: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    let mut out: Vec<(FactId, f64)> = Vec::new();
+    for (id, s) in scored {
+        if out.len() >= k {
+            break;
+        }
+        if let Some(subject) = store.get(id).and_then(|f| f.subject.clone()) {
+            let n = counts.entry(subject).or_insert(0);
+            if *n >= cap {
+                continue;
+            }
+            *n += 1;
+        }
+        out.push((id, s));
+    }
+    out
+}
+
 /// Subject-name word-overlap score of one fact against the
 /// query word hashes: sum of word surprisal over distinct
 /// subject words the query also names. The subject key's
@@ -1664,12 +1722,14 @@ pub fn candidates_for_query_params<T: Tokenizer>(
         }
         _ => {}
     }
+    let seed_cap = seed_subject_cap();
+    let seed_pool_k = if seed_cap > 0 { k.saturating_mul(4) } else { k };
     let mut scored = retrieve_with_anchor_weight(
         index,
         store,
         &query_tokens,
         &anchors,
-        k,
+        seed_pool_k,
         params.typed_anchor_weight,
     );
     if content_score_mode() == 3 && code_shaped_seeds(store, &scored) {
@@ -1681,10 +1741,17 @@ pub fn candidates_for_query_params<T: Tokenizer>(
                 store,
                 &query_tokens,
                 &anchors,
-                k,
+                seed_pool_k,
                 params.typed_anchor_weight,
             );
         }
+    }
+    if seed_cap > 0 {
+        scored = if code_shaped_seeds(store, &scored) {
+            cap_seeds_by_subject(store, scored, k, seed_cap)
+        } else {
+            scored.into_iter().take(k).collect()
+        };
     }
     // Prose-regime anchor weight (cycle 17; see
     // PROSE_ANCHOR_WEIGHT): the regime is read off the first

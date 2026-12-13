@@ -12515,3 +12515,168 @@ co-ingest decision with the updated materials (eight-patch
 full-mix 152/192, alone 170/192, coding-mix 150/192).
 (5) Reader A/B at large on HotpotQA after quota reset
 (§12.20). (6) LongMemEval for supersession.
+
+### 12.77 Cycle 77: Java text+attribute gloss adopted (49, fresh32 0/8 -> 6/8, in-set flat), C fcntl gloss adopted (130, fresh19 0/8 -> 8/8, in-set flat), seed subject cap priced not adopted (ungated cap2 production 15/16 -> 7/16; code-shaped gated cap2 fresh mixed, cap4/8 reach flat), patch A/B auxiliary 112 -> 120/160 (2026-12-13)
+
+Roadmap: §12.76 next candidates (1) cf_r450 freeze after the
+auxiliary tier, (2) gloss expansion (Java java.text 25,
+java.nio.file.attribute 24, java.time.chrono 21,
+java.util.zip 21, java.lang.invoke 19; C sys/prctl 136,
+fcntl 130, netinet/icmp6 124, signal 119, nameser T_*/plain
+128 / inttypes PTR 11 bounded forms), (3) coding-mix tax
+(20) general mechanisms beyond purpose keying, floor scale,
+source-pack saturation, bridge-subject alpha and gain
+alpha, sealed fresh first. Sealed fresh sets before any
+variant was built (sha256 in `cycle77_fresh_seal.log`):
+`queries_java_fresh32.tsv` (8 symptom inside
+java.text/java.nio.file.attribute), `queries_c_fresh19.tsv`
+(8 symptom inside fcntl), and for the library pricing
+`queries_java_fresh33.tsv`, `queries_c_fresh20.tsv`,
+`queries_cpp_fresh18.tsv` (8 symptom each inside
+already-glossed scopes); gold subjects verified present.
+Bench additions: the query sets, `cycle77_audit.py` +
+`cycle77_audit.log` (mechanical enumeration),
+`cycle77_java_gloss.py`, `cycle77_c_gloss.py`, cycle-77
+pricing logs and scripts, the adopted Java/C patches, and
+the synced patch A/B results/score. Library change: seed
+subject cap env toggle in `src/retrieve.rs`, default
+unchanged (below). No push.
+
+**Patch A/B auxiliary tier.** 112 -> 120/160 rows at sync
+(hybrid1000 38 answered + 2 EMPTY, its 40 complete; the
+runner has moved on to raw1000 and is in 429 patient sleep
+on that condition); the Pi runner is alive, was not
+restarted, and TPD quota is still exhausted
+(200,000/200,000), so the cf_r450 freeze (prepared §12.67,
+pin replication 40/40, sha256 recorded) was again not
+launched — quota competition continues until the auxiliary
+tier finishes. Headline unchanged and complete: paired
+n=40, gpt-oss-20b, reasoning_effort low, temperature 0,
+EMPTY 8 rows retained as failures, applies raw 0/40 vs
+0/40, strict 5/40 vs 1/40, gold contact 26/40 vs 24/40
+(hybrid-pin vs code-pin); scored 110 rows total (auxiliary
+hybrid1000 strict 6/38, gold 24/38). Resolved remains
+strict-applied, FAIL_TO_PASS only, PASS_TO_PASS unchecked
+(hybrid 1/5, code-pin 1/1); no resolved ranking claimed.
+No gold/test material ingested.
+
+**Gloss candidate enumeration (mechanical).**
+`cycle77_audit.py` recounts class-level subjects without a
+purpose fact by package/header after the cycle-76
+adoptions. Java: java.util 110, java.util.concurrent 62,
+java.text 25, java.nio.file.attribute 24,
+java.time.chrono 21, java.util.zip 21, java.lang.invoke
+19, java.security.interfaces 19. C: elf 2,615, sys/prctl
+136, fcntl 130, scsi/scsi 130, arpa/nameser 128 (the
+T_*/plain remainder), netinet/icmp6 124, signal 119. This
+cycle prices Java text+attribute and C fcntl;
+util/concurrent and its pack-margin flip remain.
+
+**Java text+attribute gloss: adopted (49).**
+`cycle77_java_gloss.py` appends one self-authored purpose
+fact per class-level subject without one in java.text (25)
++ java.nio.file.attribute (24) = 49; no external text
+copied or consulted, OpenJDK prose still held. Pricing:
+sealed fresh32 0/8 -> 6/8 alone (precision 0.000 ->
+0.132) and 1/8 -> 6/8 prod mix (precision 0.005 ->
+0.213; SimpleDateFormat and Collator targets still miss);
+in-set flat 22/24 alone (precision 0.151 -> 0.150) and
+22/24 prod mix; production unchanged (15/16); removal
+exact. Adopted: Java patch 29,907 -> 29,956 facts,
+glossed 1,353 -> 1,402 of 13,115. Claim scope: fresh32
+targets are inside the glossed scopes by construction,
+n=8; reader impact unpriced (quota).
+
+**C fcntl gloss: adopted (130).** `cycle77_c_gloss.py`
+appends one self-authored purpose fact per fcntl.h subject
+without one (130: AT_* path flags, DN_* directory
+notification, F_* commands and lock types, O_* access
+modes, POSIX_FADV_* advice, S_* permission mode bits,
+seek origins, and the 64-bit/OFD function and struct
+forms); no external text copied or consulted. Pricing:
+sealed fresh19 0/8 -> 8/8 alone (precision 0.000 ->
+0.107) and 0/8 -> 8/8 prod mix; in-set flat 24/24 alone
+(precision 0.285 -> 0.317) and 23/24 prod mix flat;
+production unchanged (15/16); removal exact. Adopted: C
+patch 12,896 -> 13,026 facts, glossed 2,226 -> 2,356 of
+9,075. Claim scope: fresh19 targets are inside the scope
+by construction, n=8; reader impact unpriced (quota).
+
+**Seed subject cap: priced, not adopted.** Seed-diversity
+axis for the coding-mix tax, env toggle in
+`src/retrieve.rs` (`BABELEA_SEED_SUBJECT_CAP=<n>`, default
+0 = off): at most n typed seeds per subject key, the typed
+pool widened 4x and other subjects refilling to k. The
+ungated form priced first destroyed production gold at
+cap 2 (15/16 -> 7/16 prod-only; a production subject's
+fact band is the gold evidence itself), so the cap was
+gated on code-shaped seeds like the cycle-40/43/62 rules,
+leaving production unchanged by construction. Gated
+pricing on sealed fresh (adopted patches; base java33
+7/8 alone and prod mix, c20 8/8 both, cpp18 7/8 alone
+6/8 prod mix): cap 2 is mixed — java33 prod mix 7/8 ->
+6/8, cpp18 prod mix 6/8 -> 7/8, alone and c20 flat;
+cap 4 and cap 8 leave reach flat everywhere (java33 prod
+foreign facts 22 -> 14 at cap 4, 20 at cap 8, precision
+flat). No form gains fresh reach net, so none was priced
+on the eight-patch mixes and no default changed; the
+toggle stays for pricing, default behaviour
+byte-identical to cycle 76. The seed band is therefore
+not the binding constraint at these caps: diversifying
+seeds trades one fresh gold for another. Claim scope:
+fresh sets are symptom queries inside glossed scopes,
+n=8 each; reader impact unpriced (quota).
+
+**Eight-patch full mix, adopted forms** (206,999 facts
+with production, 186,133 coding): in-set alone 170/192
+(TS 24, DOM 22, Rust 19, Python 19, Go 16, Java 22,
+C++ 24, C 24), coding-mix 150/192, full-mix 152/192
+(TS 23, DOM 21, Rust 18, Python 17, Go 15, Java 21,
+C++ 20, C 17); production identical (15/16, 0.981,
+foreign 0/204); patch removal exact in every mix, final
+counts equal prod-only. Coding-mix tax stays 20. All
+patches remain available, not default co-ingest; default
+co-ingest remains a user decision, as do the HTML/CSS
+MDN CC-BY-SA license and the Java/C++ purpose-prose
+questions.
+
+**Invariants.** Test suite 127/127 (115+6+6) plus 12
+atomizer unit tests; probe (direct/bridge recall 1.000,
+paraphrase 0.833/1.000/1.000), Japanese gate (relevant
+30/30, leaks 0/24) and English production gate (leaks
+0/10) logs byte-identical to §12.76; production gold
+15/16 prod-only (0.991) and in the eight-patch full mix
+(0.981, foreign 0/204); patch removal exact in every
+mix. Corpus totals: eight available coding patches (plus
+WebWorker and common core, also available), eight-patch
+coding mix 186,133 facts, in-set alone 170/192, full-mix
+152/192; common core 148 topics / 671 facts; glossed
+C++ 958/5,029, Java 1,402/13,115, C 2,356/9,075.
+
+**Next candidates**: (1) Launch the prepared cf_r450
+freeze (40 cf rows against the completed pin control)
+once the auxiliary tier (120/160, raw1000 next) stops
+competing for quota; then reader impact of the symptom
+packs. (2) Gloss scope expansion continues (Java
+java.time.chrono 21, java.util.zip 21, java.lang.invoke
+19, java.security.interfaces 19, java.time.temporal 16,
+javax.crypto.spec 16; C sys/prctl 136, scsi/scsi 130,
+netinet/icmp6 124, signal 119 and the nameser T_*/plain
+remainder 128 / inttypes PTR 11 if a bounded form
+survives its in-set flip; self-authored, sealed fresh per
+tranche); util/concurrent (172) and the Python
+duplicated-purpose surface need a form that survives
+pack-margin competition, or a library-side margin
+mechanism priced on sealed fresh. (3) Coding-mix tax
+(20) general mechanisms beyond purpose keying, floor
+scale, source-pack saturation, bridge-subject alpha,
+gain alpha and seed subject cap, sealed fresh first —
+every axis priced so far buys fresh precision or mix
+reach only at in-set, alone or production cost, trades
+one fresh gold for another, or loses it outright.
+(4) Coding corpus: HTML/CSS (MDN CC-BY-SA) license
+decision held; default co-ingest decision with the
+updated materials (eight-patch full-mix 152/192, alone
+170/192, coding-mix 150/192). (5) Reader A/B at large on
+HotpotQA after quota reset (§12.20). (6) LongMemEval for
+supersession.
