@@ -1,0 +1,33 @@
+budget=500
+coding-c-musl-v1.2.5: 14169 statements, 262352 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=14169 active=14169 superseded=0 in 2.32s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 0/8 mean precision 0.000 owner precision 0.487 mean pack tokens 371 foreign facts 0/133 unrelated leaked 0/0
+  symptom: reach 0/8
+  MISS [symptom] pack=17 tok=374 Which C macro makes a memory mapping private copy on write not shared with other processes?
+  MISS [symptom] pack=18 tok=409 Which C macro makes a memory mapping shared so writes are visible to other processes and the file?
+  MISS [symptom] pack=6 tok=128 Which C macro maps anonymous memory not backed by any file?
+  MISS [symptom] pack=22 tok=488 Which C macro is the memory protection flag allowing pages to be read?
+  MISS [symptom] pack=22 tok=494 Which C macro is the memory protection flag allowing pages to be written?
+  MISS [symptom] pack=22 tok=494 Which C macro is the memory protection flag allowing pages to be executed as code?
+  MISS [symptom] pack=12 tok=265 Which C macro advises the kernel that mapped pages are no longer needed and can be dropped?
+  MISS [symptom] pack=14 tok=317 Which C macro forces a memory mapping at exactly the requested address replacing existing mappings?
+prod-only store: facts=20866 active=20701 superseded=165 in 3.59s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=35035 active=34870 superseded=165 in 5.33s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 0/8 mean precision 0.000 owner precision 0.514 mean pack tokens 339 foreign facts 10/125 unrelated leaked 0/0
+  symptom: reach 0/8
+  MISS [symptom] pack=16 tok=336 Which C macro makes a memory mapping private copy on write not shared with other processes?
+  MISS [symptom] pack=19 tok=413 Which C macro makes a memory mapping shared so writes are visible to other processes and the file?
+  MISS [symptom] pack=7 tok=151 Which C macro maps anonymous memory not backed by any file?
+  MISS [symptom] pack=22 tok=483 Which C macro is the memory protection flag allowing pages to be read?
+  MISS [symptom] pack=20 tok=420 Which C macro is the memory protection flag allowing pages to be written?
+  MISS [symptom] pack=23 tok=498 Which C macro is the memory protection flag allowing pages to be executed as code?
+  MISS [symptom] pack=9 tok=202 Which C macro advises the kernel that mapped pages are no longer needed and can be dropped?
+  MISS [symptom] pack=9 tok=208 Which C macro forces a memory mapping at exactly the requested address replacing existing mappings?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 154 foreign facts 0/210 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=14169 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

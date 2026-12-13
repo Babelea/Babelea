@@ -1,0 +1,8 @@
+symptom	Which C struct is passed to arp ioctls to get or set an arp cache entry?	net::if_arp::arpreq
+symptom	Which C macro is the arp opcode for an arp request asking who has an ip address?	net::if_arp::ARPOP_REQUEST
+symptom	Which C macro is the arp opcode for an arp reply answering with a hardware address?	net::if_arp::ARPOP_REPLY
+symptom	Which C macro is the arp hardware type for ethernet?	net::if_arp::ARPHRD_ETHER
+symptom	Which C macro is the arp hardware type for the loopback device?	net::if_arp::ARPHRD_LOOPBACK
+symptom	Which C macro is the arp entry flag marking a permanent arp entry?	net::if_arp::ATF_PERM
+symptom	Which C macro is the arp entry flag marking a complete resolved arp entry?	net::if_arp::ATF_COM
+symptom	Which C macro is the arp hardware type for ieee80211 wireless lan?	net::if_arp::ARPHRD_IEEE80211

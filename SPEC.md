@@ -14393,3 +14393,117 @@ band: alias-side seed form next. (5) HTML/CSS license and
 default co-ingest decisions held. (6) Reader A/B at large
 on HotpotQA after quota reset (§12.20). (7) LongMemEval
 for supersession.
+
+### 12.88 Cycle 88: patch A/B auxiliary 146 -> 148/160 (astropy-13977 + django-10880 answered; paired-complete 20 -> 22, raw strict/repair4 +1 on astropy-13977 but its F2P fails, official-resolved unchanged), C net/if_arp gloss adopted (89, fresh36 3/8 -> 8/8, in-set flat), C sys/mman gloss adopted (84, fresh37 0/8 -> 8/8, in-set flat) (2026-12-13)
+
+Roadmap: §12.87 next candidates with the 2026-12-13 15:37 JST
+SWE-first priority. Sealed fresh sets before any variant was
+built (sha256 in `cycle88_fresh_seal.log`):
+`queries_c_fresh36.tsv`, `queries_c_fresh37.tsv`. Bench
+additions: the query sets, `cycle88_audit.py` + log,
+`cycle88_c_gloss.py`, `cycle88_c_mman_gloss.py`, cycle-88
+pricing/invariant logs and scripts, the adopted C patch, and
+on the SWE side `cycle88_score.py`, `cycle88_resolved.py`
+(+ logs and results) and two synced raw1000 rows. No push.
+
+**Patch A/B auxiliary tier.** 146 -> 148/160 rows: the Pi
+runner (alive, not restarted, 429 patient sleep, TPD quota
+exhausted, about one row per 12-18 minutes) answered
+astropy__astropy-13977 and django__django-10880 raw1000;
+both rows were synced locally (prefix byte-identical, sha256
+verified). Raw1000 is now 28 answered of which 4 EMPTY
+retained, gold contact 13/24 scored, strict 5/24, repair4
+7/24; scored 134 total; 12 raw rows still missing, so the
+cf_r450 freeze was again not launched and the validator-retry
+watcher (`cycle85_retry_queue.sh`, alive since 17:43 JST) has
+not started generation (no retry results file on the Pi).
+Paired-complete rose 20 -> 22 and can rise to at most 33
+when raw1000 completes. Headline unchanged and complete:
+paired n=40, raw applies 0/40 vs 0/40, strict 5/40 vs
+1/40, gold contact 26/40 vs 24/40 (hybrid-pin vs code-pin).
+Paired-22 (same instance set, EMPTY retained, recomputed in
+full by `cycle88_score.py` with the frozen cycle-83/84 repair
+functions): strict raw 4, hybrid 2, code-pin 0, hybrid-pin
+3; repair4 raw 6, hybrid 5, code-pin 3, hybrid-pin 5 (29/134
+scored overall); gold contact code-pin 12, hybrid-pin 12,
+raw 11, hybrid 10. Raw (unrepaired) applies is 0 in every
+condition. The astropy-13977 raw row is the one new
+strict/repair4/gold row; django-10880 added gold contact in
+every condition and no applies anywhere. No gold/test
+material ingested; gold contact uses scoring-side diff-header
+file paths only.
+
+**F2P for the new repair4 row; official resolved
+unchanged.** `cycle88_resolved.py` (scoring side only,
+test_patch read after generation, venv environment, not the
+official Docker harness) evaluated the one newly
+repair4-applied row not previously evaluated:
+astropy-13977 raw1000 model patch applies, test patch
+applies, env_ok, but FAIL_TO_PASS fails (f2p_pass=False), so
+no PASS_TO_PASS run was warranted. Official-definition
+resolved (F2P + P2P with baseline comparison, §12.86) inside
+paired-22 is therefore unchanged: raw 1, hybrid 1, code-pin
+1, hybrid-pin 1 (django-12155 only). No condition ranking
+claimed.
+
+**C net/if_arp gloss: adopted (89).** `cycle88_c_gloss.py`,
+self-authored. Sealed fresh36 3/8 -> 8/8 alone (precision
+0.017 -> 0.096) and prod mix (0.017 -> 0.123); hw form (67
+ARPHRD types) 4/8, rest form (22 opcodes/flags/structs) 7/8
+alone; in-set flat 24/24 alone (0.187 -> 0.186) and 23/24
+prod mix; production unchanged (15/16); removal exact.
+Claim scope: fresh36 targets inside the glossed scope by
+construction, n=8; reader impact unpriced.
+
+**C sys/mman gloss: adopted (84).**
+`cycle88_c_mman_gloss.py`, self-authored, chained on the
+adopted if_arp form. Sealed fresh37 0/8 -> 8/8 alone
+(precision 0.000 -> 0.189) and prod mix (0.000 -> 0.254);
+map form (35 MAP flags) 4/8, rest form (49 MADV/PROT/other)
+4/8 — a clean partition of the fresh set; in-set flat 24/24
+alone (0.186 -> 0.179) and 23/24 prod mix; production
+unchanged; removal exact. C patch 14,080 -> 14,253 facts,
+glossed 3,410 -> 3,583 of 9,075. Claim scope as above.
+
+**Eight-patch full mix, adopted forms** (208,508 facts
+with production, 187,642 coding): in-set alone 172/192
+(TS 24, DOM 22, Rust 19, Python 20, Go 16, Java 23,
+C++ 24, C 24), coding-mix 153/192, full-mix 153/192
+(TS 24, DOM 21, Rust 17, Python 17, Go 16, Java 21,
+C++ 20, C 17); production identical (15/16, 0.981, foreign
+0/204); patch removal exact in every mix, final counts
+equal prod-only. Coding-mix tax 19. All patches remain
+available, not default co-ingest; default co-ingest,
+HTML/CSS MDN CC-BY-SA license, and Java/C++ purpose-prose
+remain user decisions.
+
+**Invariants.** Test suite 127/127 (115+6+6) plus 12
+atomizer unit tests; probe (direct/bridge recall 1.000,
+paraphrase 0.833/1.000/1.000), Japanese gate (relevant
+30/30, leaks 0/24) and English production gate (leaks
+0/10) logs byte-identical to §12.87; production gold
+15/16 prod-only (0.991) and in the eight-patch full mix
+(0.981, foreign 0/204); patch removal exact in every mix.
+Corpus totals: eight-patch coding mix 187,642 facts,
+in-set alone 172/192, full-mix 153/192; common core 148
+topics / 671 facts; glossed C++ 958/5,029, Java
+1,684/13,115, C 3,583/9,075.
+
+**Next candidates**: (1) raw1000 12 rows finish (paired-
+complete up to 33), then the queued validator-retry
+generation (54 rows, ~221k tokens, watcher-launched) and
+the cf_r450 freeze, in that quota order; resolved ranking
+only inside the completed paired set, official definition
+(F2P + P2P with baseline comparison) where the environment
+allows. (2) Exact-replacement format generation (54 frozen
+prompts) if retry does not lift applies. (3) Gloss
+expansion (C arpa/nameser 128 bounded, sys/ptrace 83,
+sys/stat 79, pthread 78; Java class level only java.util
+110 and java.util.concurrent 62, which with the Python
+duplicated-purpose surface need a form that survives
+pack-margin competition; self-authored, sealed fresh per
+tranche). (4) Coding-mix tax (19) and the defining-fact
+band: alias-side seed form next. (5) HTML/CSS license and
+default co-ingest decisions held. (6) Reader A/B at large
+on HotpotQA after quota reset (§12.20). (7) LongMemEval
+for supersession.
