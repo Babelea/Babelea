@@ -346,7 +346,7 @@ fn main() {
     let tok = O200kTokenizer::try_new().expect("o200k_base tokenizer");
     let cfg = MemoryConfig {
         budget_tokens: 500,
-        max_excerpt_tokens: 10,
+        max_excerpt_tokens: 8,
         ..MemoryConfig::default()
     };
 

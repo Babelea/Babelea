@@ -3,12 +3,14 @@
 //! Designed for multi-session conversational logs (e.g., agent chat histories,
 //! LoCoMo, LongMemEval) under a strict token budget (e.g., 500 `o200k_base`
 //! tokens):
-//! 1. **Write-time**: normalizes dates (`normalize_text`), stores exact
-//!    `o200k_base` token blocks per turn, and builds a stemmed content-word
-//!    inverted index with per-session turn adjacency.
-//! 2. **Query-time**: combines stemmed BM25 (`k1=1.2, b=0.5`) with
-//!    same-session adjacent-turn resonance (`±1`) and session-level topical
-//!    gravity.
+//! 1. **Write-time**: normalizes dates (`normalize_text`), indexes exact
+//!    `o200k_base` token blocks, morphological content stems, content bigrams,
+//!    session calendar dates (year + month), temporal cues, and per-session
+//!    turn adjacency.
+//! 2. **Query-time**: combines stemmed BM25 (`k1=1.2, b=0.5`), bigram
+//!    proximity, temporal-query cue boost, same-session adjacent-turn
+//!    resonance (`±1`), session-level topical gravity, and 1-hop rare-stem
+//!    bridge expansion from top seed turns.
 //! 3. **Budgeted packing**: greedily selects turns by submodular query-stem
 //!    coverage (`gamma` diminishing returns on already-covered query stems)
 //!    and packs the highest-scoring contiguous `o200k_base` token excerpt
@@ -16,6 +18,7 @@
 
 use crate::fact::{Day, TokenId};
 use crate::normalize::normalize_text;
+use crate::resolve::civil_from_days;
 use crate::tokenizer::Tokenizer;
 use std::collections::{HashMap, HashSet};
 
@@ -26,7 +29,9 @@ pub struct MemoryTurn {
     pub day: Day,
     pub tokens: Vec<TokenId>,
     stem_tf: HashMap<String, usize>,
+    bigrams: HashSet<(String, String)>,
     stem_len: f64,
+    has_temporal_cue: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -50,6 +55,9 @@ pub struct MemoryConfig {
     pub max_excerpt_tokens: usize,
     pub neighbor_weight: f64,
     pub session_weight: f64,
+    pub bridge_weight: f64,
+    pub bigram_weight: f64,
+    pub temporal_weight: f64,
     pub coverage_weight: f64,
     pub coverage_gamma: f64,
     pub candidate_pool: usize,
@@ -59,9 +67,12 @@ impl Default for MemoryConfig {
     fn default() -> Self {
         Self {
             budget_tokens: 500,
-            max_excerpt_tokens: 12,
+            max_excerpt_tokens: 8,
             neighbor_weight: 0.35,
             session_weight: 0.20,
+            bridge_weight: 0.20,
+            bigram_weight: 0.50,
+            temporal_weight: 0.40,
             coverage_weight: 1.5,
             coverage_gamma: 0.20,
             candidate_pool: 96,
@@ -103,7 +114,8 @@ impl MemoryIndex {
     }
 
     /// Ingest one conversational turn: normalize dates, encode exact tokens,
-    /// and update the stemmed content-word index and session adjacency map.
+    /// index morphological stems + bigrams + session calendar date (year/month),
+    /// and update the session adjacency map.
     pub fn add_turn<T: Tokenizer>(
         &mut self,
         tokenizer: &T,
@@ -116,9 +128,24 @@ impl MemoryIndex {
         let turn_id = turn_id.into();
         let norm = normalize_text(text, day);
         let tokens = tokenizer.encode_text(&norm);
-        let stems = content_stems(&norm);
-        let stem_len = stems.len().max(1) as f64;
+        let has_temp = has_temporal_cue(&norm);
 
+        let mut stems = content_stems(&norm);
+        let mut bigrams: HashSet<(String, String)> = HashSet::new();
+        for w in stems.windows(2) {
+            bigrams.insert((w[0].clone(), w[1].clone()));
+        }
+
+        // Index session calendar year and month so temporal queries can match
+        // turns from that timeframe without bloating the packed token block.
+        let (year, month, _dom) = civil_from_days(day as i64);
+        stems.push(year.to_string());
+        let mn = month_name(month as u8);
+        if !mn.is_empty() {
+            stems.push(light_stem(mn));
+        }
+
+        let stem_len = stems.len().max(1) as f64;
         let mut stem_tf: HashMap<String, usize> = HashMap::new();
         for st in stems {
             *stem_tf.entry(st).or_insert(0) += 1;
@@ -141,14 +168,17 @@ impl MemoryIndex {
             day,
             tokens,
             stem_tf,
+            bigrams,
             stem_len,
+            has_temporal_cue: has_temp,
         });
         idx
     }
 
-    /// Retrieve turns with stemmed BM25 + same-session adjacent-turn and
-    /// session-level resonance, then pack query-focused excerpts via
-    /// submodular query-stem coverage within `cfg.budget_tokens`.
+    /// Retrieve turns with stemmed BM25 + bigram proximity + temporal boost +
+    /// same-session adjacent-turn/session resonance + 1-hop rare-stem bridge,
+    /// then pack query-focused excerpts via submodular query-stem coverage
+    /// within `cfg.budget_tokens`.
     pub fn retrieve_and_pack<T: Tokenizer>(
         &self,
         tokenizer: &T,
@@ -164,11 +194,12 @@ impl MemoryIndex {
             };
         }
 
+        let raw_q_stems = content_stems(query);
         let mut q_stems: Vec<String> = Vec::new();
         let mut q_seen = HashSet::new();
-        for st in content_stems(query) {
+        for st in &raw_q_stems {
             if q_seen.insert(st.clone()) {
-                q_stems.push(st);
+                q_stems.push(st.clone());
             }
         }
         if q_stems.is_empty() {
@@ -178,6 +209,11 @@ impl MemoryIndex {
                 total_tokens: 0,
             };
         }
+        let q_bigrams: Vec<(String, String)> = raw_q_stems
+            .windows(2)
+            .map(|w| (w[0].clone(), w[1].clone()))
+            .collect();
+        let is_temp_q = is_temporal_query(query);
 
         let n_docs = n_turns as f64;
         let avgdl = (self.total_stem_len / n_docs).max(1.0);
@@ -226,7 +262,38 @@ impl MemoryIndex {
             }
         }
 
-        // Combine base BM25 + same-session ±1 neighbor resonance + session gravity.
+        // 1-hop rare-stem bridge expansion from top-6 seed turns (multi-hop / open-domain).
+        let mut bridge_sc = vec![0.0f64; n_turns];
+        if cfg.bridge_weight > 0.0 {
+            let mut seeds: Vec<(usize, f64)> = base_sc
+                .iter()
+                .enumerate()
+                .filter(|(_, &v)| v > 0.0)
+                .map(|(i, &v)| (i, v))
+                .collect();
+            seeds.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            for &(si, ssc) in seeds.iter().take(6) {
+                for st in self.turns[si].stem_tf.keys() {
+                    if q_seen.contains(st) {
+                        continue;
+                    }
+                    let df_v = *self.df.get(st).unwrap_or(&999);
+                    if !(2..=12).contains(&df_v) {
+                        continue;
+                    }
+                    let idf = ((n_docs - df_v as f64 + 0.5) / (df_v as f64 + 0.5) + 1.0).ln();
+                    if let Some(dlist) = self.postings.get(st) {
+                        for &ti in dlist {
+                            if ti != si {
+                                bridge_sc[ti] += (ssc.min(10.0) * idf) / (df_v as f64 * 10.0);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Combine all deterministic retrieval signals.
         let mut candidates: Vec<(usize, f64)> = Vec::new();
         for ti in 0..n_turns {
             let mut sc = base_sc[ti];
@@ -242,6 +309,20 @@ impl MemoryIndex {
             if cfg.session_weight > 0.0 {
                 sc += cfg.session_weight * sess_sc.get(sid).copied().unwrap_or(0.0);
             }
+            if cfg.bridge_weight > 0.0 {
+                sc += cfg.bridge_weight * bridge_sc[ti];
+            }
+            if cfg.bigram_weight > 0.0 && sc > 0.0 && !q_bigrams.is_empty() {
+                let bg_hits = q_bigrams
+                    .iter()
+                    .filter(|bg| self.turns[ti].bigrams.contains(bg))
+                    .count();
+                sc += cfg.bigram_weight * (bg_hits as f64);
+            }
+            if cfg.temporal_weight > 0.0 && is_temp_q && self.turns[ti].has_temporal_cue && sc > 0.0
+            {
+                sc += cfg.temporal_weight;
+            }
             if sc > 0.0 {
                 candidates.push((ti, sc));
             }
@@ -253,7 +334,6 @@ impl MemoryIndex {
         });
         candidates.truncate(cfg.candidate_pool);
 
-        // Query token set for fast contiguous excerpt window extraction.
         let q_tok_set: HashSet<TokenId> = tokenizer.encode_text(query).into_iter().collect();
 
         // Submodular query-stem coverage greedy selection within exact token budget.
@@ -358,6 +438,61 @@ fn best_token_window(
     tokens[best_start..best_start + w].to_vec()
 }
 
+fn month_name(m: u8) -> &'static str {
+    match m {
+        1 => "january",
+        2 => "february",
+        3 => "march",
+        4 => "april",
+        5 => "may",
+        6 => "june",
+        7 => "july",
+        8 => "august",
+        9 => "september",
+        10 => "october",
+        11 => "november",
+        12 => "december",
+        _ => "",
+    }
+}
+
+fn is_temporal_query(q: &str) -> bool {
+    let low = q.to_ascii_lowercase();
+    low.contains("when ")
+        || low.contains("what date")
+        || low.contains("what year")
+        || low.contains("what month")
+        || low.contains("how long")
+        || low.contains("how many days")
+        || low.contains("how many weeks")
+        || low.contains("how many months")
+        || low.contains("before ")
+        || low.contains("after ")
+        || low.contains("first ")
+        || low.contains("last ")
+}
+
+fn has_temporal_cue(text: &str) -> bool {
+    let low = text.to_ascii_lowercase();
+    low.contains("202")
+        || low.contains("201")
+        || low.contains("yesterday")
+        || low.contains("last week")
+        || low.contains("next week")
+        || low.contains("ago")
+        || low.contains("january")
+        || low.contains("february")
+        || low.contains("march")
+        || low.contains("april")
+        || low.contains("june")
+        || low.contains("july")
+        || low.contains("august")
+        || low.contains("september")
+        || low.contains("october")
+        || low.contains("november")
+        || low.contains("december")
+}
+
 fn is_stopword(w: &str) -> bool {
     matches!(
         w,
@@ -386,15 +521,38 @@ fn light_stem(w: &str) -> String {
         ("fulness", "ful", 9),
         ("iveness", "ive", 9),
         ("ousness", "ous", 9),
+        ("ologist", "olog", 9),
+        ("ology", "olog", 7),
+        ("grapher", "graph", 9),
+        ("graphy", "graph", 8),
+        ("ically", "ic", 8),
         ("ement", "", 7),
+        ("ation", "", 7),
+        ("ition", "", 7),
         ("ment", "", 6),
         ("ness", "", 6),
+        ("able", "", 6),
+        ("ible", "", 6),
+        ("ance", "", 6),
+        ("ence", "", 6),
+        ("ical", "", 6),
+        ("ious", "", 6),
+        ("tion", "", 6),
+        ("sion", "", 6),
+        ("ist", "", 5),
+        ("ism", "", 5),
+        ("ity", "", 5),
+        ("ive", "", 5),
+        ("ous", "", 5),
         ("ies", "y", 5),
         ("ied", "y", 5),
         ("ing", "", 5),
         ("ed", "", 4),
         ("ly", "", 5),
         ("er", "", 5),
+        ("or", "", 5),
+        ("al", "", 5),
+        ("ic", "", 5),
         ("es", "", 4),
         ("s", "", 4),
     ] {
@@ -432,7 +590,7 @@ mod tests {
 
         let cfg = MemoryConfig {
             budget_tokens: 60,
-            max_excerpt_tokens: 12,
+            max_excerpt_tokens: 10,
             ..MemoryConfig::default()
         };
         let pack = idx.retrieve_and_pack(&tok, "What did Caroline paint and what pet did Mel adopt?", &cfg);
