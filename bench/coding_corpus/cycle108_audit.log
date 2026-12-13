@@ -1,0 +1,29 @@
+== C subjects without purpose, by header (top 12) ==
+elf: 2615
+netinet/igmp: 24
+values: 24
+regex: 23
+sys/epoll: 23
+endian: 22
+cpio: 21
+locale: 21
+sys/time: 21
+string: 20
+sys/param: 20
+utmp: 20
+c subjects total=9075 glossed=5554
+-- tar (0), by kind: {}
+
+-- net/ethernet (0), by kind: {}
+
+-- netinet/igmp (24), by kind: {'macro': 23, 'struct': 1}
+netinet::igmp::IGMP_AWAKENING_MEMBER netinet::igmp::IGMP_DELAYING_MEMBER netinet::igmp::IGMP_DVMRP netinet::igmp::IGMP_HOST_LEAVE_MESSAGE netinet::igmp::IGMP_HOST_MEMBERSHIP_QUERY netinet::igmp::IGMP_HOST_MEMBERSHIP_REPORT netinet::igmp::IGMP_HOST_NEW_MEMBERSHIP_REPORT netinet::igmp::IGMP_IDLE_MEMBER netinet::igmp::IGMP_LAZY_MEMBER netinet::igmp::IGMP_MAX_HOST_REPORT_DELAY netinet::igmp::IGMP_MEMBERSHIP_QUERY netinet::igmp::IGMP_MINLEN netinet::igmp::IGMP_MTRACE netinet::igmp::IGMP_MTRACE_RESP netinet::igmp::IGMP_PIM netinet::igmp::IGMP_SLEEPING_MEMBER netinet::igmp::IGMP_TIMER_SCALE netinet::igmp::IGMP_TRACE netinet::igmp::IGMP_V1_MEMBERSHIP_REPORT netinet::igmp::IGMP_V2_LEAVE_GROUP netinet::igmp::IGMP_V2_MEMBERSHIP_REPORT netinet::igmp::IGMP_v1_ROUTER netinet::igmp::IGMP_v2_ROUTER netinet::igmp::igmp
+-- values (24), by kind: {'macro': 24}
+values::BITSPERBYTE values::CHARBITS values::DMAXEXP values::DMINEXP values::DOUBLEBITS values::FLOATBITS values::FMAXEXP values::FMINEXP values::HIBITL values::HIBITS values::INTBITS values::LONGBITS values::MAXDOUBLE values::MAXFLOAT values::MAXINT values::MAXLONG values::MAXSHORT values::MINDOUBLE values::MINFLOAT values::MININT values::MINLONG values::MINSHORT values::PTRBITS values::SHORTBITS
+-- regex (23), by kind: {'macro': 21, 'type': 2}
+regex::REG_BADBR regex::REG_BADPAT regex::REG_BADRPT regex::REG_EBRACE regex::REG_EBRACK regex::REG_ECOLLATE regex::REG_ECTYPE regex::REG_EESCAPE regex::REG_ENOSYS regex::REG_EPAREN regex::REG_ERANGE regex::REG_ESPACE regex::REG_ESUBREG regex::REG_EXTENDED regex::REG_ICASE regex::REG_NEWLINE regex::REG_NOMATCH regex::REG_NOSUB regex::REG_NOTBOL regex::REG_NOTEOL regex::REG_OK regex::regex_t regex::regmatch_t
+
+== Java class-level without purpose, by package (top 12) ==
+java.util: 110
+java.util.concurrent: 62
+java class-level total=1184 glossed=1012

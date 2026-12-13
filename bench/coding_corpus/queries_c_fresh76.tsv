@@ -1,0 +1,8 @@
+symptom	Which tar header type flag marks a symbolic link entry in an archive?	tar::SYMTYPE
+symptom	Which tar header type flag marks a directory entry in an archive?	tar::DIRTYPE
+symptom	Which tar header type flag marks a character device entry in an archive?	tar::CHRTYPE
+symptom	Which tar header type flag marks a contiguous file entry in an archive?	tar::CONTTYPE
+symptom	Which tar mode bit grants the file owner execute permission in an archive entry?	tar::TUEXEC
+symptom	Which tar mode bit makes an extracted program run with the group identity of its owner group?	tar::TSGID
+symptom	Which tar magic string identifies a ustar format archive header?	tar::TMAGIC
+symptom	Which tar constant gives the length of the version field in a ustar header?	tar::TVERSLEN

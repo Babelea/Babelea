@@ -1,0 +1,23 @@
+budget=500
+coding-c-musl-v1.2.5: 16213 statements, 304899 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=16213 active=16213 superseded=0 in 5.41s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 5/8 mean precision 0.045 owner precision 0.414 mean pack tokens 460 foreign facts 0/154 unrelated leaked 0/0
+  symptom: reach 5/8
+  MISS [symptom] pack=21 tok=484 Which Ethernet constant gives the byte length of a hardware address?
+  MISS [symptom] pack=22 tok=488 Which Ethernet constant gives the maximum frame length including the header?
+  MISS [symptom] pack=20 tok=486 Which Ethernet struct holds the destination and source addresses and protocol type of a frame header?
+prod-only store: facts=20866 active=20701 superseded=165 in 4.91s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=37079 active=36914 superseded=165 in 8.60s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 5/8 mean precision 0.042 owner precision 0.420 mean pack tokens 471 foreign facts 1/160 unrelated leaked 0/0
+  symptom: reach 5/8
+  MISS [symptom] pack=22 tok=499 Which Ethernet constant gives the byte length of a hardware address?
+  MISS [symptom] pack=22 tok=485 Which Ethernet constant gives the maximum frame length including the header?
+  MISS [symptom] pack=20 tok=488 Which Ethernet struct holds the destination and source addresses and protocol type of a frame header?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=16213 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

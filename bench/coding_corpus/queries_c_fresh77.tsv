@@ -1,0 +1,8 @@
+symptom	Which Ethernet protocol type value marks an IPv6 packet in a frame header?	net::ethernet::ETHERTYPE_IPV6
+symptom	Which Ethernet protocol type value marks a reverse address resolution packet?	net::ethernet::ETHERTYPE_REVARP
+symptom	Which Ethernet protocol type value marks a VLAN tagged frame?	net::ethernet::ETHERTYPE_VLAN
+symptom	Which Ethernet protocol type value marks an AppleTalk packet in a frame header?	net::ethernet::ETHERTYPE_AT
+symptom	Which Ethernet constant gives the byte length of a hardware address?	net::ethernet::ETHER_ADDR_LEN
+symptom	Which Ethernet constant gives the maximum frame length including the header?	net::ethernet::ETHER_MAX_LEN
+symptom	Which Ethernet macro checks whether a frame length is within the valid range?	net::ethernet::ETHER_IS_VALID_LEN
+symptom	Which Ethernet struct holds the destination and source addresses and protocol type of a frame header?	net::ethernet::ether_header
