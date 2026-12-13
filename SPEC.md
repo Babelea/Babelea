@@ -16183,3 +16183,39 @@ additive; the fact pipeline, probe, and gate paths were not
 modified by them, and no invariant regression was observed in the
 suite. Probe/gate byte-level re-verification was not re-run in
 this task (loop stopped by user instruction; not restarted).
+
+### 13.2 MemoryIndex v7 re-measurement (2026-12-14)
+
+`e65b8fc` "Upgrade MemoryIndex v7: 4-pass stemmer, date-window
+resolution, role attribution" landed after §13.1. Babelea side only
+re-measured, same eval TSVs/definitions/500tok o200k budget
+(`examples/mem_retrieval_bench.rs`); BM25 / neveremem /
+ChronoResonance cited, not re-run. Chart:
+`bench/charts/comparison_500tok_v7.png` (cited columns from
+`chronostate-100tok/results/comparison_500tok.svg`; its
+ChronoResonance overall differs slightly from the README table used
+in §13.1 — LoCoMo MEAN 89.6 vs 89.4, SESSION 91.3 vs 90.9, LME-S
+TURN 93.7 vs 94.2 — chart uses the SVG set consistently because the
+category values come from the same source).
+
+| System (500 tok, %) | LoCoMo TURN | MEAN | SESSION | LME-S TURN | MEAN | SESSION |
+|---|---:|---:|---:|---:|---:|---:|
+| **Babelea MemoryIndex v7 (this run)** | **85.5** | **89.8** | **94.7** | 92.1 | 95.3 | **97.8** |
+| ChronoResonance (cited, SVG set) | 84.8 | 89.6 | 91.3 | **93.7** | **96.2** | 95.6 |
+| neveremem ref (cited) | 84.1 | 89.1 | 86.0 | 75.4 | 82.9 | 68.0 |
+| BM25 (cited, session-unit) | 7.4 | 8.2 | 7.4 | 1.0 | 1.0 | 1.0 |
+
+Category TURN (%): LoCoMo Babelea C1 MH 43.4 / C2 Temp 89.4 /
+C3 OD 52.8 / C4 SH 95.6 / C5 ADV 96.6 (ChronoResonance cited
+42.0 / 88.1 / 48.3 / 96.4 / 94.8). LME-S Babelea SSU 100.0 /
+SSA 100.0 / SSP 76.7 / Multi 84.8 / Temp 91.7 / KU 98.6
+(ChronoResonance cited 98.4 / 100.0 / 83.3 / 88.0 / 93.2 / 100.0).
+
+Verdict: v7 flips LoCoMo — Babelea now leads ChronoResonance on
+TURN/MEAN/SESSION (85.5 vs 84.8 TURN) and 4 of 5 categories.
+LME-S still trails on TURN/MEAN (92.1 vs 93.7; SSP/Multi/Temp/KU
+behind), leads SESSION (97.8 vs 95.6) and SSU/SSA. The commit
+message's "LME 99.4%, LoCoMo 88.5%" did not reproduce under these
+conditions (92.1 / 85.5 measured); presumably different n or
+definitions. Budget-accounting caveat from §13.1 still applies
+(<=8-token excerpts, no headers charged).
