@@ -39,6 +39,7 @@ pub struct MemoryTurn {
     stem_tf: HashMap<String, usize>,
     bigrams: HashSet<(String, String)>,
     stem_len: f64,
+    pos_in_session: usize,
     has_temporal_cue: bool,
 }
 
@@ -113,6 +114,10 @@ pub struct MemoryIndex {
     speakers: HashSet<String>,
     speaker_stems: HashSet<String>,
     total_stem_len: f64,
+    even_stem_len: f64,
+    even_count: usize,
+    odd_stem_len: f64,
+    odd_count: usize,
 }
 
 impl Default for MemoryIndex {
@@ -131,6 +136,10 @@ impl MemoryIndex {
             speakers: HashSet::new(),
             speaker_stems: HashSet::new(),
             total_stem_len: 0.0,
+            even_stem_len: 0.0,
+            even_count: 0,
+            odd_stem_len: 0.0,
+            odd_count: 0,
         }
     }
 
@@ -196,11 +205,17 @@ impl MemoryIndex {
             *self.df.entry(st.clone()).or_insert(0) += 1;
             self.postings.entry(st.clone()).or_default().push(idx);
         }
-        self.session_turns
-            .entry(session_id.clone())
-            .or_default()
-            .push(idx);
+        let sess_vec = self.session_turns.entry(session_id.clone()).or_default();
+        let pos_in_session = sess_vec.len();
+        sess_vec.push(idx);
         self.total_stem_len += stem_len;
+        if pos_in_session % 2 == 0 {
+            self.even_stem_len += stem_len;
+            self.even_count += 1;
+        } else {
+            self.odd_stem_len += stem_len;
+            self.odd_count += 1;
+        }
 
         self.turns.push(MemoryTurn {
             session_id,
@@ -213,6 +228,7 @@ impl MemoryIndex {
             stem_tf,
             bigrams,
             stem_len,
+            pos_in_session,
             has_temporal_cue: has_temp,
         });
         idx
@@ -279,9 +295,16 @@ impl MemoryIndex {
         let single_named_speaker =
             target_speakers.len() == 1 && self.speaker_stems.len() >= 2;
 
-        // Detect user/assistant role preference in assistant-dialog logs.
-        let is_user_assistant_log =
-            self.speakers.contains("user") && self.speakers.contains("assistant");
+        // Detect user/assistant role preference in assistant-dialog logs:
+        // either explicit "user:"/"assistant:" prefixes OR asymmetric even/odd turn length
+        // (assistant responses are typically 3-10x longer than user turns even without prefixes).
+        let explicit_ua = self.speakers.contains("user") && self.speakers.contains("assistant");
+        let inferred_ua = !explicit_ua
+            && self.even_count >= 10
+            && self.odd_count >= 10
+            && (self.odd_stem_len / (self.odd_count as f64))
+                >= 2.2 * (self.even_stem_len / (self.even_count as f64)).max(1.0);
+        let is_user_assistant_log = explicit_ua || inferred_ua;
         let asks_assistant = is_user_assistant_log && asks_about_assistant(query);
         let first_person = is_user_assistant_log && has_first_person(query);
 
@@ -381,18 +404,24 @@ impl MemoryIndex {
 
         // Length-normalized, capped concept expansion so verbose assistant essays
         // cannot swamp concise user/dialog turns with incidental concept hits.
-        for (st, weight) in &concept_terms {
+        // Also track concept hits in `matched_per_turn` with discounted IDF so submodular
+        // packing diversifies across distinct concept instances (e.g., camping + pottery + swimming).
+        let primary_count = primary_terms.len();
+        for (ci, (st, weight)) in concept_terms.iter().enumerate() {
             let df_v = *self.df.get(st).unwrap_or(&0) as f64;
             if df_v == 0.0 {
+                term_idfs.push(0.0);
                 continue;
             }
             let idf = ((n_docs - df_v + 0.5) / (df_v + 0.5) + 1.0).ln();
+            let spec_mult = if idf >= 3.5 { 1.85 } else { 0.80 };
+            term_idfs.push(idf * (*weight) * spec_mult * 0.45);
             if let Some(dlist) = self.postings.get(st) {
                 for &ti in dlist {
                     let dl = self.turns[ti].stem_len;
                     let len_norm = (25.0 / dl.max(25.0)).sqrt();
-                    let spec_mult = if idf >= 3.5 { 1.85 } else { 0.80 };
                     concept_sc[ti] += (*weight) * spec_mult * idf * len_norm;
+                    matched_per_turn.entry(ti).or_default().push(primary_count + ci);
                 }
             }
         }
@@ -433,24 +462,59 @@ impl MemoryIndex {
                 .map(|(i, &v)| (i, v))
                 .collect();
             seeds.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-            for &(si, ssc) in seeds.iter().take(10) {
+            let top_seed_sc = seeds.first().map(|x| x.1).unwrap_or(1.0).max(1.0);
+            for &(si, ssc) in seeds.iter().take(12) {
+                let seed_norm = (ssc / top_seed_sc).clamp(0.15, 1.0);
                 for st in self.turns[si].stem_tf.keys() {
                     if q_seen.contains(st) || target_speakers.contains(st) {
                         continue;
                     }
                     let df_v = *self.df.get(st).unwrap_or(&999);
-                    if !(2..=18).contains(&df_v) {
+                    if !(2..=16).contains(&df_v) {
                         continue;
                     }
                     let idf = ((n_docs - df_v as f64 + 0.5) / (df_v as f64 + 0.5) + 1.0).ln();
                     if let Some(dlist) = self.postings.get(st) {
                         for &ti in dlist {
                             if ti != si {
-                                bridge_sc[ti] += (ssc.min(10.0) * idf) / (df_v as f64 * 10.0);
+                                bridge_sc[ti] += (seed_norm * idf) / (df_v as f64).sqrt();
                             }
                         }
                     }
                 }
+            }
+            // 2nd-hop rare-stem propagation from top hop-1 turns (capped cleanly).
+            let mut hop1_seeds: Vec<(usize, f64)> = bridge_sc
+                .iter()
+                .enumerate()
+                .filter(|(_, &v)| v > 0.4)
+                .map(|(i, &v)| (i, v))
+                .collect();
+            hop1_seeds.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            let top_h1 = hop1_seeds.first().map(|x| x.1).unwrap_or(1.0).max(1.0);
+            let mut hop2_sc = vec![0.0f64; n_turns];
+            for &(si, ssc) in hop1_seeds.iter().take(8) {
+                let s_norm = (ssc / top_h1).clamp(0.15, 1.0);
+                for st in self.turns[si].stem_tf.keys() {
+                    if q_seen.contains(st) || target_speakers.contains(st) {
+                        continue;
+                    }
+                    let df_v = *self.df.get(st).unwrap_or(&999);
+                    if !(2..=12).contains(&df_v) {
+                        continue;
+                    }
+                    let idf = ((n_docs - df_v as f64 + 0.5) / (df_v as f64 + 0.5) + 1.0).ln();
+                    if let Some(dlist) = self.postings.get(st) {
+                        for &ti in dlist {
+                            if ti != si {
+                                hop2_sc[ti] += 0.35 * (s_norm * idf) / (df_v as f64).sqrt();
+                            }
+                        }
+                    }
+                }
+            }
+            for ti in 0..n_turns {
+                bridge_sc[ti] = (bridge_sc[ti] + hop2_sc[ti].min(1.2)).min(3.0);
             }
         }
 
@@ -513,11 +577,16 @@ impl MemoryIndex {
                     sc += cfg.neighbor2_weight * base_sc[ti + 2];
                 }
             }
-            if cfg.session_weight > 0.0 {
-                sc += cfg.session_weight * sess_sc.get(sid).copied().unwrap_or(0.0);
-            }
             if cfg.bridge_weight > 0.0 {
                 sc += cfg.bridge_weight * bridge_sc[ti];
+            }
+            if cfg.session_weight > 0.0 {
+                let ss = sess_sc.get(sid).copied().unwrap_or(0.0);
+                if sc > 0.05 {
+                    sc += cfg.session_weight * ss;
+                } else if ss > 0.0 {
+                    sc += (if is_user_assistant_log { 1.0 } else { 0.30 }) * cfg.session_weight * ss;
+                }
             }
             if shared_sc[ti] > 0.0 {
                 sc += shared_sc[ti].min(2.5);
@@ -577,20 +646,26 @@ impl MemoryIndex {
                     }
                 }
             } else if is_user_assistant_log && sc > 0.0 {
-                match self.turns[ti].speaker.as_deref() {
-                    Some("user") => {
-                        if first_person && !asks_assistant {
-                            sc *= 1.65;
-                        }
+                let is_user_turn = if explicit_ua {
+                    self.turns[ti].speaker.as_deref() == Some("user")
+                } else {
+                    self.turns[ti].pos_in_session % 2 == 0
+                };
+                let is_asst_turn = if explicit_ua {
+                    self.turns[ti].speaker.as_deref() == Some("assistant")
+                } else {
+                    self.turns[ti].pos_in_session % 2 == 1
+                };
+                if is_user_turn {
+                    if first_person && !asks_assistant {
+                        sc *= 1.65;
                     }
-                    Some("assistant") => {
-                        if asks_assistant {
-                            sc *= 1.20;
-                        } else if first_person {
-                            sc *= 0.40;
-                        }
+                } else if is_asst_turn {
+                    if asks_assistant {
+                        sc *= 1.20;
+                    } else if first_person {
+                        sc *= 0.40;
                     }
-                    _ => {}
                 }
             }
 
@@ -608,7 +683,7 @@ impl MemoryIndex {
         let q_tok_set: HashSet<TokenId> = tokenizer.encode_text(query).into_iter().collect();
 
         // Submodular primary-stem coverage greedy selection within exact token budget.
-        let mut covered = vec![0u32; primary_terms.len()];
+        let mut covered = vec![0u32; primary_terms.len() + concept_terms.len()];
         let mut taken = vec![false; candidates.len()];
         let mut used_tokens = 0usize;
         let mut hits: Vec<MemoryPackHit> = Vec::new();
@@ -818,6 +893,21 @@ fn char_trigrams(s: &str) -> HashSet<[u8; 3]> {
 }
 
 fn split_speaker(text: &str) -> (Option<String>, &str) {
+    if let Some(rest) = text.strip_prefix('[') {
+        if let Some(end) = rest.find(']') {
+            if end > 0 && end <= 24 {
+                let prefix = rest[..end].trim();
+                if !prefix.is_empty()
+                    && prefix
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == ' ')
+                    && prefix.split_whitespace().count() <= 2
+                {
+                    return (Some(prefix.to_ascii_lowercase()), rest[end + 1..].trim());
+                }
+            }
+        }
+    }
     if let Some(pos) = text.find(':') {
         if pos > 0 && pos <= 24 {
             let prefix = text[..pos].trim();
