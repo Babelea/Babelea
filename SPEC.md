@@ -15487,3 +15487,48 @@ alias-side seed form. (5) HTML/CSS license and default
 co-ingest decisions held. (6) HotpotQA reader A/B at
 large after quota reset. (7) LongMemEval for
 supersession.
+
+### 12.97 Cycle 97: C sys/quota + sys/timex gloss adopted; patch A/B still quota-bound (2026-12-13)
+
+**SWE patch A/B: unchanged.** Auxiliary tier still
+158/160; Pi runner in patient 429 sleep, validator-retry
+watcher behind it. Quota order unchanged. No ranking
+claim.
+
+**C sys/quota gloss: adopted (55).**
+`cycle97_c_quota_gloss.py`, self-authored. Sealed fresh54
+alone 1/8 -> 7/8 all form (precision 0.006 -> 0.061);
+flag form 4/8, rest form 3/8; in-set flat.
+
+**C sys/timex gloss: adopted (53), chained on quota all.**
+`cycle97_c_timex_gloss.py`, self-authored. Sealed fresh55
+alone 0/8 -> 8/8 all form (precision 0.000 -> 0.102);
+adj form 4/8, rest form 4/8; in-set flat 24/24 alone
+(precision 0.246, unchanged). C patch 15,373 -> 15,481
+facts, glossed 4,703 -> 4,811 of 9,075. Claim scope:
+fresh targets inside the glossed scope by construction,
+n=8; reader impact unpriced.
+
+**Eight-patch full mix, adopted forms** (209,736 facts
+with production, 188,870 coding): in-set alone 172/192,
+coding-mix 152/192, full-mix 153/192 — identical to
+cycle 96; production identical (15/16, 0.981, foreign
+0/204); patch removal exact, final counts equal prod-only.
+Coding-mix tax 20. Default co-ingest, HTML/CSS license,
+and Java/C++ purpose-prose remain user decisions.
+
+**Invariants.** Test suite 127/127 plus 12 atomizer unit
+tests; probe, Japanese gate and English production gate
+logs byte-identical to cycle 96; patch removal exact.
+
+**Next candidates**: (1) raw1000 2 rows, then
+validator-retry 54 and cf_r450, quota order; paired
+strict resolved ranking inside the completed paired set.
+(2) Exact-replacement generation if retry does not lift
+applies. (3) Gloss expansion (C syslog 52, net/if 50,
+sys/resource 46, scsi/scsi 45, sched 41; elf 2,615
+separate scale; Java java.util 110 / concurrent 62 need
+pack-margin-proof form). (4) Coding-mix tax (20),
+alias-side seed form. (5) HTML/CSS license and default
+co-ingest held. (6) HotpotQA reader A/B at large after
+quota reset. (7) LongMemEval for supersession.
