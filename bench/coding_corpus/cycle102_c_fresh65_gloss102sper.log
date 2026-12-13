@@ -1,0 +1,23 @@
+budget=500
+coding-c-musl-v1.2.5: 15887 statements, 297757 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=15887 active=15887 superseded=0 in 1.59s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 5/8 mean precision 0.169 owner precision 0.691 mean pack tokens 408 foreign facts 0/143 unrelated leaked 0/0
+  symptom: reach 5/8
+  MISS [symptom] pack=23 tok=483 Which C function sets or queries the execution domain personality of the calling process?
+  MISS [symptom] pack=22 tok=499 Which C personality flag disables address space layout randomization for the process?
+  MISS [symptom] pack=23 tok=490 Which C personality flag makes readable memory mappings also executable?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.02s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=36753 active=36588 superseded=165 in 3.50s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 5/8 mean precision 0.178 owner precision 0.703 mean pack tokens 380 foreign facts 6/134 unrelated leaked 0/0
+  symptom: reach 5/8
+  MISS [symptom] pack=22 tok=484 Which C function sets or queries the execution domain personality of the calling process?
+  MISS [symptom] pack=23 tok=496 Which C personality flag disables address space layout randomization for the process?
+  MISS [symptom] pack=23 tok=494 Which C personality flag makes readable memory mappings also executable?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=15887 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)
