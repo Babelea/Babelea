@@ -1,0 +1,30 @@
+budget=500
+coding-c-musl-v1.2.5: 15083 statements, 280939 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=15083 active=15083 superseded=0 in 2.05s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 2/8 mean precision 0.011 owner precision 0.060 mean pack tokens 466 foreign facts 0/169 unrelated leaked 0/0
+  symptom: reach 2/8
+  MISS [symptom] pack=21 tok=492 Which C locale item gives the decimal point character for numbers?
+  MISS [symptom] pack=12 tok=259 Which C locale item gives the format string for date and time together?
+  MISS [symptom] pack=22 tok=499 Which C locale item gives the thousands separator character for numbers?
+  MISS [symptom] pack=24 tok=498 Which C locale item gives the abbreviated name of the first day of the week?
+  MISS [symptom] pack=23 tok=490 Which C locale item gives the full name of the first month of the year?
+  MISS [symptom] pack=20 tok=492 Which C locale item gives the expression matching an affirmative yes response?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.14s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=35949 active=35784 superseded=165 in 3.50s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 1/8 mean precision 0.005 owner precision 0.071 mean pack tokens 425 foreign facts 15/159 unrelated leaked 0/0
+  symptom: reach 1/8
+  MISS [symptom] pack=14 tok=326 Which C function retrieves a locale information item by category constant?
+  MISS [symptom] pack=21 tok=492 Which C locale item gives the decimal point character for numbers?
+  MISS [symptom] pack=16 tok=311 Which C locale item gives the format string for date and time together?
+  MISS [symptom] pack=22 tok=489 Which C locale item gives the thousands separator character for numbers?
+  MISS [symptom] pack=15 tok=285 Which C locale item gives the abbreviated name of the first day of the week?
+  MISS [symptom] pack=25 tok=496 Which C locale item gives the full name of the first month of the year?
+  MISS [symptom] pack=22 tok=500 Which C locale item gives the expression matching an affirmative yes response?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=15083 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

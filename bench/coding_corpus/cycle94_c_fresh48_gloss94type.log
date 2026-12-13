@@ -1,0 +1,29 @@
+budget=500
+coding-c-musl-v1.2.5: 15034 statements, 279842 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=15034 active=15034 superseded=0 in 2.10s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 2/8 mean precision 0.015 owner precision 0.157 mean pack tokens 483 foreign facts 0/152 unrelated leaked 0/0
+  symptom: reach 2/8
+  MISS [symptom] pack=18 tok=495 Which C macro gives the maximum value of a signed 64 bit integer?
+  MISS [symptom] pack=18 tok=498 Which C macro gives the maximum value of an unsigned 32 bit integer?
+  MISS [symptom] pack=19 tok=491 Which C macro gives the minimum value of the widest signed integer type?
+  MISS [symptom] pack=23 tok=496 Which C macro gives the maximum value of a wide character type?
+  MISS [symptom] pack=18 tok=488 Which C macro expands a constant to a signed 32 bit integer literal type?
+  MISS [symptom] pack=23 tok=499 Which C macro gives the maximum value of the atomic signal integer type?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.41s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=35900 active=35735 superseded=165 in 3.37s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 2/8 mean precision 0.014 owner precision 0.178 mean pack tokens 492 foreign facts 2/155 unrelated leaked 0/0
+  symptom: reach 2/8
+  MISS [symptom] pack=18 tok=495 Which C macro gives the maximum value of a signed 64 bit integer?
+  MISS [symptom] pack=17 tok=498 Which C macro gives the maximum value of an unsigned 32 bit integer?
+  MISS [symptom] pack=19 tok=495 Which C macro gives the minimum value of the widest signed integer type?
+  MISS [symptom] pack=23 tok=496 Which C macro gives the maximum value of a wide character type?
+  MISS [symptom] pack=19 tok=500 Which C macro expands a constant to a signed 32 bit integer literal type?
+  MISS [symptom] pack=23 tok=499 Which C macro gives the maximum value of the atomic signal integer type?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=15034 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)
