@@ -1,0 +1,33 @@
+budget=500
+coding-c-musl-v1.2.5: 15533 statements, 289867 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=15533 active=15533 superseded=0 in 2.35s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 0/8 mean precision 0.000 owner precision 0.060 mean pack tokens 425 foreign facts 0/154 unrelated leaked 0/0
+  symptom: reach 0/8
+  MISS [symptom] pack=21 tok=493 Which C interface flag puts a network device into mode receiving every packet regardless of destination?
+  MISS [symptom] pack=23 tok=499 Which C interface flag says a network device can deliver packets to a group of hosts at once?
+  MISS [symptom] pack=21 tok=492 Which C interface flag marks a link joining exactly two endpoints?
+  MISS [symptom] pack=20 tok=446 Which C interface flag reports the physical link layer signal is present?
+  MISS [symptom] pack=24 tok=492 Which C constant bounds the length of a network interface name including its terminator?
+  MISS [symptom] pack=22 tok=481 Which C function converts a network interface name into its numeric index?
+  MISS [symptom] pack=23 tok=496 Which C structure carries an interface name plus parameters for interface control requests?
+  MISS [symptom] pack=0 tok=0 Which C structure holds the buffer listing interface configurations?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.76s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=36399 active=36234 superseded=165 in 4.35s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 0/8 mean precision 0.000 owner precision 0.100 mean pack tokens 410 foreign facts 7/151 unrelated leaked 0/0
+  symptom: reach 0/8
+  MISS [symptom] pack=21 tok=495 Which C interface flag puts a network device into mode receiving every packet regardless of destination?
+  MISS [symptom] pack=23 tok=499 Which C interface flag says a network device can deliver packets to a group of hosts at once?
+  MISS [symptom] pack=21 tok=492 Which C interface flag marks a link joining exactly two endpoints?
+  MISS [symptom] pack=22 tok=487 Which C interface flag reports the physical link layer signal is present?
+  MISS [symptom] pack=15 tok=312 Which C constant bounds the length of a network interface name including its terminator?
+  MISS [symptom] pack=23 tok=500 Which C function converts a network interface name into its numeric index?
+  MISS [symptom] pack=26 tok=491 Which C structure carries an interface name plus parameters for interface control requests?
+  MISS [symptom] pack=0 tok=0 Which C structure holds the buffer listing interface configurations?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=15533 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

@@ -21,6 +21,7 @@
 {"id": "django__django-11265", "condition": "babelea1000-code-pin", "strict": false, "repair3": false, "repair4": false, "shapes4": [], "gold": true}
 {"id": "django__django-11265", "condition": "hybrid-pin1000", "strict": false, "repair3": false, "repair4": false, "shapes4": [], "gold": true}
 {"id": "django__django-11265", "condition": "hybrid1000", "strict": false, "repair3": false, "repair4": false, "shapes4": ["trailer_strip"], "gold": true}
+{"id": "django__django-11265", "condition": "raw1000", "strict": false, "repair3": false, "repair4": false, "shapes4": ["trailer_strip"], "gold": true}
 {"id": "django__django-11292", "condition": "babelea1000-code-pin", "strict": false, "repair3": false, "repair4": false, "shapes4": ["trailer_strip", "drop_noop_hunk", "drop_noop_hunk", "drop_noop_hunk", "drop_noop_hunk", "drop_noop_hunk"], "gold": true}
 {"id": "django__django-11292", "condition": "hybrid-pin1000", "strict": false, "repair3": false, "repair4": false, "shapes4": ["trailer_strip", "drop_noop_hunk"], "gold": true}
 {"id": "django__django-11292", "condition": "hybrid1000", "strict": false, "repair3": false, "repair4": false, "shapes4": ["trailer_strip", "drop_noop_hunk", "drop_noop_hunk"], "gold": true}

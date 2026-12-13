@@ -1,0 +1,33 @@
+budget=500
+coding-c-musl-v1.2.5: 15481 statements, 288912 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=15481 active=15481 superseded=0 in 2.28s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 0/8 mean precision 0.000 owner precision 0.031 mean pack tokens 436 foreign facts 0/161 unrelated leaked 0/0
+  symptom: reach 0/8
+  MISS [symptom] pack=22 tok=495 Which C syslog priority marks a panic where the system is unusable?
+  MISS [symptom] pack=13 tok=295 Which C syslog priority is for ordinary events that are still worth singling out?
+  MISS [symptom] pack=22 tok=495 Which C syslog macro builds a mask enabling one severity and every more urgent one?
+  MISS [symptom] pack=24 tok=494 Which C syslog macro pulls the severity portion out of a combined facility and severity value?
+  MISS [symptom] pack=24 tok=500 Which C syslog facility is reserved for sensitive authentication messages with restricted access?
+  MISS [symptom] pack=10 tok=230 Which C syslog option stamps each log message with the process identifier?
+  MISS [symptom] pack=23 tok=487 Which C function opens the connection to the system logger and sets the program identity?
+  MISS [symptom] pack=23 tok=492 Which C function restricts which severities actually get logged by installing a mask?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.39s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=36347 active=36182 superseded=165 in 4.68s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 0/8 mean precision 0.000 owner precision 0.031 mean pack tokens 436 foreign facts 0/157 unrelated leaked 0/0
+  symptom: reach 0/8
+  MISS [symptom] pack=22 tok=498 Which C syslog priority marks a panic where the system is unusable?
+  MISS [symptom] pack=19 tok=433 Which C syslog priority is for ordinary events that are still worth singling out?
+  MISS [symptom] pack=21 tok=494 Which C syslog macro builds a mask enabling one severity and every more urgent one?
+  MISS [symptom] pack=18 tok=433 Which C syslog macro pulls the severity portion out of a combined facility and severity value?
+  MISS [symptom] pack=23 tok=492 Which C syslog facility is reserved for sensitive authentication messages with restricted access?
+  MISS [symptom] pack=7 tok=149 Which C syslog option stamps each log message with the process identifier?
+  MISS [symptom] pack=24 tok=498 Which C function opens the connection to the system logger and sets the program identity?
+  MISS [symptom] pack=23 tok=487 Which C function restricts which severities actually get logged by installing a mask?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=15481 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

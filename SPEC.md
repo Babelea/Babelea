@@ -15532,3 +15532,58 @@ pack-margin-proof form). (4) Coding-mix tax (20),
 alias-side seed form. (5) HTML/CSS license and default
 co-ingest held. (6) HotpotQA reader A/B at large after
 quota reset. (7) LongMemEval for supersession.
+
+### 12.98 Cycle 98: raw1000 complete 160/160, validator-retry launched; C syslog + net/if gloss adopted (2026-12-13)
+
+**SWE patch A/B: auxiliary tier complete.** Raw runner
+finished 160/160 on the Pi; the watcher verified the
+frozen retry prompts (sha256 match) and launched the
+validator-retry generation (54 rows) the same minute.
+Last raw rows: django-16333 EMPTY (error retained),
+django-11265 answered, gold contact, strict/repair4 fail
+(context_not_found). Paired-complete 30 -> 31 (ceiling 31,
+not 32: django-16333 EMPTY). Paired n=31: raw strict 6 /
+repair4 10 / gold 18; hybrid1000 3/6/17; hybrid-pin1000
+3/5/20; code-pin 0/3/20. Headline /40 unchanged for the
+pin conditions (hybrid-pin strict 5, repair4 8, gold 26;
+code-pin 1/4/24). Official resolved unchanged (raw 3 vs
+1/1/1); no ranking claim until retry completes and the
+paired strict set is recomputed.
+
+**C syslog gloss: adopted (52).**
+`cycle98_c_syslog_gloss.py`, self-authored. Sealed fresh56
+alone 0/8 -> 8/8 all form (precision 0.000 -> 0.305);
+pri form 4/8, rest form 4/8; in-set flat.
+
+**C net/if gloss: adopted (50), chained on syslog all.**
+`cycle98_c_netif_gloss.py`, self-authored. Sealed fresh57
+alone 0/8 -> 7/8 all form (precision 0.000 -> 0.451);
+flag form 3/8, rest form 4/8; in-set 24/24 alone
+(precision 0.246 -> 0.242). C patch 15,481 -> 15,583
+facts, glossed 4,811 -> 4,913 of 9,075. Claim scope as
+before (fresh inside glossed scope, n=8, reader impact
+unpriced).
+
+**Eight-patch full mix, adopted forms** (209,838 facts
+with production, 188,972 coding): in-set alone 172/192,
+coding-mix 152/192, full-mix 153/192 — identical to
+cycle 97; production identical (15/16, 0.981, foreign
+0/204); patch removal exact. Coding-mix tax 20. Default
+co-ingest, HTML/CSS license, Java/C++ purpose-prose
+remain user decisions.
+
+**Invariants.** Test suite 127/127 plus 12 atomizer unit
+tests; probe/gate logs byte-identical to cycle 97; patch
+removal exact.
+
+**Next candidates**: (1) validator-retry 54 rows complete
+-> paired strict resolved recompute (applies lift is the
+question); then cf_r450 freeze. (2) Exact-replacement
+generation if retry does not lift applies. (3) Gloss
+expansion (C sys/resource 46, scsi/scsi 45, sched 41,
+netinet/icmp6 39, time 38; elf 2,615 separate; Java
+java.util 110 / concurrent 62 pack-margin form).
+(4) Coding-mix tax (20), alias-side seed form.
+(5) HTML/CSS license and default co-ingest held.
+(6) HotpotQA reader A/B at large after quota reset.
+(7) LongMemEval for supersession.
