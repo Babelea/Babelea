@@ -1,0 +1,29 @@
+budget=500
+coding-c-musl-v1.2.5: 14884 statements, 277006 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=14884 active=14884 superseded=0 in 3.90s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 2/8 mean precision 0.069 owner precision 0.222 mean pack tokens 358 foreign facts 0/134 unrelated leaked 0/0
+  symptom: reach 2/8
+  MISS [symptom] pack=22 tok=500 Which C function queries a DNS name server for a record?
+  MISS [symptom] pack=8 tok=174 Which C function expands a compressed DNS domain name?
+  MISS [symptom] pack=14 tok=294 Which C function searches DNS using the resolver search list?
+  MISS [symptom] pack=23 tok=486 Which C function builds a DNS query message packet?
+  MISS [symptom] pack=23 tok=496 Which C function compresses a DNS domain name into a message?
+  MISS [symptom] pack=24 tok=490 Which C function initializes the DNS resolver state?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.51s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=35750 active=35585 superseded=165 in 7.22s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 2/8 mean precision 0.070 owner precision 0.211 mean pack tokens 372 foreign facts 0/139 unrelated leaked 0/0
+  symptom: reach 2/8
+  MISS [symptom] pack=22 tok=500 Which C function queries a DNS name server for a record?
+  MISS [symptom] pack=11 tok=237 Which C function expands a compressed DNS domain name?
+  MISS [symptom] pack=18 tok=374 Which C function searches DNS using the resolver search list?
+  MISS [symptom] pack=23 tok=488 Which C function builds a DNS query message packet?
+  MISS [symptom] pack=22 tok=482 Which C function compresses a DNS domain name into a message?
+  MISS [symptom] pack=24 tok=485 Which C function initializes the DNS resolver state?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=14884 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

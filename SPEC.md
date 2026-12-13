@@ -14887,3 +14887,137 @@ band: alias-side seed form next. (5) HTML/CSS license and
 default co-ingest decisions held. (6) Reader A/B at large
 on HotpotQA after quota reset (§12.20). (7) LongMemEval
 for supersession.
+
+### 12.92 Cycle 92: patch A/B auxiliary 151 -> 153/160 (django-15732 + seaborn-3069 answered, paired-complete 24 -> 26, django-15732 raw strict+F2P pass + P2P 63/63 official-resolved venv raw 3 vs 1/1/1 no ranking, seaborn-3069 raw repair4 F2P fail), C stdlib gloss adopted (66, fresh44 0/8 -> 8/8, in-set flat), C resolv gloss adopted (65, fresh45 1/8 -> 8/8 alone, in-set flat; coding-mix/full-mix flat) (2026-12-13)
+
+Roadmap: §12.91 next candidates with the 2026-12-13 15:37 JST
+SWE-first priority. Sealed fresh sets before any variant was
+built (sha256 in `cycle92_fresh_seal.log`):
+`queries_c_fresh44.tsv`, `queries_c_fresh45.tsv`. Bench
+additions: the query sets, `cycle92_audit.py` + log,
+`cycle92_c_stdlib_gloss.py`, `cycle92_c_resolv_gloss.py`,
+cycle-92 pricing/invariant logs and scripts, the adopted C
+patch, and on the SWE side `cycle92_score.py` (+ log and
+results), `cycle92_resolved.py` (+ log and results),
+`cycle92_p2p.py` (+ log and results), and the two new raw1000
+rows. No push.
+
+**Patch A/B auxiliary tier: two new answered rows.** 151 ->
+153/160 rows: checked on the Pi between 21:33 and 21:54 JST,
+the runner (alive since 2026-12-11, not restarted) stayed in
+429 patient sleep (TPD quota exhausted, about one row per
+12-18 minutes) but closed django__django-15732 raw1000 and
+mwaskom__seaborn-3069 raw1000 as answered; the next row
+sphinx-doc__sphinx-7590 raw1000 is in 429 patient sleep. The
+validator-retry watcher (`cycle85_retry_queue.sh`, alive
+since 17:43 JST) has not started generation (no retry results
+file on the Pi), so validator-retry and exact-replacement
+remain unstarted and the cf_r450 freeze was again not
+launched (quota order: raw 7 rows, then retry, then
+cf_r450). Raw1000 stands at 33 answered of which 5 EMPTY
+retained, gold contact 16/28 scored, strict 6/28, repair4
+10/28; scored 138 total; 7 raw rows still missing;
+paired-complete 26, at most 33 when raw1000 completes.
+Headline unchanged and complete: paired n=40, raw applies
+0/40 vs 0/40, strict 5/40 vs 1/40, gold contact 26/40 vs
+24/40 (hybrid-pin vs code-pin). The django-15732 row touches
+gold and passes strict outright; the seaborn-3069 row does
+not touch gold, fails strict (strict_repaired_apply_fail)
+and passes repair4 (trailer_strip + drop_noop_hunk shapes).
+`cycle92_score.py` recomputed every scored row with the
+frozen cycle-83/84 repair functions; the repair4 results
+differ from §12.91 by exactly the two new rows. Paired-26
+(same instance set, EMPTY retained): strict raw 5, hybrid 2,
+code-pin 0, hybrid-pin 3; repair4 raw 9, hybrid 5, code-pin
+3, hybrid-pin 5 (32/138 scored overall); gold contact
+code-pin 16, hybrid-pin 16, raw 14, hybrid 14. Raw
+(unrepaired) applies is 0 in every condition. No gold/test
+material ingested; gold contact uses scoring-side diff-header
+file paths only.
+
+**New F2P/P2P evaluation: django-15732 raw resolved (venv),
+seaborn-3069 raw F2P fail.** Both new repair4 rows were
+evaluated scoring-side (`cycle92_resolved.py`, test patch
+read only after generation): django-15732 model patch and
+test patch apply, FAIL_TO_PASS passes; seaborn-3069 applies
+but FAIL_TO_PASS fails. PASS_TO_PASS with baseline comparison
+for django-15732 (`cycle92_p2p.py`, django serial runner):
+62 of 125 PASS_TO_PASS entries are docstrings, not test
+labels (dataset pollution), excluded and recorded; of the 63
+label-form entries model 63/63, baseline (test patch only)
+63/63, so official-definition resolved (F2P + P2P with
+baseline comparison, venv environment, not the official
+Docker harness) inside paired-26 is now raw 3
+(django-12155, flask-5014, django-15732), hybrid 1, code-pin
+1, hybrid-pin 1. Raw still has 7 rows missing and n=26 is
+small; no condition ranking claimed. Previously recorded
+F2P results were not re-run.
+
+**C stdlib gloss: adopted (66).**
+`cycle92_c_stdlib_gloss.py`, self-authored. Sealed fresh44
+0/8 -> 8/8 alone (precision 0.000 -> 0.485) and prod mix
+(0/8 -> 8/8, 0.000 -> 0.596); fn form (56 functions and
+wait-status macros) 8/8, rest form (10 exit/status macros
+and div types) 0/8 alone — a clean partition of the fresh
+set; in-set flat 24/24 alone (0.251 -> 0.243) and 23/24 prod
+mix; production unchanged (15/16); removal exact. Claim
+scope: fresh44 targets inside the glossed scope by
+construction, n=8; reader impact unpriced.
+
+**C resolv gloss: adopted (65).**
+`cycle92_c_resolv_gloss.py`, self-authored, chained on the
+adopted stdlib form. Sealed fresh45 1/8 -> 8/8 alone
+(precision 0.007 -> 0.144) and prod mix (2/8 -> 8/8,
+0.011 -> 0.140); fn form (10 dn_*/res_* functions and the
+res_sym struct) 7/8 alone, opt form (55 RES_* options, limits
+and print flags) 2/8 alone, one fresh target reached by both
+forms; in-set flat 24/24 alone (0.247) and 23/24 prod mix;
+production unchanged; removal exact. C patch 14,763 ->
+14,894 facts, glossed 4,093 -> 4,224 of 9,075. Claim scope
+as above.
+
+**Eight-patch full mix, adopted forms** (209,149 facts
+with production, 188,283 coding): in-set alone 172/192
+(TS 24, DOM 22, Rust 19, Python 20, Go 16, Java 23,
+C++ 24, C 24), coding-mix 152/192, full-mix 153/192
+(TS 24, DOM 21, Rust 17, Python 17, Go 16, Java 21,
+C++ 20, C 17); production identical (15/16, 0.981, foreign
+0/204); patch removal exact in every mix, final counts
+equal prod-only. Coding-mix and full-mix are flat again
+(152 -> 152, 153 -> 153, per-language full-mix identical),
+so both tranches are adopted under the stricter criterion
+without a recorded flip. Coding-mix tax 20. All patches
+remain available, not default co-ingest; default co-ingest,
+HTML/CSS MDN CC-BY-SA license, and Java/C++ purpose-prose
+remain user decisions.
+
+**Invariants.** Test suite 127/127 (115+6+6) plus 12
+atomizer unit tests; probe (direct/bridge recall 1.000,
+paraphrase 0.833/1.000/1.000), Japanese gate (relevant
+30/30, leaks 0/24) and English production gate (leaks
+0/10) logs byte-identical to §12.91; production gold
+15/16 prod-only (0.991) and in the eight-patch full mix
+(0.981, foreign 0/204); patch removal exact in every mix.
+Corpus totals: eight-patch coding mix 188,283 facts,
+in-set alone 172/192, full-mix 153/192; common core 148
+topics / 671 facts; glossed C++ 958/5,029, Java
+1,684/13,115, C 4,224/9,075.
+
+**Next candidates**: (1) raw1000 7 rows finish (paired-
+complete up to 33), then the queued validator-retry
+generation (54 rows, ~221k tokens, watcher-launched) and
+the cf_r450 freeze, in that quota order; resolved ranking
+only inside the completed paired set, official definition
+(F2P + P2P with baseline comparison) where the environment
+allows. (2) Exact-replacement format generation (54 frozen
+prompts) if retry does not lift applies. (3) Gloss
+expansion (C stdio 65, scsi/sg 63, stdint 61, langinfo 60,
+netdb 60; Java class level only java.util 110 and
+java.util.concurrent 62, which with the Python
+duplicated-purpose surface need a form that survives
+pack-margin competition; self-authored, sealed fresh per
+tranche). (4) Coding-mix tax (20) and the defining-fact
+band: alias-side seed form next. (5) HTML/CSS license and
+default co-ingest decisions held. (6) Reader A/B at large
+on HotpotQA after quota reset (§12.20). (7) LongMemEval
+for supersession.
