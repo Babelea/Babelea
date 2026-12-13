@@ -1,0 +1,8 @@
+symptom	Which C macro tests whether a file mode describes a directory?	sys::stat::S_ISDIR
+symptom	Which C macro is the owner read permission bit for a file?	sys::stat::S_IRUSR
+symptom	Which C function sets the file mode creation mask for new files?	sys::stat::umask
+symptom	Which C function creates a named pipe fifo special file?	sys::stat::mkfifo
+symptom	Which C function changes file permissions relative to a directory file descriptor?	sys::stat::fchmodat
+symptom	Which C macro tells utimensat to leave a timestamp unchanged?	sys::stat::UTIME_OMIT
+symptom	Which C macro requests the file birth creation time from statx?	sys::stat::STATX_BTIME
+symptom	Which C macro tests whether a file mode describes a symbolic link?	sys::stat::S_ISLNK

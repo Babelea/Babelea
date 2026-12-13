@@ -1,0 +1,8 @@
+symptom	Which C macro makes a new thread detached so it cannot be joined?	pthread::PTHREAD_CREATE_DETACHED
+symptom	Which C macro selects a recursive mutex that the owner may lock repeatedly?	pthread::PTHREAD_MUTEX_RECURSIVE
+symptom	Which C function sets the clock used for condition variable timeouts?	pthread::pthread_condattr_setclock
+symptom	Which C function initializes a read write lock attributes object?	pthread::pthread_rwlockattr_init
+symptom	Which C function initializes a barrier attributes object?	pthread::pthread_barrierattr_init
+symptom	Which C function sets the robust attribute of a mutex attributes object?	pthread::pthread_mutexattr_setrobust
+symptom	Which C function sets the name of a thread for debugging?	pthread::pthread_setname_np
+symptom	Which C macro shares a synchronization object between processes?	pthread::PTHREAD_PROCESS_SHARED
