@@ -16011,3 +16011,47 @@ pack-margin form). (4) Coding-mix tax (21), alias-side
 seed form. (5) HTML/CSS license and default co-ingest
 held. (6) HotpotQA reader A/B at large after quota reset.
 (7) LongMemEval for supersession.
+
+### 12.109 Cycle 109: C netinet/igmp + values gloss adopted; validator-retry 10/54 (2026-12-14)
+
+**SWE patch A/B.** Validator-retry 10/54 rows, quota-bound,
+untouched this cycle. Paired-complete 31 stands. No ranking
+claim.
+
+**C netinet/igmp gloss: adopted (24).**
+`cycle109_c_igmp_gloss.py`, self-authored. Sealed fresh78
+alone 2/8 -> 8/8 all form (precision 0.012 -> 0.089);
+msgs form 5/8, rest form 5/8; in-set 24/24 alone
+(precision 0.203 -> 0.241, owner precision 0.066 flat).
+
+**C values gloss: adopted (24), chained on igmp all.**
+`cycle109_c_values_gloss.py`, self-authored. Sealed
+fresh79 alone 0/8 -> 8/8 all form (precision 0.000 ->
+0.085); bits form 4/8, rest form 4/8; in-set 24/24 alone
+(precision 0.241 flat, owner precision 0.066 flat). No
+in-set crowding this cycle, so both all forms adopted
+whole. C patch 16,224 -> 16,272 facts, glossed 5,554 ->
+5,602 of 9,075. Claim scope as before.
+
+**Eight-patch full mix, adopted forms** (210,527 facts
+with production, 189,661 coding): in-set alone 172/192,
+coding-mix 151/192, full-mix 153/192; production
+identical (15/16, 0.981, foreign 0/204); patch removal
+exact. Coding-mix tax 21. Default co-ingest, HTML/CSS
+license, Java/C++ purpose-prose remain user decisions.
+
+**Invariants.** Test suite 127/127 plus 12 atomizer unit
+tests; probe/gate logs byte-identical to cycle 108; patch
+removal exact.
+
+**Next candidates**: (1) validator-retry 54 complete ->
+paired strict resolved recompute; then cf_r450.
+(2) Exact-replacement if retry does not lift applies.
+(3) Gloss expansion (C regex 23, sys/epoll 23, endian 22,
+cpio 21; fmtmsg rest 16 held on in-set reach, needs a form
+that does not crowd the null query; elf 2,615 separate;
+Java java.util 110 / concurrent 62 pack-margin form).
+(4) Coding-mix tax (21), alias-side seed form. (5) HTML/CSS
+license and default co-ingest held. (6) HotpotQA reader
+A/B at large after quota reset. (7) LongMemEval for
+supersession.

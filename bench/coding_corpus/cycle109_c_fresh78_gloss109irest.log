@@ -1,0 +1,23 @@
+budget=500
+coding-c-musl-v1.2.5: 16235 statements, 305455 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=16235 active=16235 superseded=0 in 1.54s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 5/8 mean precision 0.041 owner precision 0.843 mean pack tokens 456 foreign facts 0/139 unrelated leaked 0/0
+  symptom: reach 5/8
+  MISS [symptom] pack=19 tok=492 Which IGMP message type asks hosts to report their multicast group membership?
+  MISS [symptom] pack=19 tok=498 Which IGMP message type does a host send when leaving a multicast group under version 2?
+  MISS [symptom] pack=20 tok=499 Which IGMP message type marks a protocol independent multicast message?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.00s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=37101 active=36936 superseded=165 in 2.49s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 5/8 mean precision 0.095 owner precision 0.876 mean pack tokens 410 foreign facts 0/126 unrelated leaked 0/0
+  symptom: reach 5/8
+  MISS [symptom] pack=19 tok=496 Which IGMP message type asks hosts to report their multicast group membership?
+  MISS [symptom] pack=19 tok=495 Which IGMP message type does a host send when leaving a multicast group under version 2?
+  MISS [symptom] pack=20 tok=496 Which IGMP message type marks a protocol independent multicast message?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=16235 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

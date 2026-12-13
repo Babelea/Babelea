@@ -1,0 +1,25 @@
+budget=500
+coding-c-musl-v1.2.5: 16256 statements, 305974 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=16256 active=16256 superseded=0 in 1.52s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 4/8 mean precision 0.034 owner precision 0.533 mean pack tokens 344 foreign facts 0/134 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=14 tok=269 Which legacy values constant gives the largest value an int can hold?
+  MISS [symptom] pack=24 tok=494 Which legacy values constant gives the smallest value a long can hold?
+  MISS [symptom] pack=10 tok=195 Which legacy values constant is the sign bit mask of an int?
+  MISS [symptom] pack=22 tok=498 Which legacy values constant gives the maximum exponent of a float?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.01s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=37122 active=36957 superseded=165 in 2.58s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 4/8 mean precision 0.037 owner precision 0.537 mean pack tokens 347 foreign facts 0/134 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=24 tok=498 Which legacy values constant gives the largest value an int can hold?
+  MISS [symptom] pack=24 tok=496 Which legacy values constant gives the smallest value a long can hold?
+  MISS [symptom] pack=10 tok=195 Which legacy values constant is the sign bit mask of an int?
+  MISS [symptom] pack=17 tok=383 Which legacy values constant gives the maximum exponent of a float?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=16256 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)
