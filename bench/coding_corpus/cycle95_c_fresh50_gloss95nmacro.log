@@ -1,0 +1,23 @@
+budget=500
+coding-c-musl-v1.2.5: 15181 statements, 282972 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=15181 active=15181 superseded=0 in 1.45s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 5/8 mean precision 0.266 owner precision 0.724 mean pack tokens 232 foreign facts 0/84 unrelated leaked 0/0
+  symptom: reach 5/8
+  MISS [symptom] pack=22 tok=496 Which C structure describes a host entry with its addresses?
+  MISS [symptom] pack=2 tok=50 Which C function looks up a service entry by name in a reentrant way?
+  MISS [symptom] pack=24 tok=498 Which C variable holds the error number from host lookup functions?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.06s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=36047 active=35882 superseded=165 in 2.63s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 5/8 mean precision 0.278 owner precision 0.814 mean pack tokens 202 foreign facts 0/72 unrelated leaked 0/0
+  symptom: reach 5/8
+  MISS [symptom] pack=18 tok=418 Which C structure describes a host entry with its addresses?
+  MISS [symptom] pack=2 tok=50 Which C function looks up a service entry by name in a reentrant way?
+  MISS [symptom] pack=24 tok=490 Which C variable holds the error number from host lookup functions?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=15181 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

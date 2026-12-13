@@ -1,0 +1,8 @@
+symptom	Which C flag asks address lookup to return the canonical host name?	netdb::AI_CANONNAME
+symptom	Which C flag asks address lookup for a passive socket address for binding a server?	netdb::AI_PASSIVE
+symptom	Which C error code means the host or service name is not known?	netdb::EAI_NONAME
+symptom	Which C error code means a temporary failure in name resolution, try again later?	netdb::EAI_AGAIN
+symptom	Which C structure describes a host entry with its addresses?	netdb::hostent
+symptom	Which C function looks up a service entry by name in a reentrant way?	netdb::getservbyname_r
+symptom	Which C variable holds the error number from host lookup functions?	netdb::h_errno
+symptom	Which C flag asks numeric host address output instead of a name?	netdb::NI_NUMERICHOST

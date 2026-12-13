@@ -1,0 +1,19 @@
+appended score row astropy__astropy-14995 raw1000 has_diff=True applies=False strict=True reason=None touches_gold=True only_gold=True files=['astropy/nddata/mixins/ndarithmetic.py']
+== per condition (scored; EMPTY in total)
+babelea1000-code-pin   scored=35 total=40 empty=5 strict=1 repair3=4 repair4=4 gold=24 repair4+gold=3
+hybrid-pin1000         scored=37 total=40 empty=3 strict=5 repair3=7 repair4=8 gold=26 repair4+gold=7
+hybrid1000             scored=38 total=40 empty=2 strict=6 repair3=8 repair4=10 gold=24 repair4+gold=9
+raw1000                scored=33 total=38 empty=5 strict=8 repair3=12 repair4=12 gold=20 repair4+gold=9
+
+== paired-complete instances=30
+babelea1000-code-pin   n=30 strict=0 repair3=3 repair4=3 gold=19
+hybrid-pin1000         n=30 strict=3 repair3=5 repair4=5 gold=19
+hybrid1000             n=30 strict=3 repair3=5 repair4=6 gold=16
+raw1000                n=30 strict=6 repair3=10 repair4=10 gold=17
+paired ids: astropy__astropy-13977 astropy__astropy-14995 django__django-10880 django__django-11087 django__django-11211 django__django-11292 django__django-12155 django__django-13112 django__django-13344 django__django-13449 django__django-14493 django__django-15732 django__django-16315 django__django-16560 django__django-16899 matplotlib__matplotlib-21568 mwaskom__seaborn-3069 pallets__flask-5014 psf__requests-1921 pydata__xarray-4094 pylint-dev__pylint-4551 pytest-dev__pytest-7324 scikit-learn__scikit-learn-13124 scikit-learn__scikit-learn-14710 sphinx-doc__sphinx-7590 sphinx-doc__sphinx-7757 sympy__sympy-13852 sympy__sympy-13877 sympy__sympy-14711 sympy__sympy-20801
+
+== headline denominators (EMPTY as failure, /40)
+hybrid-pin1000         strict=5/40 repair3=7/40 repair4=8/40 gold=26/40
+babelea1000-code-pin   strict=1/40 repair3=4/40 repair4=4/40 gold=24/40
+
+TOTAL rows=158 scored=143 repair3=31 repair4=34

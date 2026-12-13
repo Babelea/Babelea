@@ -1,0 +1,8 @@
+symptom	Which C macro gives the maximum value of a signed int?	limits::INT_MAX
+symptom	Which C macro gives the number of bits in a byte character?	limits::CHAR_BIT
+symptom	Which C macro gives the maximum length of a file path name?	limits::PATH_MAX
+symptom	Which C macro gives the maximum number of bytes in a file name component?	limits::NAME_MAX
+symptom	Which C macro gives the maximum value of an unsigned long long integer?	limits::ULLONG_MAX
+symptom	Which C macro gives the minimum stack size for a thread?	limits::PTHREAD_STACK_MIN
+symptom	Which C macro gives the maximum number of supplementary group IDs?	limits::NGROUPS_MAX
+symptom	Which C macro gives the size of a pipe buffer for atomic writes?	limits::PIPE_BUF

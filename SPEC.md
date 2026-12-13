@@ -15282,3 +15282,129 @@ band: alias-side seed form next. (5) HTML/CSS license and
 default co-ingest decisions held. (6) Reader A/B at large
 on HotpotQA after quota reset (§12.20). (7) LongMemEval
 for supersession.
+
+### 12.95 Cycle 95: patch A/B auxiliary 157 -> 158/160 (astropy-14995 raw strict/repair4 pass, gold contact, F2P fail, paired-complete 29 -> 30; official-resolved venv unchanged raw 3 vs 1/1/1 no ranking), C netdb gloss adopted (60, fresh50 0/8 -> 8/8, in-set flat), C limits gloss adopted (58, fresh51 0/8 -> 8/8, in-set flat; coding-mix/full-mix flat) (2026-12-13)
+
+Roadmap: §12.94 next candidates with the 2026-12-13 15:37 JST
+SWE-first priority. Sealed fresh sets before any variant was
+built (sha256 in `cycle95_fresh_seal.log`):
+`queries_c_fresh50.tsv`, `queries_c_fresh51.tsv`. Bench
+additions: the query sets, `cycle95_audit.py` + log,
+`cycle95_c_netdb_gloss.py`, `cycle95_c_limits_gloss.py`,
+cycle-95 pricing/invariant logs and scripts, the adopted C
+patch, and on the SWE side `cycle95_score.py`,
+`cycle95_resolved.py` (+ logs and results) and the one new
+raw1000 row. No push.
+
+**Patch A/B auxiliary tier: one new answered row.** 157 ->
+158/160 rows: checked on the Pi between 22:40 and 22:56 JST,
+the runner (alive since 2026-12-11, not restarted) stayed in
+429 patient sleep (TPD quota exhausted, about one row per
+12-18 minutes) but closed astropy__astropy-14995 raw1000 as
+answered; the next row django__django-16333 raw1000 is in
+429 patient sleep (703s). The validator-retry watcher
+(`cycle85_retry_queue.sh`, alive since 17:43 JST) has not
+started generation (no retry results file on the Pi), so
+validator-retry and exact-replacement remain unstarted and
+the cf_r450 freeze was again not launched (quota order: raw
+2 rows, then retry, then cf_r450). Raw1000 stands at 38
+answered of which 5 EMPTY retained, gold contact 20/33
+scored, strict 8/33, repair4 12/33; scored 143 total; 2 raw
+rows still missing (django-16333, django-11265);
+paired-complete 30, at most 32 when raw1000 completes.
+Headline unchanged and complete: paired n=40, raw applies
+0/40 vs 0/40, strict 5/40 vs 1/40, gold contact 26/40 vs
+24/40 (hybrid-pin vs code-pin). `cycle95_score.py`
+recomputed every scored row with the frozen cycle-83/84
+repair functions and appended the one strict score row; the
+repair4 results differ from §12.94 by exactly the one new
+row. The astropy-14995 answer passes strict and repair4 and
+touches only the gold file. Paired-30 (same instance set,
+EMPTY retained): strict raw 6, hybrid 3, code-pin 0,
+hybrid-pin 3; repair4 raw 10, hybrid 6, code-pin 3,
+hybrid-pin 5 (34/143 scored overall); gold contact code-pin
+19, hybrid-pin 19, raw 17, hybrid 16. Raw (unrepaired)
+applies is 0 in every condition. No gold/test material
+ingested; gold contact uses scoring-side diff-header file
+paths only.
+
+**Resolved: unchanged.** The instance entering the paired
+set was F2P-evaluated (`cycle95_resolved.py`, venv
+environment, test patch applied after generation on the
+scoring side only): model patch and test patch apply, F2P
+fails, so no P2P run and no resolved addition.
+Official-definition resolved (F2P + P2P with baseline
+comparison, venv environment, not the official Docker
+harness) inside paired-30 therefore stays raw 3
+(django-12155, flask-5014, django-15732), hybrid 1,
+code-pin 1, hybrid-pin 1. Raw still has 2 rows missing and
+n=30 is small; no condition ranking claimed. Previously
+recorded F2P/P2P results were not re-run.
+
+**C netdb gloss: adopted (60).**
+`cycle95_c_netdb_gloss.py`, self-authored. Sealed fresh50
+0/8 -> 8/8 alone (precision 0.000 -> 0.541) and prod mix
+(0/8 -> 8/8, 0.000 -> 0.422); macro form (38 flags and
+error codes) 5/8 alone, rest form (22 structures and
+functions) 3/8 alone — a clean partition of the fresh set;
+in-set flat 24/24 alone (0.246 -> 0.244) and 23/24 prod
+mix; production unchanged (15/16); removal exact. Claim
+scope: fresh50 targets inside the glossed scope by
+construction, n=8; reader impact unpriced.
+
+**C limits gloss: adopted (58).**
+`cycle95_c_limits_gloss.py`, self-authored, chained on the
+adopted netdb form. Sealed fresh51 0/8 -> 8/8 alone
+(precision 0.000 -> 0.203) and prod mix (0/8 -> 8/8,
+0.000 -> 0.311); type form (22 integer type limit macros)
+3/8 alone, sys form (36 system limit macros) 5/8 alone — a
+clean partition; in-set flat 24/24 alone (0.246) and 23/24
+prod mix; production unchanged; removal exact. C patch
+15,143 -> 15,261 facts, glossed 4,473 -> 4,591 of 9,075.
+Claim scope as above.
+
+**Eight-patch full mix, adopted forms** (209,516 facts
+with production, 188,650 coding): in-set alone 172/192
+(TS 24, DOM 22, Rust 19, Python 20, Go 16, Java 23,
+C++ 24, C 24), coding-mix 152/192, full-mix 153/192
+(TS 24, DOM 21, Rust 17, Python 17, Go 16, Java 21,
+C++ 20, C 17); production identical (15/16, 0.981, foreign
+0/204); patch removal exact in every mix, final counts
+equal prod-only. Coding-mix and full-mix are flat again
+(152 -> 152, 153 -> 153, per-language full-mix identical),
+so both tranches are adopted under the stricter criterion
+without a recorded flip. Coding-mix tax 20. All patches
+remain available, not default co-ingest; default co-ingest,
+HTML/CSS MDN CC-BY-SA license, and Java/C++ purpose-prose
+remain user decisions.
+
+**Invariants.** Test suite 127/127 (115+6+6) plus 12
+atomizer unit tests; probe (direct/bridge recall 1.000,
+paraphrase 0.833/1.000/1.000), Japanese gate (relevant
+30/30, leaks 0/24) and English production gate (leaks
+0/10) logs byte-identical to §12.94; production gold
+15/16 prod-only (0.991) and in the eight-patch full mix
+(0.981, foreign 0/204); patch removal exact in every mix.
+Corpus totals: eight-patch coding mix 188,650 facts,
+in-set alone 172/192, full-mix 153/192; common core 148
+topics / 671 facts; glossed C++ 958/5,029, Java
+1,684/13,115, C 4,591/9,075.
+
+**Next candidates**: (1) raw1000 2 rows finish (paired-
+complete up to 32), then the queued validator-retry
+generation (54 rows, ~221k tokens, watcher-launched) and
+the cf_r450 freeze, in that quota order; resolved ranking
+only inside the completed paired set, official definition
+(F2P + P2P with baseline comparison) where the environment
+allows. (2) Exact-replacement format generation (54 frozen
+prompts) if retry does not lift applies. (3) Gloss
+expansion (C net/route 57, sys/mount 55, sys/quota 55,
+sys/timex 53, syslog 52; Java class level only java.util
+110 and java.util.concurrent 62, which with the Python
+duplicated-purpose surface need a form that survives
+pack-margin competition; self-authored, sealed fresh per
+tranche). (4) Coding-mix tax (20) and the defining-fact
+band: alias-side seed form next. (5) HTML/CSS license and
+default co-ingest decisions held. (6) Reader A/B at large
+on HotpotQA after quota reset (§12.20). (7) LongMemEval
+for supersession.
