@@ -118,6 +118,7 @@ pub struct MemoryIndex {
     even_count: usize,
     odd_stem_len: f64,
     odd_count: usize,
+    lexicon: HashMap<String, Vec<String>>,
 }
 
 impl Default for MemoryIndex {
@@ -140,6 +141,7 @@ impl MemoryIndex {
             even_count: 0,
             odd_stem_len: 0.0,
             odd_count: 0,
+            lexicon: HashMap::new(),
         }
     }
 
@@ -149,6 +151,43 @@ impl MemoryIndex {
 
     pub fn is_empty(&self) -> bool {
         self.turns.is_empty()
+    }
+
+    /// Registers an optional caller-provided alias / domain-lexicon entry
+    /// (empty by default so `MemoryIndex` stays 100% corpus-driven unless opted in).
+    /// Both `term` and `expansions` are normalized with the index stemmer.
+    pub fn add_alias(&mut self, term: &str, expansions: &[&str]) {
+        let keys = content_stems(term);
+        let exp_stems: Vec<String> = expansions
+            .iter()
+            .flat_map(|e| content_stems(e))
+            .collect();
+        if exp_stems.is_empty() {
+            return;
+        }
+        for key in keys {
+            let entry = self.lexicon.entry(key).or_default();
+            for es in &exp_stems {
+                if !entry.contains(es) {
+                    entry.push(es.clone());
+                }
+            }
+        }
+    }
+
+    /// Batch-registers optional caller-provided alias / domain-lexicon entries.
+    pub fn add_aliases<'a>(
+        &mut self,
+        entries: impl IntoIterator<Item = (&'a str, &'a [&'a str])>,
+    ) {
+        for (term, exps) in entries {
+            self.add_alias(term, exps);
+        }
+    }
+
+    /// Clears all caller-registered alias / domain-lexicon entries.
+    pub fn clear_aliases(&mut self) {
+        self.lexicon.clear();
     }
 
     /// Ingest one conversational turn: parse speaker role, normalize dates,
@@ -432,17 +471,67 @@ impl MemoryIndex {
             }
         }
 
-        // Corpus-driven Pseudo-Relevance Feedback (RM3-style co-occurrence expansion):
-        // extract high-IDF co-occurring stems from top initial BM25 turns without any
-        // hardcoded domain thesaurus. Scale-invariant DF bounds adapt to corpus size.
-        let max_rare_df = ((n_docs * 0.04).clamp(6.0, 64.0)) as usize;
-        let max_prf_df = ((n_docs * 0.08).clamp(8.0, 96.0)) as usize;
+        // Role-aware prior for seed selection (prevents verbose assistant essays from
+        // dominating PRF / chain seeds on first-person user queries).
+        let role_prior = |ti: usize| -> f64 {
+            if single_named_speaker {
+                let is_target = self.turns[ti]
+                    .speaker_stem
+                    .as_ref()
+                    .map(|x| target_speakers.contains(x))
+                    .unwrap_or(false);
+                if is_target { 1.35 } else { 0.85 }
+            } else if is_user_assistant_log {
+                let is_user_turn = if explicit_ua {
+                    self.turns[ti].speaker.as_deref() == Some("user")
+                } else {
+                    self.turns[ti].pos_in_session % 2 == 0
+                };
+                if is_user_turn {
+                    if first_person && !asks_assistant { 1.60 } else { 1.0 }
+                } else if asks_assistant {
+                    1.20
+                } else if first_person {
+                    0.35
+                } else {
+                    1.0
+                }
+            } else {
+                1.0
+            }
+        };
+
+        // Scale-invariant DF bounds adapting to corpus size.
+        let max_rare_df = ((n_docs * 0.04).clamp(6.0, 48.0)) as usize;
+        let max_prf_df = ((n_docs * 0.08).clamp(8.0, 64.0)) as usize;
+
+        // 1) Optional caller-injected domain lexicon (empty by default).
+        if cfg.concept_weight > 0.0 && !self.lexicon.is_empty() {
+            let max_lex_df = ((n_docs * 0.25).max(8.0)) as usize;
+            for key in q_stems.iter() {
+                if target_speakers.contains(key) {
+                    continue;
+                }
+                if let Some(exps) = self.lexicon.get(key) {
+                    for es in exps {
+                        if let Some(&df_v) = self.df.get(es) {
+                            if df_v > 0 && df_v <= max_lex_df && term_seen.insert(es.clone()) {
+                                concept_terms.push((es.clone(), cfg.concept_weight));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2) Role-aware, length-normalized Pseudo-Relevance Feedback (RM3-style):
+        // extract high-IDF co-occurring stems from top role-adjusted BM25 seeds.
         if cfg.concept_weight > 0.0 {
             let mut prf_seeds: Vec<(usize, f64)> = base_sc
                 .iter()
                 .enumerate()
                 .filter(|(_, &v)| v > 0.25)
-                .map(|(i, &v)| (i, v))
+                .map(|(i, &v)| (i, v * role_prior(i)))
                 .collect();
             prf_seeds.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
             let top_prf = prf_seeds.first().map(|x| x.1).unwrap_or(1.0).max(1.0);
@@ -450,6 +539,7 @@ impl MemoryIndex {
             for &(si, ssc) in prf_seeds.iter().take(8) {
                 let s_norm = (ssc / top_prf).clamp(0.2, 1.0);
                 let dl = self.turns[si].stem_len.max(1.0);
+                let seed_len_norm = (avgdl / dl.max(avgdl)).sqrt();
                 for (st, &tf) in &self.turns[si].stem_tf {
                     if term_seen.contains(st) || target_speakers.contains(st) {
                         continue;
@@ -460,15 +550,17 @@ impl MemoryIndex {
                     }
                     let idf = ((n_docs - df_v as f64 + 0.5) / (df_v as f64 + 0.5) + 1.0).ln();
                     *stem_weights.entry(st.as_str()).or_insert(0.0) +=
-                        s_norm * (tf as f64 / dl) * idf;
+                        s_norm * seed_len_norm * (tf as f64 / dl) * idf;
                 }
             }
             let mut ranked_prf: Vec<(&str, f64)> = stem_weights.into_iter().collect();
             ranked_prf.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
             let max_w = ranked_prf.first().map(|x| x.1).unwrap_or(1.0).max(1e-6);
-            for (st, w) in ranked_prf.into_iter().take(12) {
-                let norm_w = (w / max_w).clamp(0.15, 1.0);
-                concept_terms.push((st.to_string(), cfg.concept_weight * norm_w));
+            for (st, w) in ranked_prf.into_iter().take(10) {
+                if term_seen.insert(st.to_string()) {
+                    let norm_w = (w / max_w).clamp(0.15, 1.0);
+                    concept_terms.push((st.to_string(), cfg.concept_weight * norm_w));
+                }
             }
         }
         let primary_count = primary_terms.len();
@@ -627,17 +719,21 @@ impl MemoryIndex {
             for &(sid, _ssc) in top_sess.iter().take(4) {
                 seed_sids.insert(sid);
                 if let Some(tis) = self.session_turns.get(sid) {
-                    let mut st_turns: Vec<(usize, f64)> = tis.iter().map(|&ti| (ti, base_sc[ti])).collect();
+                    let mut st_turns: Vec<(usize, f64)> = tis
+                        .iter()
+                        .map(|&ti| (ti, base_sc[ti] * role_prior(ti)))
+                        .collect();
                     st_turns.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
                     for &(ti, tsc) in st_turns.iter().take(3) {
-                        if tsc <= 0.1 { continue; }
+                        if tsc <= 0.25 { continue; }
+                        let seed_len_norm = (avgdl / self.turns[ti].stem_len.max(avgdl)).sqrt();
                         for st in self.turns[ti].stem_tf.keys() {
                             if q_seen.contains(st) || target_speakers.contains(st) { continue; }
                             let df_v = *self.df.get(st).unwrap_or(&999);
                             if df_v < 2 || df_v > max_rare_df { continue; }
                             let idf = ((n_docs - df_v as f64 + 0.5) / (df_v as f64 + 0.5) + 1.0).ln();
                             let entry = chain_stems.entry(st.as_str()).or_insert(0.0);
-                            *entry = entry.max(idf / (df_v as f64).sqrt());
+                            *entry = entry.max(seed_len_norm * idf / (df_v as f64).sqrt());
                         }
                     }
                 }
@@ -1513,5 +1609,24 @@ mod tests {
         assert!(!pack.hits.is_empty());
         assert_eq!(pack.hits[0].turn_id, "t1");
         assert!(pack.total_tokens <= cfg.budget_tokens);
+    }
+
+    #[test]
+    fn memory_index_optional_caller_lexicon_expands_without_defaults() {
+        let tok = O200kTokenizer::new();
+        let mut idx = MemoryIndex::new();
+        idx.add_turn(&tok, "s1", "t1", 19800, "Alice: I spent the weekend making ceramic pottery.");
+        idx.add_turn(&tok, "s2", "t2", 19802, "Bob: The weather was sunny yesterday.");
+
+        let cfg = MemoryConfig::default();
+        // Default index has an empty lexicon (zero hardcoded domain thesaurus).
+        let pack_default = idx.retrieve_and_pack(&tok, "What hobby does Alice enjoy?", &cfg);
+        assert!(pack_default.hits.iter().all(|h| h.turn_id != "t1" || h.score < 1.0));
+
+        // Opt-in caller-injected domain alias resolves the semantic gap cleanly.
+        idx.add_alias("hobby", &["pottery", "hiking"]);
+        let pack_lex = idx.retrieve_and_pack(&tok, "What hobby does Alice enjoy?", &cfg);
+        assert!(!pack_lex.hits.is_empty());
+        assert_eq!(pack_lex.hits[0].turn_id, "t1");
     }
 }
