@@ -1,0 +1,8 @@
+symptom	Which C macro is the signal disposition that ignores a signal?	signal::SIG_IGN
+symptom	Which C macro is the signal disposition that takes the default action?	signal::SIG_DFL
+symptom	Which C macro is the siginfo code for an address not mapped to an object?	signal::SEGV_MAPERR
+symptom	Which C macro is the siginfo code for integer division by zero?	signal::FPE_INTDIV
+symptom	Which C macro is the lowest numbered real time signal?	signal::SIGRTMIN
+symptom	Which C function sends a signal to a process group?	signal::killpg
+symptom	Which C struct describes how a process is notified of an event?	signal::sigevent
+symptom	Which C type describes an alternate signal handler stack?	signal::stack_t

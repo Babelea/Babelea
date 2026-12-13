@@ -1,0 +1,8 @@
+symptom	Which C macro is the access mode opening a file for writing only?	fcntl::O_WRONLY
+symptom	Which C macro seeks relative to the end of a file?	fcntl::SEEK_END
+symptom	Which C macro is the mask of read write and execute permission bits for the owner?	fcntl::S_IRWXU
+symptom	Which C macro operates on a symbolic link itself without following it?	fcntl::AT_SYMLINK_NOFOLLOW
+symptom	Which C macro is the read lock type for advisory record locking?	fcntl::F_RDLCK
+symptom	Which C macro advises that file data will be accessed in random order?	fcntl::POSIX_FADV_RANDOM
+symptom	Which C struct describes a file lock region with 64 bit offsets?	fcntl::flock64
+symptom	Which C macro is the set user id permission bit on an executable file?	fcntl::S_ISUID

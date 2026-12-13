@@ -1034,6 +1034,36 @@ pub fn pack<T: Tokenizer>(
     };
     let mut pack_counts: std::collections::HashMap<String, usize> =
         std::collections::HashMap::new();
+    // Cycle 78 pack budget-allocation pricing toggles
+    // (SPEC §12.78): the coding-mix tax (alone 170/192,
+    // coding-mix 150/192 at cycle 77) and glossed-family
+    // misses (SimpleDateFormat/Collator, §12.77) share a pack
+    // shape — one API family's fact band (same subject, or
+    // same source file/title: kind/signature/purpose/member
+    // facts) fills the greedy pack ahead of the gold subject.
+    // The seed-side cap (§12.77) traded fresh golds; this is
+    // the pack-side form: `BABELEA_PACK_SUBJECT_CAP=<n>` /
+    // `BABELEA_PACK_TITLE_CAP=<n>` skip a candidate once n
+    // facts of its subject / source title are already
+    // selected, so budget flows to other subjects/files.
+    // Gated on code-shaped candidates like the cycle-40/43/62
+    // rules, leaving production/prose unchanged by
+    // construction. Default 0 = off (byte-identical to
+    // cycle 77). Facts without a subject/title are uncapped.
+    let env_cap = |name: &str| -> usize {
+        std::env::var(name)
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0)
+    };
+    let pack_subject_cap = env_cap("BABELEA_PACK_SUBJECT_CAP");
+    let pack_title_cap = env_cap("BABELEA_PACK_TITLE_CAP");
+    let pack_caps_on = (pack_subject_cap > 0 || pack_title_cap > 0)
+        && crate::retrieve::code_shaped_seeds(store, &candidates);
+    let mut subject_counts: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    let mut title_counts: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
     // Selected mention counts per entity surface (cycle 4
     // per-entity saturation / cap).
     let mut entity_counts: std::collections::HashMap<String, usize> =
@@ -1094,6 +1124,24 @@ pub fn pack<T: Tokenizer>(
             let cost = fact_cost(fact, &selected_titles); // +1 delimiter
             if used + cost > cfg.budget_tokens {
                 continue;
+            }
+            if pack_caps_on {
+                if pack_subject_cap > 0
+                    && fact.subject.as_ref().is_some_and(|s| {
+                        subject_counts.get(s).copied().unwrap_or(0)
+                            >= pack_subject_cap
+                    })
+                {
+                    continue;
+                }
+                if pack_title_cap > 0
+                    && fact.source.title.as_ref().is_some_and(|t| {
+                        title_counts.get(t).copied().unwrap_or(0)
+                            >= pack_title_cap
+                    })
+                {
+                    continue;
+                }
             }
             if first_pick && i == 0 {
                 best = Some((i, f64::INFINITY));
@@ -1161,6 +1209,14 @@ pub fn pack<T: Tokenizer>(
             }
         }
         *source_counts.entry(saturation_key(fact)).or_insert(0) += 1;
+        if pack_caps_on {
+            if let Some(s) = &fact.subject {
+                *subject_counts.entry(s.clone()).or_insert(0) += 1;
+            }
+            if let Some(t) = &fact.source.title {
+                *title_counts.entry(t.clone()).or_insert(0) += 1;
+            }
+        }
         if multi_pack {
             *pack_counts.entry(fact.source.pack.clone()).or_insert(0) += 1;
         }

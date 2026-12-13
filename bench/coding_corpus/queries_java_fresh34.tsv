@@ -1,0 +1,8 @@
+symptom	Which Java class reads entries from a zip archive file by name?	java.util.zip::ZipFile
+symptom	Which Java class decompresses data in the gzip format from a stream?	java.util.zip::GZIPInputStream
+symptom	Which Java class computes a cyclic redundancy check checksum of bytes?	java.util.zip::CRC32
+symptom	Which Java class compresses data using the deflate algorithm?	java.util.zip::Deflater
+symptom	Which Java class represents a date in the Japanese imperial calendar system?	java.time.chrono::JapaneseDate
+symptom	Which Java class represents a date in the Islamic Hijrah calendar system?	java.time.chrono::HijrahDate
+symptom	Which Java interface represents a calendar system for dates?	java.time.chrono::Chronology
+symptom	Which Java class is the ISO calendar system used by local dates?	java.time.chrono::IsoChronology
