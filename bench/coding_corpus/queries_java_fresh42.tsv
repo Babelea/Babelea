@@ -1,0 +1,8 @@
+symptom	Which Java interface provides localized names of currencies for a locale?	java.util.spi::CurrencyNameProvider
+symptom	Which Java interface provides localized names of time zones for a locale?	java.util.spi::TimeZoneNameProvider
+symptom	Which Java interface represents a command line tool that can be run by name?	java.util.spi::ToolProvider
+symptom	Which Java callback asks the user for a password during authentication?	javax.security.auth.callback::PasswordCallback
+symptom	Which Java callback asks the user for a user name during authentication?	javax.security.auth.callback::NameCallback
+symptom	Which Java interface handles callbacks to obtain authentication information from the user?	javax.security.auth.callback::CallbackHandler
+symptom	Which Java class describes a module with its name packages and dependencies?	java.lang.module::ModuleDescriptor
+symptom	Which Java interface finds modules by name in a repository of modules?	java.lang.module::ModuleFinder

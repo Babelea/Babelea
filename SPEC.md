@@ -13434,3 +13434,221 @@ materials (eight-patch full-mix 153/192, alone 172/192,
 coding-mix 152/192). (5) Reader A/B at large on HotpotQA
 after quota reset (§12.20). (6) LongMemEval for
 supersession.
+
+### 12.82 Cycle 82: SWE definition reconciliation, extended meaning-preserving repair (strict 13 -> repair2 17 -> repair2i 18 of scored 124; paired-13 repair2 code-pin 2, hybrid-pin 2, hybrid 2, raw 1), validator + retry contract, Java spi+callback+module gloss adopted (29, fresh42 0/8 -> 7/8, in-set flat), C icmp6 upper+struct gloss adopted (85 of 124, fresh29 4/8 -> 8/8, in-set flat), seed title inheritance priced not adopted, patch A/B auxiliary 129 -> 135/160 (2026-12-13)
+
+Roadmap: §12.81 next candidates, reprioritised mid-cycle by
+user direction (2026-12-13 15:37 JST): prove the SWE
+patch-generation-to-resolved stage first; gloss continues
+only where it does not block that. Sealed fresh sets before
+any variant was built (sha256 in `cycle82_fresh_seal.log`):
+`queries_java_fresh42.tsv` (spi/callback/module),
+`queries_c_fresh29.tsv` (icmp6), and for the library
+pricing `queries_java_fresh43.tsv`, `queries_c_fresh30.tsv`,
+`queries_cpp_fresh23.tsv`; gold subjects verified present.
+Bench additions: the query sets, `cycle82_audit.py` + log,
+`cycle82_java_gloss.py`, `cycle82_c_gloss.py`, cycle-82
+pricing/invariant logs and scripts, the adopted Java/C
+patches, `src/retrieve.rs` seed-title toggle (default off),
+and on the SWE side `cycle82_repair_diag.py`,
+`cycle82_repair2.py` (+ results), `cycle82_validator.py`,
+`cycle82_resolved.py` (+ results), and the synced patch A/B
+results/score. No push.
+
+**Definition reconciliation (no mixed claims).** Three
+different denominators were in circulation. (1) Headline
+paired n=40 (hybrid-pin1000 vs babelea1000-code-pin, both
+complete at 40 rows, EMPTY 3 + 5 retained as failures):
+raw applies 0/40 vs 0/40, strict-repair applies 5/40 vs
+1/40, gold contact 26/40 vs 24/40. (2) Auxiliary scored
+table (`score_patches.py`): EMPTY rows are retained in the
+results file but excluded from scored n, so at sync scored
+= 124 of 135 rows (raw1000 14, hybrid1000 38, code-pin 35,
+hybrid-pin 37); its `applies` column is raw `git apply`
+(0 in every condition) and its `strict` column is the
+cycle-28 strict repair (1/6/1/5). "Applies 0" and "strict
+5/40 vs 1/40" are therefore both true, of different
+metrics. (3) Paired-complete = instances with a scored
+(non-EMPTY) row in all four conditions: 13 at sync; the
+score script's paired metric is raw apply+gold, hence
+0 win / 0 loss / 13 tie in every pairing. Resolved remains
+FAIL_TO_PASS only, PASS_TO_PASS unchecked, and is claimed
+only inside a stated instance set. No gold/test material
+ingested; gold file paths are scoring-side only.
+
+**Patch A/B auxiliary tier.** 129 -> 135/160 rows at sync
+(raw1000 15 answered of which 1 EMPTY retained, gold
+contact 6/14 scored, strict 1/14; scored 124 total; the Pi
+runner is alive, was not restarted, and remains in 429
+patient sleep on raw1000 — TPD quota still exhausted), so
+the cf_r450 freeze was again not launched. Missing
+generation is exactly raw1000 25 rows; paired-complete can
+rise from 13 to at most 33 when raw1000 completes (7
+instances are blocked by EMPTY rows in the other
+conditions: django-13670, django-16333, django-16527,
+django-17029, matplotlib-25122, xarray-6992, sympy-21596).
+Headline unchanged (above).
+
+**Repair failure decomposition.** `cycle82_repair_diag.py`
+classifies the first failing hunk of every scored row
+against the base_commit tree only: strict applies 13,
+no_diff 8, context_not_found 80, target_file_missing 15,
+context_ambiguous 5, strict_repaired_apply_fail 1 (at
+scored 122; proportions unchanged at 124). Most
+context_not_found hunks quote old lines that do not occur
+in the target file at all (present-ratio near 0) — reader
+hallucination that no meaning-preserving repair can fix.
+Target-missing basenames are never unique in the tree
+(0 recoverable by path completion, which would in any case
+be target guessing). Meaning-preserving shapes present:
+minus-only-unique 5, drop-one-context 2,
+minus-subsequence 1, indent-shift 1.
+
+**Extended repair (repair2 / repair2i): adopted as the
+harness repair stage.** `cycle82_repair2.py` adds, identically
+for every condition and using only the reader diff plus the
+base tree: trailer-sentinel stripping anywhere in the diff
+(`*** End of File ***` mid-diff in 88/124 rows; not binding
+alone), minus_only (drop wrong context, +/- byte-identical),
+drop_one_context, minus_subsequence (intervening file lines
+become context), and in repair2i indent_shift (old side to
+file-exact form, '+' lines shifted equally). Every
+transformed diff must still pass strict repair and
+`git apply --check`. Same generated patches, same reader
+conditions, EMPTY retained in denominators: strict 13/124
+scored -> repair2 17/124 -> repair2i 18/124. Per condition
+(scored): raw1000 1/14 -> 1 -> 1; hybrid1000 6/38 -> 7 -> 7;
+code-pin 1/35 -> 4 -> 4; hybrid-pin 5/37 -> 5 -> 6.
+Headline denominators: hybrid-pin 5/40 -> 5/40 -> 6/40,
+code-pin 1/40 -> 4/40 -> 4/40 — the repair stage helps the
+code-pin condition more and narrows the strict gap; the
+5-vs-1 strict headline must not be quoted without the
+repair stage it was measured under. Paired-complete 13:
+strict raw 1, hybrid 2, code-pin 0, hybrid-pin 2;
+repair2 raw 1, hybrid 2, code-pin 2, hybrid-pin 2;
+repair2i hybrid-pin 3, others unchanged. Gold contact
+paired-13: code-pin 7, hybrid-pin 6, raw 5, hybrid 4.
+Claim scope: applies-rate improvement of the harness stage
+on existing generations; not a reader or pack improvement,
+and no resolved ranking (below).
+
+**Resolved under repair2i.** All 18 repair2i-applied rows
+evaluated (`cycle82_resolved.py`, FAIL_TO_PASS only,
+PASS_TO_PASS unchecked; 2 sympy rows env-infeasible,
+f2p=None): code-pin 2/3 evaluated, hybrid-pin 1/5,
+hybrid1000 2/7, raw1000 1/1. Newly applying rows: django-
+12155 code-pin and hybrid1000 both resolve (minus_only),
+scikit-learn-14710 code-pin does not (minus_subsequence),
+sympy-13877 hybrid-pin and sympy-20801 code-pin
+env-infeasible. Inside paired-complete 13 the only
+resolved row is raw1000 django-14493; no condition ranking
+is claimed at n=13 with 25 raw rows still missing.
+
+**Validator + retry contract (designed, generation
+quota-gated).** `cycle82_validator.py` codes every scored
+row: CONTEXT_NOT_FOUND 77, TARGET_MISSING 15, OK 18,
+NO_DIFF 8, CONTEXT_AMBIGUOUS 5, APPLY_FAIL 1 (of 124).
+Retry contract: same reader (gpt-oss-20b, reasoning_effort
+low, temperature 0), original prompt plus one mechanical
+feedback block naming the reason code and offending
+path/hunk, at most 2 retries, EMPTY retained, all attempts
+recorded; feedback contains no gold/test information.
+Exact-replacement output format (FILE/OLD/NEW/END, harness
+builds the diff) dry-run by converting existing diffs:
+12/124 would validate, worse than repair2i 18/124, because
+pure-addition hunks have no OLD anchor (NO_ANCHOR 33);
+whether a reader asked for that format quotes anchors
+better is a generation question. Both retry and format
+generation queue behind the auxiliary tier's quota (raw1000
+25 rows first, since paired completeness gates every
+resolved claim); minimum next generation is those 25 rows,
+then validator-retry on the paired-complete subset.
+
+**Java spi+callback+module gloss: adopted (29).**
+`cycle82_java_gloss.py`, self-authored, bounded scope as
+named (10+10+9). Sealed fresh42 0/8 -> 7/8 alone
+(precision 0.000 -> 0.191) and 0/8 -> 7/8 prod mix
+(0.000 -> 0.167; miss: CurrencyNameProvider), in-set flat
+23/24 alone (precision 0.131 -> 0.132) and 22/24 prod mix;
+production unchanged (15/16); removal exact. Adopted: Java
+patch 30,104 -> 30,133 facts, glossed 1,550 -> 1,579 of
+13,115. Claim scope: fresh42 targets inside the glossed
+scopes by construction, n=8; reader impact unpriced.
+
+**C icmp6 gloss: adopted bounded (85 of 124).**
+`cycle82_c_gloss.py`, self-authored. All form (124):
+fresh29 4/8 -> 8/8 alone/prod mix but in-set alone
+24/24 -> 23/24 (free/null-pointer query flips). Macro form
+(106) flips identically; struct (18) is flat at fresh29
+5/8; lower-case field macros (57) are the flip source
+(23/24); upper-case macro names (67) are flat at fresh29
+7/8. Adopted upper+struct (85): fresh29 4/8 -> 8/8 alone
+(precision 0.024 -> 0.076) and prod mix (0.023 -> 0.076),
+in-set flat 24/24 alone (0.206 -> 0.207) and 23/24 prod
+mix; production unchanged; removal exact. C patch
+13,483 -> 13,568 facts, glossed 2,813 -> 2,898 of 9,075;
+the 39 lower-case field macros remain unglossed. Claim
+scope as Java.
+
+**Seed title inheritance: priced, not adopted.**
+`BABELEA_SEED_TITLE_ALPHA=<f>` in `src/retrieve.rs`
+(code-shaped gated, default 0 = off) raises a defining
+purpose candidate (subject last component = capitalised
+title file stem) to alpha times the best other candidate
+score sharing its source title, before the pack floor.
+Alpha 0.65: sealed fresh43/c30/cpp23 and the fresh32
+diagnostic all identical to base (7/8, 8/8, 8/8, 6/8).
+Alpha 0.8: sealed sets still identical (reach and
+precision), fresh32 diagnostic 6/8 -> 7/8 alone
+(precision 0.127 -> 0.143) and prod mix, eight-patch mixes
+flat (alone 172, coding-mix 152, full-mix 153; production
+identical 15/16 / 0.981 / foreign 0/204, removal exact).
+Diagnostic-only gain with sealed and mix reach flat is the
+cycle-80 companion pattern; default stays off, toggle
+retained. The defining-fact band survives companion, gain,
+floor-exempt, purpose-score boost, and seed title
+inheritance forms; remaining named axis is alias-side
+(seed alias word overlap / stemming), sealed fresh first.
+
+**Eight-patch full mix, adopted forms** (207,718 facts
+with production, 186,852 coding): in-set alone 172/192
+(TS 24, DOM 22, Rust 19, Python 20, Go 16, Java 23,
+C++ 24, C 24), coding-mix 152/192, full-mix 153/192
+(TS 24, DOM 21, Rust 17, Python 17, Go 16, Java 21,
+C++ 20, C 17); production identical (15/16, 0.981,
+foreign 0/204); patch removal exact in every mix, final
+counts equal prod-only. Coding-mix tax stays 20. All
+patches remain available, not default co-ingest; default
+co-ingest, HTML/CSS MDN CC-BY-SA license, and Java/C++
+purpose-prose remain user decisions.
+
+**Invariants.** Test suite 127/127 (115+6+6) plus 12
+atomizer unit tests; probe (direct/bridge recall 1.000,
+paraphrase 0.833/1.000/1.000), Japanese gate (relevant
+30/30, leaks 0/24) and English production gate (leaks
+0/10) logs byte-identical to §12.81; production gold
+15/16 prod-only (0.991) and in the eight-patch full mix
+(0.981, foreign 0/204); patch removal exact in every mix.
+Corpus totals: eight-patch coding mix 186,852 facts,
+in-set alone 172/192, full-mix 153/192; common core 148
+topics / 671 facts; glossed C++ 958/5,029, Java
+1,579/13,115, C 2,898/9,075.
+
+**Next candidates**: (1) Finish raw1000 (25 rows) for
+paired-complete up to 33, then validator-retry generation
+on the paired subset and the cf_r450 freeze, in that quota
+order; resolved ranking only inside the completed paired
+set. (2) Exact-replacement format generation pricing if
+retry does not lift applies. (3) Gloss expansion (Java
+java.lang.foreign 14 bounded, java.time.format 8,
+javax.security.auth 8, java.nio.charset 7; C
+netinet/if_ether 112, sys/mtio 105, netinet/ip 104,
+icmp6 lower field macros 39, nameser remainder 128 /
+inttypes PTR 11 / scsi remainder 45 bounded; self-authored,
+sealed fresh per tranche); util/concurrent (172) and the
+Python duplicated-purpose surface need a form that
+survives pack-margin competition. (4) Coding-mix tax (20)
+and the defining-fact band: alias-side seed form next.
+(5) HTML/CSS license and default co-ingest decisions held.
+(6) Reader A/B at large on HotpotQA after quota reset
+(§12.20). (7) LongMemEval for supersession.

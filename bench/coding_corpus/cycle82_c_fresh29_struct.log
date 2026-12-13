@@ -1,0 +1,23 @@
+budget=500
+coding-c-musl-v1.2.5: 13501 statements, 246869 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=13501 active=13501 superseded=0 in 2.58s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 5/8 mean precision 0.031 owner precision 0.345 mean pack tokens 480 foreign facts 0/168 unrelated leaked 0/0
+  symptom: reach 5/8
+  MISS [symptom] pack=22 tok=500 Which C macro is the ICMPv6 message type for a destination unreachable error?
+  MISS [symptom] pack=22 tok=483 Which C macro is the neighbor discovery message type for a router advertisement?
+  MISS [symptom] pack=22 tok=487 Which C macro is the neighbor discovery message type for a neighbor solicitation?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.00s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=34367 active=34202 superseded=165 in 5.80s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 5/8 mean precision 0.030 owner precision 0.364 mean pack tokens 484 foreign facts 1/170 unrelated leaked 0/0
+  symptom: reach 5/8
+  MISS [symptom] pack=22 tok=497 Which C macro is the ICMPv6 message type for a destination unreachable error?
+  MISS [symptom] pack=22 tok=499 Which C macro is the neighbor discovery message type for a router advertisement?
+  MISS [symptom] pack=22 tok=493 Which C macro is the neighbor discovery message type for a neighbor solicitation?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=13501 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

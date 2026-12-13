@@ -1929,6 +1929,81 @@ pub fn candidates_for_query_params<T: Tokenizer>(
         }
     }
     scored.extend(bridge);
+    // Cycle 82 seed-side title inheritance pricing toggle
+    // (SPEC §12.82): the defining purpose fact of a glossed
+    // family sits at 0.45-0.49x top while member facts of the
+    // same owner pack; companion (gain/floor-exempt),
+    // purpose-score boost forms bought no sealed reach. This
+    // seed-side form raises a defining candidate (purpose
+    // predicate, subject last component = capitalised title
+    // file stem, the class-file convention of §12.80) to
+    // `BABELEA_SEED_TITLE_ALPHA` times the best other
+    // candidate score sharing its source title, before the
+    // pack floor and gain race see it, on code-shaped
+    // surfaces only. Default 0 = off.
+    let title_alpha: f64 = std::env::var("BABELEA_SEED_TITLE_ALPHA")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0.0);
+    if title_alpha > 0.0 && code_shaped_seeds(store, &scored) {
+        // Best and second-best score per title, so a defining
+        // fact never inherits from itself.
+        let mut best: std::collections::HashMap<String, (FactId, f64, f64)> =
+            std::collections::HashMap::new();
+        for (id, s) in &scored {
+            if let Some(title) = store
+                .get(*id)
+                .and_then(|f| f.source.title.clone())
+            {
+                let e = best.entry(title).or_insert((*id, 0.0, 0.0));
+                if *s > e.1 {
+                    e.2 = e.1;
+                    e.0 = *id;
+                    e.1 = *s;
+                } else if *s > e.2 {
+                    e.2 = *s;
+                }
+            }
+        }
+        for (id, score) in scored.iter_mut() {
+            let Some(f) = store.get(*id) else { continue };
+            let defining = f.predicate.as_deref().is_some_and(|p| {
+                p.split(' ').any(|w| w == "purpose")
+            }) && match (&f.subject, &f.source.title) {
+                (Some(subj), Some(title)) => {
+                    let stem = title
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(title)
+                        .split('.')
+                        .next()
+                        .unwrap_or("");
+                    stem.chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_uppercase())
+                        && subj.rsplit("::").next() == Some(stem)
+                }
+                _ => false,
+            };
+            if defining {
+                if let Some(title) = &f.source.title {
+                    if let Some((best_id, best_s, second_s)) =
+                        best.get(title)
+                    {
+                        let other = if *best_id == *id {
+                            *second_s
+                        } else {
+                            *best_s
+                        };
+                        let raised = title_alpha * other;
+                        if raised > *score {
+                            *score = raised;
+                        }
+                    }
+                }
+            }
+        }
+    }
     (scored, seed_count)
 }
 

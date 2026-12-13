@@ -1,0 +1,11 @@
+== validator reason codes (scored rows)
+babelea1000-code-pin {'CONTEXT_NOT_FOUND': 23, 'TARGET_MISSING': 6, 'OK': 4, 'CONTEXT_AMBIGUOUS': 1, 'NO_DIFF': 1}
+hybrid-pin1000 {'CONTEXT_NOT_FOUND': 24, 'OK': 6, 'TARGET_MISSING': 4, 'NO_DIFF': 2, 'CONTEXT_AMBIGUOUS': 1}
+hybrid1000 {'CONTEXT_NOT_FOUND': 24, 'OK': 7, 'NO_DIFF': 3, 'TARGET_MISSING': 3, 'CONTEXT_AMBIGUOUS': 1}
+raw1000 {'CONTEXT_NOT_FOUND': 6, 'TARGET_MISSING': 2, 'NO_DIFF': 2, 'CONTEXT_AMBIGUOUS': 2, 'OK': 1, 'APPLY_FAIL': 1}
+== exact-replacement conversion dry run (OLD='-' lines)
+babelea1000-code-pin {'CONTEXT_NOT_FOUND': 19, 'TARGET_MISSING': 6, 'NO_ANCHOR': 6, 'OK': 3, 'NO_DIFF': 1}
+hybrid-pin1000 {'CONTEXT_NOT_FOUND': 16, 'NO_ANCHOR': 11, 'TARGET_MISSING': 4, 'OK': 4, 'NO_DIFF': 2}
+hybrid1000 {'NO_ANCHOR': 13, 'CONTEXT_NOT_FOUND': 13, 'OK': 5, 'NO_DIFF': 3, 'TARGET_MISSING': 3, 'CONTEXT_AMBIGUOUS': 1}
+raw1000 {'CONTEXT_NOT_FOUND': 6, 'NO_ANCHOR': 3, 'TARGET_MISSING': 2, 'NO_DIFF': 2, 'CONTEXT_AMBIGUOUS': 1}
+parser synthetic check ok

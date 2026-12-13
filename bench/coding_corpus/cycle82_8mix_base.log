@@ -1,0 +1,284 @@
+budget=500
+coding-ts-es-v7.0.2: 6145 statements, 139836 statement tokens (o200k, titles excluded)
+coding-ts-dom-v7.0.2: 30229 statements, 633501 statement tokens (o200k, titles excluded)
+coding-rust-std-v1.100.1: 17739 statements, 340091 statement tokens (o200k, titles excluded)
+coding-python-stdlib-v3.12: 51417 statements, 1081572 statement tokens (o200k, titles excluded)
+coding-go-std-v1.27.5: 23270 statements, 527898 statement tokens (o200k, titles excluded)
+coding-java-std-v21-ga: 30133 statements, 643020 statement tokens (o200k, titles excluded)
+coding-cpp-stdlib-v20.1.0: 14351 statements, 299185 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5: 13568 statements, 248524 statement tokens (o200k, titles excluded)
+coding-ts-es-v7.0.2-only store: facts=6145 active=6145 superseded=0 in 1.09s
+coding-ts-es-v7.0.2 queries / coding-ts-es-v7.0.2-only: gold reach 24/24 mean precision 0.451 owner precision 0.596 mean pack tokens 321 foreign facts 0/247 unrelated leaked 0/4
+  named: reach 8/8
+  symptom: reach 8/8
+  constraint: reach 8/8
+coding-ts-dom-v7.0.2-only store: facts=30229 active=30229 superseded=0 in 7.29s
+coding-ts-dom-v7.0.2 queries / coding-ts-dom-v7.0.2-only: gold reach 22/24 mean precision 0.172 owner precision 0.246 mean pack tokens 416 foreign facts 0/317 unrelated leaked 1/4
+  named: reach 7/8
+  symptom: reach 7/8
+  constraint: reach 8/8
+  MISS [named] pack=4 tok=87 What does the once option of addEventListener do?
+  MISS [symptom] pack=12 tok=481 How can I run code after a delay of two seconds in the browser?
+  LEAK pack=14 tok=497 What is the capital of France?
+coding-rust-std-v1.100.1-only store: facts=17739 active=17739 superseded=0 in 1.37s
+coding-rust-std-v1.100.1 queries / coding-rust-std-v1.100.1-only: gold reach 19/24 mean precision 0.260 owner precision 0.436 mean pack tokens 402 foreign facts 0/256 unrelated leaked 0/4
+  named: reach 8/8
+  symptom: reach 3/8
+  constraint: reach 8/8
+  MISS [symptom] pack=11 tok=493 How do I convert a string to an integer in Rust?
+  MISS [symptom] pack=15 tok=488 How do I run code in another thread in Rust?
+  MISS [symptom] pack=7 tok=235 How can I share mutable data between threads safely in Rust?
+  MISS [symptom] pack=16 tok=498 How do I iterate over the characters of a string in Rust?
+  MISS [symptom] pack=10 tok=491 How do I provide a default value when an optional value is missing in Rust?
+coding-python-stdlib-v3.12-only store: facts=51417 active=51417 superseded=0 in 11.13s
+coding-python-stdlib-v3.12 queries / coding-python-stdlib-v3.12-only: gold reach 20/24 mean precision 0.118 owner precision 0.245 mean pack tokens 417 foreign facts 0/346 unrelated leaked 0/4
+  named: reach 8/8
+  symptom: reach 4/8
+  constraint: reach 8/8
+  MISS [symptom] pack=6 tok=362 How can I count how many times each word appears in a list?
+  MISS [symptom] pack=15 tok=491 How do I copy a file to another location in Python?
+  MISS [symptom] pack=16 tok=479 How do I get the current date and time in Python?
+  MISS [symptom] pack=19 tok=491 How do I generate a random integer between 1 and 10 inclusive?
+coding-go-std-v1.27.5-only store: facts=23270 active=23270 superseded=0 in 8.13s
+coding-go-std-v1.27.5 queries / coding-go-std-v1.27.5-only: gold reach 16/24 mean precision 0.094 owner precision 0.251 mean pack tokens 492 foreign facts 0/319 unrelated leaked 1/4
+  named: reach 8/8
+  symptom: reach 1/8
+  constraint: reach 7/8
+  MISS [symptom] pack=14 tok=485 How do I read an entire file into memory in Go?
+  MISS [symptom] pack=16 tok=497 How do I sort a slice of integers in Go?
+  MISS [symptom] pack=9 tok=496 How do I make an HTTP GET request in Go?
+  MISS [symptom] pack=19 tok=499 How do I split a string by commas in Go?
+  MISS [symptom] pack=17 tok=496 How do I pause execution for two seconds in Go?
+  MISS [symptom] pack=16 tok=500 How do I generate a random integer below 100 in Go?
+  MISS [symptom] pack=16 tok=500 How do I compute the SHA-256 hash of some bytes in Go?
+  MISS [constraint] pack=10 tok=493 What does errors.Is check about an error chain?
+  LEAK pack=12 tok=486 Who wrote the novel Pride and Prejudice?
+coding-java-std-v21-ga-only store: facts=30133 active=30133 superseded=0 in 9.74s
+coding-java-std-v21-ga queries / coding-java-std-v21-ga-only: gold reach 23/24 mean precision 0.132 owner precision 0.320 mean pack tokens 234 foreign facts 0/261 unrelated leaked 0/4
+  named: reach 8/8
+  symptom: reach 8/8
+  constraint: reach 7/8
+  MISS [constraint] pack=11 tok=240 Does ArrayList allow null elements in Java?
+coding-cpp-stdlib-v20.1.0-only store: facts=14351 active=14351 superseded=0 in 6.79s
+coding-cpp-stdlib-v20.1.0 queries / coding-cpp-stdlib-v20.1.0-only: gold reach 24/24 mean precision 0.404 owner precision 0.727 mean pack tokens 195 foreign facts 0/234 unrelated leaked 0/4
+  named: reach 8/8
+  symptom: reach 8/8
+  constraint: reach 8/8
+coding-c-musl-v1.2.5-only store: facts=13568 active=13568 superseded=0 in 3.67s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 24/24 mean precision 0.207 owner precision 0.038 mean pack tokens 322 foreign facts 0/350 unrelated leaked 0/4
+  named: reach 8/8
+  symptom: reach 8/8
+  constraint: reach 8/8
+coding-mix store: facts=186852 active=186852 superseded=0 in 47.62s
+coding-ts-es-v7.0.2 queries / coding-mix: gold reach 24/24 mean precision 0.210 owner precision 0.300 mean pack tokens 420 foreign facts 245/376 unrelated leaked 2/4
+  named: reach 8/8
+  symptom: reach 8/8
+  constraint: reach 8/8
+  LEAK pack=19 tok=491 What is the capital of France?
+  LEAK pack=16 tok=494 Who wrote the novel Pride and Prejudice?
+coding-ts-dom-v7.0.2 queries / coding-mix: gold reach 21/24 mean precision 0.168 owner precision 0.242 mean pack tokens 408 foreign facts 100/368 unrelated leaked 2/4
+  named: reach 7/8
+  symptom: reach 7/8
+  constraint: reach 7/8
+  MISS [named] pack=4 tok=134 What does the once option of addEventListener do?
+  MISS [symptom] pack=16 tok=489 How can I run code after a delay of two seconds in the browser?
+  MISS [constraint] pack=16 tok=497 Is the textContent property writable or read-only?
+  LEAK pack=19 tok=491 What is the capital of France?
+  LEAK pack=16 tok=494 Who wrote the novel Pride and Prejudice?
+coding-rust-std-v1.100.1 queries / coding-mix: gold reach 17/24 mean precision 0.185 owner precision 0.331 mean pack tokens 433 foreign facts 237/392 unrelated leaked 2/4
+  named: reach 8/8
+  symptom: reach 2/8
+  constraint: reach 7/8
+  MISS [symptom] pack=17 tok=493 How do I sort a list of numbers in Rust?
+  MISS [symptom] pack=19 tok=499 How do I convert a string to an integer in Rust?
+  MISS [symptom] pack=21 tok=491 How do I run code in another thread in Rust?
+  MISS [symptom] pack=16 tok=487 How can I share mutable data between threads safely in Rust?
+  MISS [symptom] pack=18 tok=490 How do I iterate over the characters of a string in Rust?
+  MISS [symptom] pack=16 tok=494 How do I provide a default value when an optional value is missing in Rust?
+  MISS [constraint] pack=17 tok=500 What does HashMap::get return for a missing key?
+  LEAK pack=19 tok=491 What is the capital of France?
+  LEAK pack=16 tok=494 Who wrote the novel Pride and Prejudice?
+coding-python-stdlib-v3.12 queries / coding-mix: gold reach 17/24 mean precision 0.080 owner precision 0.185 mean pack tokens 461 foreign facts 240/426 unrelated leaked 2/4
+  named: reach 7/8
+  symptom: reach 3/8
+  constraint: reach 7/8
+  MISS [named] pack=12 tok=487 What does json.loads do and what does it return?
+  MISS [symptom] pack=19 tok=494 How can I count how many times each word appears in a list?
+  MISS [symptom] pack=19 tok=493 How do I copy a file to another location in Python?
+  MISS [symptom] pack=18 tok=498 How do I get the current date and time in Python?
+  MISS [symptom] pack=20 tok=493 How can I find all email addresses in a text using a regular expression?
+  MISS [symptom] pack=14 tok=491 How do I generate a random integer between 1 and 10 inclusive?
+  MISS [constraint] pack=16 tok=492 What happens when str.index cannot find the substring?
+  LEAK pack=19 tok=491 What is the capital of France?
+  LEAK pack=16 tok=494 Who wrote the novel Pride and Prejudice?
+coding-go-std-v1.27.5 queries / coding-mix: gold reach 15/24 mean precision 0.064 owner precision 0.178 mean pack tokens 491 foreign facts 198/422 unrelated leaked 2/4
+  named: reach 7/8
+  symptom: reach 1/8
+  constraint: reach 7/8
+  MISS [named] pack=16 tok=497 How do I create a new error with errors.New?
+  MISS [symptom] pack=20 tok=500 How do I read an entire file into memory in Go?
+  MISS [symptom] pack=20 tok=499 How do I sort a slice of integers in Go?
+  MISS [symptom] pack=14 tok=497 How do I make an HTTP GET request in Go?
+  MISS [symptom] pack=20 tok=491 How do I split a string by commas in Go?
+  MISS [symptom] pack=20 tok=500 How do I pause execution for two seconds in Go?
+  MISS [symptom] pack=20 tok=493 How do I generate a random integer below 100 in Go?
+  MISS [symptom] pack=15 tok=489 How do I compute the SHA-256 hash of some bytes in Go?
+  MISS [constraint] pack=12 tok=498 What does errors.Is check about an error chain?
+  LEAK pack=19 tok=491 What is the capital of France?
+  LEAK pack=16 tok=494 Who wrote the novel Pride and Prejudice?
+coding-java-std-v21-ga queries / coding-mix: gold reach 20/24 mean precision 0.059 owner precision 0.180 mean pack tokens 473 foreign facts 316/466 unrelated leaked 3/4
+  named: reach 6/8
+  symptom: reach 8/8
+  constraint: reach 6/8
+  MISS [named] pack=16 tok=495 What does String.length return in Java?
+  MISS [named] pack=23 tok=493 How do I create an Optional with Optional.of in Java?
+  MISS [constraint] pack=16 tok=494 Can a HashMap use null as a key in Java?
+  MISS [constraint] pack=11 tok=240 Does ArrayList allow null elements in Java?
+  LEAK pack=19 tok=491 What is the capital of France?
+  LEAK pack=16 tok=494 Who wrote the novel Pride and Prejudice?
+  LEAK pack=16 tok=494 What is the chemical symbol for gold?
+coding-cpp-stdlib-v20.1.0 queries / coding-mix: gold reach 21/24 mean precision 0.199 owner precision 0.323 mean pack tokens 364 foreign facts 246/375 unrelated leaked 3/4
+  named: reach 6/8
+  symptom: reach 7/8
+  constraint: reach 8/8
+  MISS [named] pack=3 tok=83 What does std::thread::join do in C++?
+  MISS [named] pack=6 tok=129 What does std::optional::value return in C++?
+  MISS [symptom] pack=16 tok=495 How can I find a particular value inside a sequence in C++?
+  LEAK pack=19 tok=491 What is the capital of France?
+  LEAK pack=16 tok=494 Who wrote the novel Pride and Prejudice?
+  LEAK pack=16 tok=494 What is the chemical symbol for gold?
+coding-c-musl-v1.2.5 queries / coding-mix: gold reach 17/24 mean precision 0.099 owner precision 0.005 mean pack tokens 482 foreign facts 395/440 unrelated leaked 3/4
+  named: reach 7/8
+  symptom: reach 5/8
+  constraint: reach 5/8
+  MISS [named] pack=16 tok=496 What does exit do in C?
+  MISS [symptom] pack=20 tok=500 How can I print formatted text to the console in C?
+  MISS [symptom] pack=18 tok=499 How do I find the length of a string in C?
+  MISS [symptom] pack=17 tok=498 How can I open a file for reading in C?
+  MISS [constraint] pack=19 tok=487 What does malloc return when allocation fails in C?
+  MISS [constraint] pack=14 tok=456 Does free accept a null pointer in C?
+  MISS [constraint] pack=10 tok=491 Is the result of rand guaranteed to be evenly distributed in C?
+  LEAK pack=19 tok=491 What is the capital of France?
+  LEAK pack=16 tok=494 Who wrote the novel Pride and Prejudice?
+  LEAK pack=16 tok=494 What is the chemical symbol for gold?
+prod-only store: facts=20866 active=20701 superseded=165 in 0.99s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=207718 active=207553 superseded=165 in 54.99s
+coding-ts-es-v7.0.2 queries / full-mix: gold reach 24/24 mean precision 0.215 owner precision 0.305 mean pack tokens 421 foreign facts 248/377 unrelated leaked 2/4
+  named: reach 8/8
+  symptom: reach 8/8
+  constraint: reach 8/8
+  LEAK pack=17 tok=266 What is the capital of France?
+  LEAK pack=18 tok=498 Who wrote the novel Pride and Prejudice?
+coding-ts-dom-v7.0.2 queries / full-mix: gold reach 21/24 mean precision 0.169 owner precision 0.246 mean pack tokens 407 foreign facts 111/372 unrelated leaked 2/4
+  named: reach 7/8
+  symptom: reach 7/8
+  constraint: reach 7/8
+  MISS [named] pack=4 tok=134 What does the once option of addEventListener do?
+  MISS [symptom] pack=16 tok=489 How can I run code after a delay of two seconds in the browser?
+  MISS [constraint] pack=16 tok=497 Is the textContent property writable or read-only?
+  LEAK pack=17 tok=266 What is the capital of France?
+  LEAK pack=18 tok=498 Who wrote the novel Pride and Prejudice?
+coding-rust-std-v1.100.1 queries / full-mix: gold reach 17/24 mean precision 0.207 owner precision 0.366 mean pack tokens 418 foreign facts 224/380 unrelated leaked 2/4
+  named: reach 8/8
+  symptom: reach 2/8
+  constraint: reach 7/8
+  MISS [symptom] pack=17 tok=493 How do I sort a list of numbers in Rust?
+  MISS [symptom] pack=19 tok=499 How do I convert a string to an integer in Rust?
+  MISS [symptom] pack=21 tok=491 How do I run code in another thread in Rust?
+  MISS [symptom] pack=16 tok=487 How can I share mutable data between threads safely in Rust?
+  MISS [symptom] pack=18 tok=492 How do I iterate over the characters of a string in Rust?
+  MISS [symptom] pack=16 tok=494 How do I provide a default value when an optional value is missing in Rust?
+  MISS [constraint] pack=16 tok=487 What does HashMap::get return for a missing key?
+  LEAK pack=17 tok=266 What is the capital of France?
+  LEAK pack=18 tok=498 Who wrote the novel Pride and Prejudice?
+coding-python-stdlib-v3.12 queries / full-mix: gold reach 17/24 mean precision 0.080 owner precision 0.191 mean pack tokens 460 foreign facts 245/425 unrelated leaked 2/4
+  named: reach 7/8
+  symptom: reach 3/8
+  constraint: reach 7/8
+  MISS [named] pack=12 tok=487 What does json.loads do and what does it return?
+  MISS [symptom] pack=19 tok=494 How can I count how many times each word appears in a list?
+  MISS [symptom] pack=19 tok=493 How do I copy a file to another location in Python?
+  MISS [symptom] pack=18 tok=490 How do I get the current date and time in Python?
+  MISS [symptom] pack=20 tok=493 How can I find all email addresses in a text using a regular expression?
+  MISS [symptom] pack=14 tok=491 How do I generate a random integer between 1 and 10 inclusive?
+  MISS [constraint] pack=16 tok=496 What happens when str.index cannot find the substring?
+  LEAK pack=17 tok=266 What is the capital of France?
+  LEAK pack=18 tok=498 Who wrote the novel Pride and Prejudice?
+coding-go-std-v1.27.5 queries / full-mix: gold reach 16/24 mean precision 0.066 owner precision 0.181 mean pack tokens 491 foreign facts 196/421 unrelated leaked 2/4
+  named: reach 8/8
+  symptom: reach 1/8
+  constraint: reach 7/8
+  MISS [symptom] pack=20 tok=500 How do I read an entire file into memory in Go?
+  MISS [symptom] pack=20 tok=495 How do I sort a slice of integers in Go?
+  MISS [symptom] pack=13 tok=489 How do I make an HTTP GET request in Go?
+  MISS [symptom] pack=20 tok=491 How do I split a string by commas in Go?
+  MISS [symptom] pack=20 tok=499 How do I pause execution for two seconds in Go?
+  MISS [symptom] pack=20 tok=500 How do I generate a random integer below 100 in Go?
+  MISS [symptom] pack=15 tok=489 How do I compute the SHA-256 hash of some bytes in Go?
+  MISS [constraint] pack=12 tok=498 What does errors.Is check about an error chain?
+  LEAK pack=17 tok=266 What is the capital of France?
+  LEAK pack=18 tok=498 Who wrote the novel Pride and Prejudice?
+coding-java-std-v21-ga queries / full-mix: gold reach 21/24 mean precision 0.063 owner precision 0.181 mean pack tokens 474 foreign facts 322/474 unrelated leaked 3/4
+  named: reach 7/8
+  symptom: reach 8/8
+  constraint: reach 6/8
+  MISS [named] pack=17 tok=497 What does String.length return in Java?
+  MISS [constraint] pack=16 tok=494 Can a HashMap use null as a key in Java?
+  MISS [constraint] pack=11 tok=240 Does ArrayList allow null elements in Java?
+  LEAK pack=17 tok=266 What is the capital of France?
+  LEAK pack=18 tok=498 Who wrote the novel Pride and Prejudice?
+  LEAK pack=18 tok=499 What is the chemical symbol for gold?
+coding-cpp-stdlib-v20.1.0 queries / full-mix: gold reach 20/24 mean precision 0.188 owner precision 0.312 mean pack tokens 367 foreign facts 250/379 unrelated leaked 3/4
+  named: reach 5/8
+  symptom: reach 7/8
+  constraint: reach 8/8
+  MISS [named] pack=16 tok=499 What does std::string::size return in C++?
+  MISS [named] pack=3 tok=83 What does std::thread::join do in C++?
+  MISS [named] pack=6 tok=129 What does std::optional::value return in C++?
+  MISS [symptom] pack=16 tok=495 How can I find a particular value inside a sequence in C++?
+  LEAK pack=17 tok=266 What is the capital of France?
+  LEAK pack=18 tok=498 Who wrote the novel Pride and Prejudice?
+  LEAK pack=18 tok=499 What is the chemical symbol for gold?
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 17/24 mean precision 0.099 owner precision 0.005 mean pack tokens 482 foreign facts 401/446 unrelated leaked 3/4
+  named: reach 7/8
+  symptom: reach 5/8
+  constraint: reach 5/8
+  MISS [named] pack=16 tok=496 What does exit do in C?
+  MISS [symptom] pack=20 tok=500 How can I print formatted text to the console in C?
+  MISS [symptom] pack=18 tok=499 How do I find the length of a string in C?
+  MISS [symptom] pack=17 tok=498 How can I open a file for reading in C?
+  MISS [constraint] pack=19 tok=487 What does malloc return when allocation fails in C?
+  MISS [constraint] pack=14 tok=456 Does free accept a null pointer in C?
+  MISS [constraint] pack=10 tok=491 Is the result of rand guaranteed to be evenly distributed in C?
+  LEAK pack=17 tok=266 What is the capital of France?
+  LEAK pack=18 tok=498 Who wrote the novel Pride and Prejudice?
+  LEAK pack=18 tok=499 What is the chemical symbol for gold?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.981 owner precision 0.981 mean pack tokens 149 foreign facts 0/204 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=13568 facts=194150 active=193985
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.981 owner precision 0.981 mean pack tokens 149 foreign facts 0/203 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-cpp-stdlib-v20.1.0): removed=14351 facts=179799 active=179634
+PROD queries / after coding-cpp-stdlib-v20.1.0 removal: gold reach 15/16 mean precision 0.981 owner precision 0.981 mean pack tokens 148 foreign facts 0/203 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-java-std-v21-ga): removed=30133 facts=149666 active=149501
+PROD queries / after coding-java-std-v21-ga removal: gold reach 15/16 mean precision 0.981 owner precision 0.981 mean pack tokens 148 foreign facts 0/202 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-go-std-v1.27.5): removed=23270 facts=126396 active=126231
+PROD queries / after coding-go-std-v1.27.5 removal: gold reach 15/16 mean precision 0.982 owner precision 0.982 mean pack tokens 148 foreign facts 0/203 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-python-stdlib-v3.12): removed=51417 facts=74979 active=74814
+PROD queries / after coding-python-stdlib-v3.12 removal: gold reach 15/16 mean precision 0.985 owner precision 0.985 mean pack tokens 146 foreign facts 0/200 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-rust-std-v1.100.1): removed=17739 facts=57240 active=57075
+PROD queries / after coding-rust-std-v1.100.1 removal: gold reach 15/16 mean precision 0.985 owner precision 0.985 mean pack tokens 146 foreign facts 0/200 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-ts-dom-v7.0.2): removed=30229 facts=27011 active=26846
+PROD queries / after coding-ts-dom-v7.0.2 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 151 foreign facts 0/205 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-ts-es-v7.0.2): removed=6145 facts=20866 active=20701
+PROD queries / after coding-ts-es-v7.0.2 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)
