@@ -1,0 +1,8 @@
+symptom	Which Java provider class creates file system instances for a scheme?	java.nio.file.spi::FileSystemProvider
+symptom	Which Java class probes a file to guess its content type?	java.nio.file.spi::FileTypeDetector
+symptom	Which Java interface generates pseudorandom numbers with streams of values?	java.util.random::RandomGenerator
+symptom	Which Java class looks up random generator algorithms by name?	java.util.random::RandomGeneratorFactory
+symptom	Which Java factory creates client sockets?	javax.net::SocketFactory
+symptom	Which Java factory creates listening server sockets?	javax.net::ServerSocketFactory
+symptom	Which Java class represents an X.500 distinguished name principal?	javax.security.auth.x500::X500Principal
+symptom	Which Java provider class supplies character set implementations?	java.nio.charset.spi::CharsetProvider

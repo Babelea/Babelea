@@ -1,0 +1,8 @@
+symptom	Which C function sends a device specific control request to a file descriptor?	sys::ioctl::ioctl
+symptom	Which C macro is the ioctl request to get interface flags?	sys::ioctl::SIOCGIFFLAGS
+symptom	Which C macro is the ioctl request to set interface flags?	sys::ioctl::SIOCSIFFLAGS
+symptom	Which C macro is the ioctl request to get the interface hardware address?	sys::ioctl::SIOCGIFHWADDR
+symptom	Which C macro is the ioctl request to get the interface mtu?	sys::ioctl::SIOCGIFMTU
+symptom	Which C macro is the ioctl request to add a routing table entry?	sys::ioctl::SIOCADDRT
+symptom	Which C macro is the line discipline number for ppp?	sys::ioctl::N_PPP
+symptom	Which C macro is the ioctl request to get the arp cache entry?	sys::ioctl::SIOCGARP

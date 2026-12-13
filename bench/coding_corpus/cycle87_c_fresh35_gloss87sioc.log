@@ -1,0 +1,21 @@
+budget=500
+coding-c-musl-v1.2.5: 14042 statements, 259430 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=14042 active=14042 superseded=0 in 6.49s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 6/8 mean precision 0.038 owner precision 0.746 mean pack tokens 480 foreign facts 0/166 unrelated leaked 0/0
+  symptom: reach 6/8
+  MISS [symptom] pack=23 tok=498 Which C function sends a device specific control request to a file descriptor?
+  MISS [symptom] pack=22 tok=490 Which C macro is the line discipline number for ppp?
+prod-only store: facts=20866 active=20701 superseded=165 in 3.98s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=34908 active=34743 superseded=165 in 7.13s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 6/8 mean precision 0.037 owner precision 0.746 mean pack tokens 485 foreign facts 0/170 unrelated leaked 0/0
+  symptom: reach 6/8
+  MISS [symptom] pack=24 tok=493 Which C function sends a device specific control request to a file descriptor?
+  MISS [symptom] pack=23 tok=499 Which C macro is the line discipline number for ppp?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 154 foreign facts 0/210 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=14042 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)
