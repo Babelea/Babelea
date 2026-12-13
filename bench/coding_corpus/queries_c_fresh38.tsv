@@ -1,0 +1,8 @@
+symptom	Which C macro is the dns response code meaning the queried domain name does not exist?	arpa::nameser::NXDOMAIN
+symptom	Which C macro is the dns response code for a server failure when processing the query?	arpa::nameser::SERVFAIL
+symptom	Which C macro is the dns record type for mail exchange servers of a domain?	arpa::nameser::T_MX
+symptom	Which C macro is the dns record type holding an ipv6 host address?	arpa::nameser::T_AAAA
+symptom	Which C macro is the dns record type for a canonical name alias to another domain?	arpa::nameser::T_CNAME
+symptom	Which C macro is the dns record type marking the start of authority for a zone?	arpa::nameser::T_SOA
+symptom	Which C macro is the dns record type carrying arbitrary text strings?	arpa::nameser::T_TXT
+symptom	Which C macro is the dns opcode for a standard query?	arpa::nameser::QUERY

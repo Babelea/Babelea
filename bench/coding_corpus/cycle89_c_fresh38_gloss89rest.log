@@ -1,0 +1,27 @@
+budget=500
+coding-c-musl-v1.2.5: 14302 statements, 265200 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=14302 active=14302 superseded=0 in 1.77s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 3/8 mean precision 0.054 owner precision 0.889 mean pack tokens 365 foreign facts 0/130 unrelated leaked 0/0
+  symptom: reach 3/8
+  MISS [symptom] pack=21 tok=483 Which C macro is the dns record type for mail exchange servers of a domain?
+  MISS [symptom] pack=22 tok=488 Which C macro is the dns record type holding an ipv6 host address?
+  MISS [symptom] pack=22 tok=491 Which C macro is the dns record type for a canonical name alias to another domain?
+  MISS [symptom] pack=22 tok=500 Which C macro is the dns record type marking the start of authority for a zone?
+  MISS [symptom] pack=21 tok=484 Which C macro is the dns record type carrying arbitrary text strings?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.40s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=35168 active=35003 superseded=165 in 3.46s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 3/8 mean precision 0.048 owner precision 0.893 mean pack tokens 373 foreign facts 0/131 unrelated leaked 0/0
+  symptom: reach 3/8
+  MISS [symptom] pack=21 tok=493 Which C macro is the dns record type for mail exchange servers of a domain?
+  MISS [symptom] pack=22 tok=495 Which C macro is the dns record type holding an ipv6 host address?
+  MISS [symptom] pack=22 tok=491 Which C macro is the dns record type for a canonical name alias to another domain?
+  MISS [symptom] pack=22 tok=498 Which C macro is the dns record type marking the start of authority for a zone?
+  MISS [symptom] pack=20 tok=487 Which C macro is the dns record type carrying arbitrary text strings?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 154 foreign facts 0/210 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=14302 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

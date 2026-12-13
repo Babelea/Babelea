@@ -1,0 +1,8 @@
+symptom	Which C macro is the ptrace request a child uses to declare its parent may trace it?	sys::ptrace::PTRACE_TRACEME
+symptom	Which C macro is the ptrace request to attach to and trace a running process?	sys::ptrace::PTRACE_ATTACH
+symptom	Which C macro is the ptrace request to restart a stopped traced process?	sys::ptrace::PTRACE_CONT
+symptom	Which C macro is the ptrace request to execute one instruction then stop again?	sys::ptrace::PTRACE_SINGLESTEP
+symptom	Which C macro is the ptrace request to read a word from the traced process data memory?	sys::ptrace::PTRACE_PEEKDATA
+symptom	Which C macro is the ptrace request to write a word into the traced process data memory?	sys::ptrace::PTRACE_POKEDATA
+symptom	Which C macro is the ptrace request to restart and stop at the next system call entry or exit?	sys::ptrace::PTRACE_SYSCALL
+symptom	Which C macro is the ptrace request to detach from a traced process and let it run freely?	sys::ptrace::PTRACE_DETACH
