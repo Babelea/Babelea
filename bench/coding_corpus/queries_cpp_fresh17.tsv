@@ -1,0 +1,8 @@
+symptom	Which C++ class template is a double ended queue container with insertion at both ends?	std::deque
+symptom	Which C++ class template is a doubly linked list container?	std::list
+symptom	Which C++ class template is an ordered container of unique keys?	std::set
+symptom	Which C++ class template is a first in first out container adaptor?	std::queue
+symptom	Which C++ class template is a last in first out container adaptor?	std::stack
+symptom	Which C++ class is a mutual exclusion lock for protecting shared data between threads?	std::mutex
+symptom	Which C++ class template provides lock free atomic operations on a value?	std::atomic
+symptom	Which C++ class template is a fixed size contiguous array container?	std::array

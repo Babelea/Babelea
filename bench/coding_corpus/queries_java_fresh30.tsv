@@ -1,0 +1,8 @@
+symptom	Which Java channel reads and writes a file with a position and memory mapping?	java.nio.channels::FileChannel
+symptom	Which Java class multiplexes selectable channels for readiness events?	java.nio.channels::Selector
+symptom	Which Java channel sends and receives UDP datagram packets?	java.nio.channels::DatagramChannel
+symptom	Which Java class is a unidirectional pipe with a source and sink channel?	java.nio.channels::Pipe
+symptom	Which Java class encrypts and decrypts data with a cryptographic algorithm?	javax.crypto::Cipher
+symptom	Which Java class computes a message authentication code with a secret key?	javax.crypto::Mac
+symptom	Which Java class generates secret keys for a symmetric algorithm?	javax.crypto::KeyGenerator
+symptom	Which Java class wraps a serializable object encrypted with a cipher?	javax.crypto::SealedObject

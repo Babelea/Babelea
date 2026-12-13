@@ -1,0 +1,25 @@
+budget=500
+coding-c-musl-v1.2.5: 12823 statements, 233199 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=12823 active=12823 superseded=0 in 1.41s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 4/8 mean precision 0.032 owner precision 0.629 mean pack tokens 497 foreign facts 0/149 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=18 tok=490 Which C macro is the printf format specifier for a signed 64-bit integer in decimal?
+  MISS [symptom] pack=18 tok=500 Which C macro is the printf format specifier for an unsigned integer holding a pointer value?
+  MISS [symptom] pack=18 tok=497 Which C macro is the printf format specifier for the fastest signed 16-bit type in lowercase hexadecimal?
+  MISS [symptom] pack=18 tok=500 Which C macro is the printf format specifier for a signed 8-bit integer in octal?
+prod-only store: facts=20866 active=20701 superseded=165 in 0.96s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=33689 active=33524 superseded=165 in 2.18s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 4/8 mean precision 0.038 owner precision 0.617 mean pack tokens 490 foreign facts 15/154 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=18 tok=490 Which C macro is the printf format specifier for a signed 64-bit integer in decimal?
+  MISS [symptom] pack=17 tok=479 Which C macro is the printf format specifier for an unsigned integer holding a pointer value?
+  MISS [symptom] pack=22 tok=499 Which C macro is the printf format specifier for the fastest signed 16-bit type in lowercase hexadecimal?
+  MISS [symptom] pack=18 tok=493 Which C macro is the printf format specifier for a signed 8-bit integer in octal?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 154 foreign facts 0/210 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=12823 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

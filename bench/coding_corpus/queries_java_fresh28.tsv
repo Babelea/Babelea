@@ -1,0 +1,8 @@
+symptom	Which Java class is a resizable array deque usable as both a stack and a queue?	java.util::ArrayDeque
+symptom	Which Java class is a growable vector of bits for compact boolean flags?	java.util::BitSet
+symptom	Which Java interface imposes a custom ordering on objects for sorting?	java.util::Comparator
+symptom	Which Java map implementation is specialized for enum keys?	java.util::EnumMap
+symptom	Which Java map uses reference equality instead of equals for its keys?	java.util::IdentityHashMap
+symptom	Which Java queue orders elements so the least element comes first?	java.util::PriorityQueue
+symptom	Which Java class builds a joined string with a delimiter prefix and suffix?	java.util::StringJoiner
+symptom	Which Java map removes entries when its keys are only weakly reachable?	java.util::WeakHashMap

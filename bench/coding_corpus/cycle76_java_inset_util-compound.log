@@ -1,0 +1,27 @@
+budget=500
+coding-java-std-v21-ga: 29930 statements, 639153 statement tokens (o200k, titles excluded)
+coding-java-std-v21-ga-only store: facts=29930 active=29930 superseded=0 in 8.59s
+coding-java-std-v21-ga queries / coding-java-std-v21-ga-only: gold reach 21/24 mean precision 0.146 owner precision 0.320 mean pack tokens 282 foreign facts 0/320 unrelated leaked 0/4
+  named: reach 8/8
+  symptom: reach 7/8
+  constraint: reach 6/8
+  MISS [symptom] pack=20 tok=452 How do I sort a list of numbers in Java?
+  MISS [constraint] pack=23 tok=439 What happens when Optional.get is called on an empty Optional in Java?
+  MISS [constraint] pack=13 tok=275 Does ArrayList allow null elements in Java?
+prod-only store: facts=20866 active=20701 superseded=165 in 2.14s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=50796 active=50631 superseded=165 in 8.56s
+coding-java-std-v21-ga queries / full-mix: gold reach 22/24 mean precision 0.116 owner precision 0.240 mean pack tokens 292 foreign facts 153/423 unrelated leaked 1/4
+  named: reach 8/8
+  symptom: reach 7/8
+  constraint: reach 7/8
+  MISS [symptom] pack=8 tok=118 How do I sort a list of numbers in Java?
+  MISS [constraint] pack=13 tok=275 Does ArrayList allow null elements in Java?
+  LEAK pack=16 tok=258 What is the capital of France?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.982 owner precision 0.982 mean pack tokens 147 foreign facts 0/201 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-java-std-v21-ga): removed=29930 facts=20866 active=20701
+PROD queries / after coding-java-std-v21-ga removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

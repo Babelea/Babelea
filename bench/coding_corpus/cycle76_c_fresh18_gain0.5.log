@@ -1,0 +1,17 @@
+budget=500
+coding-c-musl-v1.2.5: 12896 statements, 235350 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=12896 active=12896 superseded=0 in 1.21s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 8/8 mean precision 0.101 owner precision 0.763 mean pack tokens 394 foreign facts 0/139 unrelated leaked 0/0
+  symptom: reach 8/8
+prod-only store: facts=20866 active=20701 superseded=165 in 1.24s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 152 foreign facts 0/211 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=131 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=33762 active=33597 superseded=165 in 2.21s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 8/8 mean precision 0.083 owner precision 0.693 mean pack tokens 395 foreign facts 11/146 unrelated leaked 0/0
+  symptom: reach 8/8
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 152 foreign facts 0/210 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=131 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=12896 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 152 foreign facts 0/211 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=131 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)
