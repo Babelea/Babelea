@@ -1,0 +1,25 @@
+budget=500
+coding-java-std-v21-ga: 30190 statements, 644097 statement tokens (o200k, titles excluded)
+coding-java-std-v21-ga-only store: facts=30190 active=30190 superseded=0 in 10.50s
+coding-java-std-v21-ga queries / coding-java-std-v21-ga-only: gold reach 4/8 mean precision 0.028 owner precision 0.069 mean pack tokens 366 foreign facts 0/134 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=9 tok=194 Which Java class provides selector and channel implementations for a platform?
+  MISS [symptom] pack=19 tok=473 Which Java class provides asynchronous channel group implementations?
+  MISS [symptom] pack=23 tok=480 Which Java abstract class implements a selector for multiplexed channel readiness?
+  MISS [symptom] pack=8 tok=174 Which Java class provides time zone rules lookup by zone id?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.03s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=51056 active=50891 superseded=165 in 13.77s
+coding-java-std-v21-ga queries / full-mix: gold reach 4/8 mean precision 0.028 owner precision 0.081 mean pack tokens 395 foreign facts 3/146 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=23 tok=476 Which Java class provides selector and channel implementations for a platform?
+  MISS [symptom] pack=19 tok=473 Which Java class provides asynchronous channel group implementations?
+  MISS [symptom] pack=23 tok=489 Which Java abstract class implements a selector for multiplexed channel readiness?
+  MISS [symptom] pack=7 tok=139 Which Java class provides time zone rules lookup by zone id?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.982 owner precision 0.982 mean pack tokens 147 foreign facts 0/201 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-java-std-v21-ga): removed=30190 facts=20866 active=20701
+PROD queries / after coding-java-std-v21-ga removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

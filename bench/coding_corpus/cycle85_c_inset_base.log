@@ -1,0 +1,23 @@
+budget=500
+coding-c-musl-v1.2.5: 13785 statements, 253505 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=13785 active=13785 superseded=0 in 3.03s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 24/24 mean precision 0.224 owner precision 0.070 mean pack tokens 333 foreign facts 0/360 unrelated leaked 0/4
+  named: reach 8/8
+  symptom: reach 8/8
+  constraint: reach 8/8
+prod-only store: facts=20866 active=20701 superseded=165 in 2.42s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=34651 active=34486 superseded=165 in 5.60s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 23/24 mean precision 0.212 owner precision 0.036 mean pack tokens 323 foreign facts 56/382 unrelated leaked 1/4
+  named: reach 8/8
+  symptom: reach 8/8
+  constraint: reach 7/8
+  MISS [constraint] pack=12 tok=302 Does free accept a null pointer in C?
+  LEAK pack=18 tok=288 What is the capital of France?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=13785 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

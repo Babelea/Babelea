@@ -13977,3 +13977,154 @@ alias-side seed form next. (5) HTML/CSS license and
 default co-ingest decisions held. (6) Reader A/B at large
 on HotpotQA after quota reset (§12.20). (7) LongMemEval
 for supersession.
+
+### 12.85 Cycle 85: partial-hunk salvage priced and rejected (applies 28 -> 33/130 hypothetical, resolved 0/5 F2P-only), validator-retry generation queued behind raw1000 on the Pi (watcher, sha-checked), Java spi+zone gloss adopted (17, fresh46 4/8 -> 7/8 after anchored factory wording, in-set flat), C netinet/ip gloss adopted (104, fresh33 0/8 -> 8/8, in-set flat), patch A/B auxiliary 142/160 unchanged (2026-12-13)
+
+Roadmap: §12.84 next candidates with the 2026-12-13 15:37 JST
+SWE-first priority. Sealed fresh sets before any variant was
+built (sha256 in `cycle85_fresh_seal.log`):
+`queries_java_fresh46.tsv`, `queries_c_fresh33.tsv`. Bench
+additions: the query sets, `cycle85_audit.py` + log,
+`cycle85_java_gloss.py`, `cycle85_c_gloss.py`, cycle-85
+pricing/invariant logs and scripts, the adopted Java/C
+patches, and on the SWE side `cycle85_diag.py` + log,
+`cycle85_salvage.py` (+ log and results), and
+`cycle85_retry_queue.sh`. No push.
+
+**Patch A/B auxiliary tier.** 142/160 rows, unchanged this
+cycle (raw1000 22 answered of which 2 EMPTY retained, gold
+contact 10/20 scored, strict 4/20; scored 130 total; the Pi
+runner is alive, was not restarted, and remains in 429
+patient sleep on raw1000 — TPD quota still exhausted, about
+one row per 13 minutes; the current row, xarray-6992, has
+also returned tool_use_failed 400 three times interleaved
+with 429 sleeps, so under the runner contract a fourth
+non-429 error records it EMPTY and generation moves on), so
+the cf_r450 freeze was again not launched. Missing
+generation is exactly raw1000 18 rows; paired-complete stays
+18 and can rise to at most 33 when raw1000 completes (EMPTY
+rows in other conditions cap it). Headline unchanged and
+complete: paired n=40, raw applies 0/40 vs 0/40, strict
+5/40 vs 1/40, gold contact 26/40 vs 24/40 (hybrid-pin vs
+code-pin). Paired-18 repair4 unchanged: raw 5, hybrid 5,
+code-pin 3, hybrid-pin 5; strict raw 3, hybrid 2, code-pin
+0, hybrid-pin 3; gold contact code-pin 10, hybrid-pin 9,
+raw 8, hybrid 7; resolved inside paired-18 raw 2, others 1
+each (FAIL_TO_PASS only). No resolved ranking claimed. No
+gold/test material ingested.
+
+**Validator-retry generation: queued, not started.** The
+frozen 54 retry prompts (paired-18 repair4 failures,
+sha256 `037d90b9...` in `cycle84_retry_prep.log`) were
+transferred to the Pi and sha-verified there, and
+`cycle85_retry_queue.sh` was launched as a watcher
+(2026-12-13 17:43 JST): it waits for the raw1000 runner to
+exit, requires exactly 160 result rows and the frozen
+prompts sha256, then launches the retry generation with the
+identical reader contract (gpt-oss-20b, reasoning_effort
+low, temperature 0, patient 429 sleep, EMPTY retained, all
+attempts recorded). It never runs concurrently with raw, so
+there is no quota competition; if raw ends short of 160
+rows it logs and does not launch. Generation order is now
+mechanically raw 18 rows -> validator-retry 54 rows ->
+exact-replacement only if retry does not lift applies ->
+cf_r450. The retry subset remains the paired-18 freeze even
+if paired-complete grows as raw finishes; before/after will
+be reported on that subset (applies, reason-code transitions,
+gold contact, resolved), with any newer paired rows priced
+separately.
+
+**Partial-hunk salvage: priced, not adopted.** Diagnosis of
+the 102 repair4-failing scored rows at their repair4 stuck
+state (`cycle85_diag.py`) for shapes the cycle-84 censuses
+did not cover: fuzzy-one-line (all-but-one old line exact,
+differing line difflib ratio >= 0.8, unique window) 0,
+multiset-window permutation 0, already-applied hunk 0,
+basename-unique retarget 0, stuck-all-hunks-locate 0,
+no_diff refusals 8, noop-only 3. The only new shape is
+partial salvage: 5 rows where >=1 hunk old-side locates
+uniquely and >=1 hunk is not_found (all same-file:
+django-11211 hybrid-pin, django-16560 code-pin/hybrid-pin/
+raw, matplotlib-21568 raw). Dropping the failing hunks
+(kept hunks byte-identical, strict + `git apply --check`)
+would lift applies 28/130 -> 33/130 scored and paired-18
+repair4 raw 5 -> 6, hybrid 5, code-pin 3 -> 4, hybrid-pin
+5 -> 7. But salvage is not meaning-preserving (the kept
+subset is reader-authored, the patch is incomplete), and
+resolved pricing (`cycle85_salvage.py`, FAIL_TO_PASS only,
+PASS_TO_PASS unchecked) gives 0/5 env-ok rows resolving —
+applies inflation without resolved gain, plus PASS_TO_PASS
+risk from partial changes. Not adopted as a harness stage;
+repair4 remains the applies headline. Claim scope: on
+existing generations; a future salvage form would need
+resolved evidence, not applies alone.
+
+**Java spi+zone gloss: adopted (17).**
+`cycle85_java_gloss.py`, self-authored, bounded scope as
+named (java.nio.channels.spi 6, java.text.spi 6,
+java.time.zone 5). First wording: sealed fresh46 4/8 -> 6/8
+alone (precision 0.028 -> 0.066) and prod mix, missing
+exactly SelectorProvider and AsynchronousChannelProvider —
+generic "service provider" vocabulary competing across spi
+subjects; spi form (12) 5/8, zone form (5) 5/8, in-set flat
+23/24 alone and 22/24 prod mix in every form. Anchored
+factory wording for the two channel providers: fresh46
+4/8 -> 7/8 alone (precision 0.078) and 7/8 prod mix
+(0.112), in-set flat 23/24 alone (0.133) and 22/24 prod
+mix; production unchanged (15/16); removal exact. Adopted:
+Java patch 30,190 -> 30,207 facts, glossed 1,636 -> 1,653
+of 13,115. Claim scope: fresh46 targets inside the glossed
+scope by construction, n=8; reader impact unpriced.
+
+**C netinet/ip gloss: adopted (104).** `cycle85_c_gloss.py`,
+self-authored. Sealed fresh33 0/8 -> 8/8 alone (precision
+0.000 -> 0.048) and prod mix (0.000 -> 0.052), in-set flat
+24/24 alone (0.224 -> 0.221) and 23/24 prod mix; opt form
+(39) fresh33 2/8, tos form (49) 2/8, core form (16) 4/8
+with in-set alone 23/24 (core alone flips one, the full
+form is flat); production unchanged; removal exact. C
+patch 13,785 -> 13,889 facts, glossed 3,115 -> 3,219 of
+9,075. Claim scope as Java.
+
+**Eight-patch full mix, adopted forms** (208,113 facts
+with production, 187,247 coding): in-set alone 172/192
+(TS 24, DOM 22, Rust 19, Python 20, Go 16, Java 23,
+C++ 24, C 24), coding-mix 153/192, full-mix 153/192
+(TS 24, DOM 21, Rust 17, Python 17, Go 16, Java 21,
+C++ 20, C 17); production identical (15/16, 0.981, foreign
+0/204); patch removal exact in every mix, final counts
+equal prod-only. Coding-mix tax 19. All patches remain
+available, not default co-ingest; default co-ingest,
+HTML/CSS MDN CC-BY-SA license, and Java/C++ purpose-prose
+remain user decisions.
+
+**Invariants.** Test suite 127/127 (115+6+6) plus 12
+atomizer unit tests; probe (direct/bridge recall 1.000,
+paraphrase 0.833/1.000/1.000), Japanese gate (relevant
+30/30, leaks 0/24) and English production gate (leaks
+0/10) logs byte-identical to §12.84; production gold
+15/16 prod-only (0.991) and in the eight-patch full mix
+(0.981, foreign 0/204); patch removal exact in every mix.
+Corpus totals: eight-patch coding mix 187,247 facts,
+in-set alone 172/192, full-mix 153/192; common core 148
+topics / 671 facts; glossed C++ 958/5,029, Java
+1,653/13,115, C 3,219/9,075.
+
+**Next candidates**: (1) raw1000 18 rows finish (paired-
+complete up to 33), then the queued validator-retry
+generation (54 rows, ~221k tokens, watcher-launched) and
+the cf_r450 freeze, in that quota order; resolved ranking
+only inside the completed paired set. (2) Exact-replacement
+format generation (54 frozen prompts) if retry does not
+lift applies. (3) Gloss expansion (Java java.math 4,
+java.util.regex 4, javax.crypto.interfaces 4,
+java.lang.runtime 3, java.net.spi 3, java.nio 3; C
+netinet/ip_icmp 99, sys/ioctl 92, net/if_arp 89, nameser
+remainder 128 bounded; self-authored, sealed fresh per
+tranche); util/concurrent (172) and the Python
+duplicated-purpose surface need a form that survives
+pack-margin competition. (4) Coding-mix tax (19) and the
+defining-fact band: alias-side seed form next. (5)
+HTML/CSS license and default co-ingest decisions held.
+(6) Reader A/B at large on HotpotQA after quota reset
+(§12.20). (7) LongMemEval for supersession.
