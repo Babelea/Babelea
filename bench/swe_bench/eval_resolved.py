@@ -93,8 +93,14 @@ def apply_patch(dest, diff):
 
 def run_f2p(inst, dest, python, f2p):
     repo = inst["repo"]
+    # src-layout repos (flask): package lives under dest/src,
+    # without it imports fail and F2P records a spurious fail
+    # (found cycle 91, SPEC 12.91).
+    pypath = str(dest)
+    if (dest / "src").is_dir():
+        pypath = f"{dest}:{dest}/src"
     env = {"PATH": "/usr/bin:/bin:/usr/local/bin",
-           "PYTHONPATH": str(dest), "PYTHONDONTWRITEBYTECODE": "1",
+           "PYTHONPATH": pypath, "PYTHONDONTWRITEBYTECODE": "1",
            "HOME": str(TMP)}
     if repo == "django/django":
         labels = []
@@ -119,8 +125,12 @@ def run_f2p(inst, dest, python, f2p):
                f"sys.exit(0 if sympy.test({files!r}, verbose=False) else 1)"]
         cwd = dest
     else:
+        # Era filterwarnings=error configs turn Python-3.12
+        # DeprecationWarnings (pytest/pkgutil) into collection
+        # errors; suppress that class only (cycle 91, flask).
         cmd = [str(python), "-m", "pytest", "-q", "-p", "no:cacheprovider",
-               "--no-header"] + f2p
+               "--no-header", "-W", "ignore::DeprecationWarning",
+               "-o", "filterwarnings="] + f2p
         cwd = dest
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd,

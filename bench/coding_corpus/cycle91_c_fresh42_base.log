@@ -1,0 +1,33 @@
+budget=500
+coding-c-musl-v1.2.5: 14621 statements, 271803 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=14621 active=14621 superseded=0 in 2.60s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 0/8 mean precision 0.000 owner precision 0.000 mean pack tokens 396 foreign facts 0/151 unrelated leaked 0/0
+  symptom: reach 0/8
+  MISS [symptom] pack=23 tok=499 Which C ioctl command pushes a module onto a STREAMS stream?
+  MISS [symptom] pack=14 tok=305 Which C ioctl command pops the top module off a STREAMS stream?
+  MISS [symptom] pack=23 tok=493 Which C ioctl command flushes the read and write queues of a stream?
+  MISS [symptom] pack=10 tok=206 Which C ioctl command sends a file descriptor through a STREAMS pipe?
+  MISS [symptom] pack=28 tok=498 Which C function tests whether a file descriptor is a STREAMS stream?
+  MISS [symptom] pack=23 tok=500 Which C structure describes a buffer for stream getmsg and putmsg data?
+  MISS [symptom] pack=22 tok=490 Which C macro flushes both the read queue and the write queue of a stream?
+  MISS [symptom] pack=8 tok=181 Which C macro is the signal event for a high priority message arriving on a stream?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.16s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=35487 active=35322 superseded=165 in 5.41s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 0/8 mean precision 0.000 owner precision 0.000 mean pack tokens 405 foreign facts 1/154 unrelated leaked 0/0
+  symptom: reach 0/8
+  MISS [symptom] pack=23 tok=499 Which C ioctl command pushes a module onto a STREAMS stream?
+  MISS [symptom] pack=13 tok=277 Which C ioctl command pops the top module off a STREAMS stream?
+  MISS [symptom] pack=23 tok=497 Which C ioctl command flushes the read and write queues of a stream?
+  MISS [symptom] pack=12 tok=249 Which C ioctl command sends a file descriptor through a STREAMS pipe?
+  MISS [symptom] pack=28 tok=500 Which C function tests whether a file descriptor is a STREAMS stream?
+  MISS [symptom] pack=21 tok=484 Which C structure describes a buffer for stream getmsg and putmsg data?
+  MISS [symptom] pack=23 tok=500 Which C macro flushes both the read queue and the write queue of a stream?
+  MISS [symptom] pack=11 tok=233 Which C macro is the signal event for a high priority message arriving on a stream?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 154 foreign facts 0/210 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=14621 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

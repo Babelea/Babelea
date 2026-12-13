@@ -1,0 +1,1 @@
+{"id": "pallets__flask-5014", "condition": "raw1000", "repo": "pallets/flask", "version": "2.3", "env_ok": true, "model_patch_applies": true, "test_patch_applies": true, "f2p_pass": true, "shapes": ["minus_only"], "strict_applied": false, "note": ""}

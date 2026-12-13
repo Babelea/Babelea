@@ -1,0 +1,25 @@
+budget=500
+coding-c-musl-v1.2.5: 14665 statements, 272615 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=14665 active=14665 superseded=0 in 3.85s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 4/8 mean precision 0.058 owner precision 0.638 mean pack tokens 179 foreign facts 0/68 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=2 tok=39 Which C ioctl command pushes a module onto a STREAMS stream?
+  MISS [symptom] pack=2 tok=39 Which C ioctl command pops the top module off a STREAMS stream?
+  MISS [symptom] pack=16 tok=346 Which C ioctl command flushes the read and write queues of a stream?
+  MISS [symptom] pack=2 tok=39 Which C ioctl command sends a file descriptor through a STREAMS pipe?
+prod-only store: facts=20866 active=20701 superseded=165 in 3.60s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=35531 active=35366 superseded=165 in 7.74s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 4/8 mean precision 0.036 owner precision 0.476 mean pack tokens 219 foreign facts 1/84 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=2 tok=39 Which C ioctl command pushes a module onto a STREAMS stream?
+  MISS [symptom] pack=3 tok=49 Which C ioctl command pops the top module off a STREAMS stream?
+  MISS [symptom] pack=16 tok=351 Which C ioctl command flushes the read and write queues of a stream?
+  MISS [symptom] pack=2 tok=39 Which C ioctl command sends a file descriptor through a STREAMS pipe?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 154 foreign facts 0/210 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=14665 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

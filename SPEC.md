@@ -14744,3 +14744,146 @@ band: alias-side seed form next. (5) HTML/CSS license and
 default co-ingest decisions held. (6) Reader A/B at large
 on HotpotQA after quota reset (§12.20). (7) LongMemEval
 for supersession.
+
+### 12.91 Cycle 91: patch A/B auxiliary 149 -> 151/160 (django-11292 + flask-5014 answered, paired-complete 22 -> 24, raw repair4 6 -> 7 paired, flask-5014 raw F2P pass + P2P 59/59 = official-resolved venv raw 2 vs 1/1/1, no ranking claimed), C stropts gloss adopted (73, fresh42 0/8 -> 8/8, in-set flat), C sys/fanotify gloss adopted (69, fresh43 3/8 -> 8/8 alone, in-set flat; coding-mix/full-mix flat) (2026-12-13)
+
+Roadmap: §12.90 next candidates with the 2026-12-13 15:37 JST
+SWE-first priority. Sealed fresh sets before any variant was
+built (sha256 in `cycle91_fresh_seal.log`):
+`queries_c_fresh42.tsv`, `queries_c_fresh43.tsv`. Bench
+additions: the query sets, `cycle91_audit.py` + log,
+`cycle91_c_stropts_gloss.py`, `cycle91_c_fanotify_gloss.py`,
+cycle-91 pricing/invariant logs and scripts, the adopted C
+patch, and on the SWE side `cycle91_score.py` (+ log and
+results), `cycle91_resolved.py` (+ log and results),
+`cycle91_p2p.py` (+ log and results), the two new raw1000
+rows, and two general `eval_resolved.py` harness fixes
+(below). No push.
+
+**Patch A/B auxiliary tier: two new answered rows.** 149 ->
+151/160 rows: checked on the Pi between 21:08 and 21:32 JST,
+the runner (alive since 2026-12-11, not restarted) stayed in
+429 patient sleep (TPD quota exhausted, about one row per
+12-18 minutes) but closed django__django-11292 raw1000 and
+pallets__flask-5014 raw1000 as answered; the next row
+django__django-15732 raw1000 is in 429 patient sleep. The
+validator-retry watcher (`cycle85_retry_queue.sh`, alive
+since 17:43 JST) has not started generation (no retry results
+file on the Pi), so validator-retry and exact-replacement
+remain unstarted and the cf_r450 freeze was again not
+launched (quota order: raw 9 rows, then retry, then
+cf_r450). Raw1000 stands at 31 answered of which 5 EMPTY
+retained, gold contact 15/26 scored, strict 5/26, repair4
+8/26; scored 136 total; 9 raw rows still missing;
+paired-complete 24, at most 33 when raw1000 completes.
+Headline unchanged and complete: paired n=40, raw applies
+0/40 vs 0/40, strict 5/40 vs 1/40, gold contact 26/40 vs
+24/40 (hybrid-pin vs code-pin). Both new rows touch gold
+files and both fail strict (context_not_found); the
+django-11292 row also fails repair4, the flask-5014 row
+passes repair4 (minus_only shape). `cycle91_score.py`
+recomputed every scored row with the frozen cycle-83/84
+repair functions; the repair4 results differ from §12.90 by
+exactly the two new rows. Paired-24 (same instance set,
+EMPTY retained): strict raw 4, hybrid 2, code-pin 0,
+hybrid-pin 3; repair4 raw 7, hybrid 5, code-pin 3,
+hybrid-pin 5 (30/136 scored overall); gold contact code-pin
+14, hybrid-pin 14, raw 13, hybrid 12. Raw (unrepaired)
+applies is 0 in every condition. No gold/test material
+ingested; gold contact uses scoring-side diff-header file
+paths only.
+
+**New F2P/P2P evaluation: flask-5014 raw resolved (venv).**
+The new repair4 row was evaluated scoring-side
+(`cycle91_resolved.py`, test patch read only after
+generation): model patch and test patch apply, FAIL_TO_PASS
+passes. PASS_TO_PASS with baseline comparison
+(`cycle91_p2p.py`): model 59/59, baseline (test patch only)
+59/59, so official-definition resolved (F2P + P2P with
+baseline comparison, venv environment, not the official
+Docker harness) inside paired-24 is now raw 2
+(django-12155, flask-5014), hybrid 1, code-pin 1,
+hybrid-pin 1. A one-instance gap at n=24 is not a ranking;
+no condition ranking claimed. Getting the first flask
+evaluation to run exposed three environment faults, fixed
+generally, none touching reader conditions: (1)
+`eval_resolved.py` PYTHONPATH now includes `dest/src` for
+src-layout repos (flask imports failed before); (2) the
+pytest invocation suppresses DeprecationWarning only, so
+era filterwarnings=error configs do not turn Python-3.12 /
+pytest deprecations into collection errors; (3) the flask
+venv (not in git) is pinned to pytest<8 and era deps
+(werkzeug 2.3.7 etc.), since pytest 8 removed
+monkeypatch.notset that the flask 2.3 conftest uses. The
+first two fixes are in `eval_resolved.py`; previously
+recorded F2P results were not re-run.
+
+**C stropts gloss: adopted (73).**
+`cycle91_c_stropts_gloss.py`, self-authored. Sealed fresh42
+0/8 -> 8/8 alone (precision 0.000 -> 0.155) and prod mix
+(0/8 -> 8/8, 0.000 -> 0.115); cmd form (29 I_* STREAMS
+ioctl commands) 4/8, rest form (44 flush/signal/read-mode
+macros, strbuf-family structs, ioctl/isastream) 4/8 alone —
+a clean partition of the fresh set; in-set flat 24/24 alone
+(0.246 -> 0.252) and 23/24 prod mix; production unchanged
+(15/16); removal exact. Claim scope: fresh42 targets inside
+the glossed scope by construction, n=8; reader impact
+unpriced.
+
+**C sys/fanotify gloss: adopted (69).**
+`cycle91_c_fanotify_gloss.py`, self-authored, chained on the
+adopted stropts form. Sealed fresh43 3/8 -> 8/8 alone
+(precision 0.082 -> 0.113) and prod mix (3/8 -> 8/8,
+0.082 -> 0.102); ev form (22 FAN_* event masks) 5/8 alone,
+rest form (47 mark/init/report flags, permission responses,
+event structs, fanotify_init/mark) 6/8 alone and 5/8 prod
+mix; in-set flat 24/24 alone (0.252 -> 0.251) and 23/24
+prod mix; production unchanged; removal exact. C patch
+14,621 -> 14,763 facts, glossed 3,951 -> 4,093 of 9,075.
+Claim scope as above.
+
+**Eight-patch full mix, adopted forms** (209,018 facts
+with production, 188,152 coding): in-set alone 172/192
+(TS 24, DOM 22, Rust 19, Python 20, Go 16, Java 23,
+C++ 24, C 24), coding-mix 152/192, full-mix 153/192
+(TS 24, DOM 21, Rust 17, Python 17, Go 16, Java 21,
+C++ 20, C 17); production identical (15/16, 0.981, foreign
+0/204); patch removal exact in every mix, final counts
+equal prod-only. Coding-mix and full-mix are flat again
+(152 -> 152, 153 -> 153, per-language full-mix identical),
+so both tranches are adopted under the stricter criterion
+without a recorded flip. Coding-mix tax 20. All patches
+remain available, not default co-ingest; default co-ingest,
+HTML/CSS MDN CC-BY-SA license, and Java/C++ purpose-prose
+remain user decisions.
+
+**Invariants.** Test suite 127/127 (115+6+6) plus 12
+atomizer unit tests; probe (direct/bridge recall 1.000,
+paraphrase 0.833/1.000/1.000), Japanese gate (relevant
+30/30, leaks 0/24) and English production gate (leaks
+0/10) logs byte-identical to §12.90; production gold
+15/16 prod-only (0.991) and in the eight-patch full mix
+(0.981, foreign 0/204); patch removal exact in every mix.
+Corpus totals: eight-patch coding mix 188,152 facts,
+in-set alone 172/192, full-mix 153/192; common core 148
+topics / 671 facts; glossed C++ 958/5,029, Java
+1,684/13,115, C 4,093/9,075.
+
+**Next candidates**: (1) raw1000 9 rows finish (paired-
+complete up to 33), then the queued validator-retry
+generation (54 rows, ~221k tokens, watcher-launched) and
+the cf_r450 freeze, in that quota order; resolved ranking
+only inside the completed paired set, official definition
+(F2P + P2P with baseline comparison) where the environment
+allows. (2) Exact-replacement format generation (54 frozen
+prompts) if retry does not lift applies. (3) Gloss
+expansion (C stdlib 66, resolv 65, stdio 65, scsi/sg 63,
+stdint 61; Java class level only java.util 110 and
+java.util.concurrent 62, which with the Python
+duplicated-purpose surface need a form that survives
+pack-margin competition; self-authored, sealed fresh per
+tranche). (4) Coding-mix tax (20) and the defining-fact
+band: alias-side seed form next. (5) HTML/CSS license and
+default co-ingest decisions held. (6) Reader A/B at large
+on HotpotQA after quota reset (§12.20). (7) LongMemEval
+for supersession.
