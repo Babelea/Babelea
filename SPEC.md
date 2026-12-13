@@ -15791,3 +15791,44 @@ concurrent 62 pack-margin form). (4) Coding-mix tax (21),
 alias-side seed form. (5) HTML/CSS license and default
 co-ingest held. (6) HotpotQA reader A/B at large after
 quota reset. (7) LongMemEval for supersession.
+
+### 12.104 Cycle 104: C threads + dirent gloss adopted; validator-retry 4/54 (2026-12-14)
+
+**SWE patch A/B.** Validator-retry 4/54 rows, quota-bound,
+untouched this cycle. Paired-complete 31 stands. No ranking
+claim.
+
+**C threads gloss: adopted (33).**
+`cycle104_c_threads_gloss.py`, self-authored. Sealed fresh68
+alone 0/8 -> 8/8 all form (precision 0.000 -> 0.243);
+thrd form 4/8, rest form 4/8; in-set 24/24 alone
+(precision 0.242 -> 0.242).
+
+**C dirent gloss: adopted (29), chained on threads
+all.** `cycle104_c_dirent_gloss.py`, self-authored. Sealed
+fresh69 alone 0/8 -> 8/8 all form (precision 0.000 ->
+0.176); types form 4/8, rest form 4/8; in-set 24/24 alone
+(precision 0.242 -> 0.242 cumulative). C patch 15,967 ->
+16,029 facts, glossed 5,297 -> 5,359 of 9,075. Claim scope
+as before.
+
+**Eight-patch full mix, adopted forms** (210,284 facts
+with production, 189,418 coding): in-set alone 172/192,
+coding-mix 151/192, full-mix 153/192; production
+identical (15/16, 0.981, foreign 0/204); patch removal
+exact. Coding-mix tax 21. Default co-ingest, HTML/CSS
+license, Java/C++ purpose-prose remain user decisions.
+
+**Invariants.** Test suite 127/127 plus 12 atomizer unit
+tests; probe/gate logs byte-identical to cycle 103; patch
+removal exact.
+
+**Next candidates**: (1) validator-retry 54 complete ->
+paired strict resolved recompute; then cf_r450.
+(2) Exact-replacement if retry does not lift applies.
+(3) Gloss expansion (C float 28, sys/inotify 28, spawn 27,
+sys/ttydefaults 27; elf 2,615 separate; Java java.util 110 /
+concurrent 62 pack-margin form). (4) Coding-mix tax (21),
+alias-side seed form. (5) HTML/CSS license and default
+co-ingest held. (6) HotpotQA reader A/B at large after
+quota reset. (7) LongMemEval for supersession.

@@ -1,0 +1,25 @@
+budget=500
+coding-c-musl-v1.2.5: 16013 statements, 300429 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=16013 active=16013 superseded=0 in 1.54s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 4/8 mean precision 0.114 owner precision 0.413 mean pack tokens 262 foreign facts 0/102 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=21 tok=426 Which C function opens a directory stream from an existing file descriptor?
+  MISS [symptom] pack=9 tok=192 Which C function collects selected directory entries into a sorted allocated array?
+  MISS [symptom] pack=23 tok=500 Which C comparison function sorts directory entries in natural version number order?
+  MISS [symptom] pack=24 tok=486 Which C function returns the file descriptor associated with an open directory stream?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.14s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=36879 active=36714 superseded=165 in 2.67s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 4/8 mean precision 0.115 owner precision 0.410 mean pack tokens 267 foreign facts 2/104 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=24 tok=499 Which C function opens a directory stream from an existing file descriptor?
+  MISS [symptom] pack=9 tok=192 Which C function collects selected directory entries into a sorted allocated array?
+  MISS [symptom] pack=23 tok=485 Which C comparison function sorts directory entries in natural version number order?
+  MISS [symptom] pack=24 tok=483 Which C function returns the file descriptor associated with an open directory stream?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=16013 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

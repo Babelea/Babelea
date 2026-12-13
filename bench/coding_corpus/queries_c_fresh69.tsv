@@ -1,0 +1,8 @@
+symptom	Which C directory entry type code marks a symbolic link?	dirent::DT_LNK
+symptom	Which C directory entry type code marks a regular file?	dirent::DT_REG
+symptom	Which C macro converts a file mode type into a directory entry type code?	dirent::IFTODT
+symptom	Which C opaque type represents an open directory stream?	dirent::DIR
+symptom	Which C function opens a directory stream from an existing file descriptor?	dirent::fdopendir
+symptom	Which C function collects selected directory entries into a sorted allocated array?	dirent::scandir
+symptom	Which C comparison function sorts directory entries in natural version number order?	dirent::versionsort
+symptom	Which C function returns the file descriptor associated with an open directory stream?	dirent::dirfd

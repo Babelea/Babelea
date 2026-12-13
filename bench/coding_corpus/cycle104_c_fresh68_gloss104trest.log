@@ -1,0 +1,25 @@
+budget=500
+coding-c-musl-v1.2.5: 15989 statements, 299987 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=15989 active=15989 superseded=0 in 2.20s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 4/8 mean precision 0.186 owner precision 0.327 mean pack tokens 203 foreign facts 0/80 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=11 tok=228 Which C function starts a new thread running a given function with an argument?
+  MISS [symptom] pack=6 tok=137 Which C function waits for a thread to finish and collects its result value?
+  MISS [symptom] pack=24 tok=481 Which C function suspends the calling thread for a requested duration?
+  MISS [symptom] pack=7 tok=146 Which C storage specifier gives each thread its own separate copy of a variable?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.50s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=36855 active=36690 superseded=165 in 3.56s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 4/8 mean precision 0.186 owner precision 0.341 mean pack tokens 210 foreign facts 0/82 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=12 tok=263 Which C function starts a new thread running a given function with an argument?
+  MISS [symptom] pack=6 tok=137 Which C function waits for a thread to finish and collects its result value?
+  MISS [symptom] pack=25 tok=500 Which C function suspends the calling thread for a requested duration?
+  MISS [symptom] pack=7 tok=146 Which C storage specifier gives each thread its own separate copy of a variable?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=15989 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

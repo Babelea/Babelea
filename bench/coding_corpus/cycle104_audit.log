@@ -1,0 +1,29 @@
+== C subjects without purpose, by header (top 12) ==
+elf: 2615
+threads: 33
+dirent: 29
+float: 28
+sys/inotify: 28
+spawn: 27
+sys/ttydefaults: 27
+arpa/ftp: 26
+fmtmsg: 26
+tar: 25
+net/ethernet: 24
+netinet/igmp: 24
+c subjects total=9075 glossed=5297
+-- threads (33), by kind: {'macro': 3, 'function': 24, 'type': 3, 'function-like': 1, 'function-pointer': 2}
+threads::ONCE_FLAG_INIT threads::TSS_DTOR_ITERATIONS threads::call_once threads::cnd_broadcast threads::cnd_destroy threads::cnd_init threads::cnd_signal threads::cnd_timedwait threads::cnd_wait threads::mtx_destroy threads::mtx_init threads::mtx_lock threads::mtx_timedlock threads::mtx_trylock threads::mtx_unlock threads::once_flag threads::thrd_create threads::thrd_current threads::thrd_detach threads::thrd_equal threads::thrd_exit threads::thrd_join threads::thrd_sleep threads::thrd_start_t threads::thrd_t threads::thrd_yield threads::thread_local threads::tss_create threads::tss_delete threads::tss_dtor_t threads::tss_get threads::tss_set threads::tss_t
+-- dirent (29), by kind: {'type': 1, 'function-like': 2, 'macro': 19, 'function': 7}
+dirent::DIR dirent::DTTOIF dirent::DT_BLK dirent::DT_CHR dirent::DT_DIR dirent::DT_FIFO dirent::DT_LNK dirent::DT_REG dirent::DT_SOCK dirent::DT_UNKNOWN dirent::DT_WHT dirent::IFTODT dirent::alphasort dirent::alphasort64 dirent::d_fileno dirent::dirent64 dirent::dirfd dirent::fdopendir dirent::getdents dirent::getdents64 dirent::ino64_t dirent::off64_t dirent::readdir64 dirent::readdir64_r dirent::readdir_r dirent::scandir dirent::scandir64 dirent::versionsort dirent::versionsort64
+-- float (28), by kind: {'macro': 28}
+float::DBL_DECIMAL_DIG float::DBL_DIG float::DBL_EPSILON float::DBL_HAS_SUBNORM float::DBL_MANT_DIG float::DBL_MAX float::DBL_MAX_10_EXP float::DBL_MAX_EXP float::DBL_MIN float::DBL_MIN_10_EXP float::DBL_MIN_EXP float::DBL_TRUE_MIN float::FLT_DECIMAL_DIG float::FLT_DIG float::FLT_EPSILON float::FLT_HAS_SUBNORM float::FLT_MANT_DIG float::FLT_MAX float::FLT_MAX_10_EXP float::FLT_MAX_EXP float::FLT_MIN float::FLT_MIN_10_EXP float::FLT_MIN_EXP float::FLT_RADIX float::FLT_ROUNDS float::FLT_TRUE_MIN float::LDBL_DECIMAL_DIG float::LDBL_HAS_SUBNORM
+-- sys/inotify (28), by kind: {'macro': 27, 'struct': 1}
+sys::inotify::IN_ACCESS sys::inotify::IN_ALL_EVENTS sys::inotify::IN_ATTRIB sys::inotify::IN_CLOEXEC sys::inotify::IN_CLOSE sys::inotify::IN_CLOSE_NOWRITE sys::inotify::IN_CLOSE_WRITE sys::inotify::IN_CREATE sys::inotify::IN_DELETE sys::inotify::IN_DELETE_SELF sys::inotify::IN_DONT_FOLLOW sys::inotify::IN_EXCL_UNLINK sys::inotify::IN_IGNORED sys::inotify::IN_ISDIR sys::inotify::IN_MASK_ADD sys::inotify::IN_MASK_CREATE sys::inotify::IN_MODIFY sys::inotify::IN_MOVE sys::inotify::IN_MOVED_FROM sys::inotify::IN_MOVED_TO sys::inotify::IN_MOVE_SELF sys::inotify::IN_NONBLOCK sys::inotify::IN_ONESHOT sys::inotify::IN_ONLYDIR sys::inotify::IN_OPEN sys::inotify::IN_Q_OVERFLOW sys::inotify::IN_UNMOUNT sys::inotify::inotify_event
+-- spawn (27), by kind: {'macro': 8, 'function': 16, 'type': 2, 'struct': 1}
+spawn::POSIX_SPAWN_RESETIDS spawn::POSIX_SPAWN_SETPGROUP spawn::POSIX_SPAWN_SETSCHEDPARAM spawn::POSIX_SPAWN_SETSCHEDULER spawn::POSIX_SPAWN_SETSID spawn::POSIX_SPAWN_SETSIGDEF spawn::POSIX_SPAWN_SETSIGMASK spawn::POSIX_SPAWN_USEVFORK spawn::posix_spawn_file_actions_addchdir_np spawn::posix_spawn_file_actions_addfchdir_np spawn::posix_spawn_file_actions_t spawn::posix_spawnattr_destroy spawn::posix_spawnattr_getflags spawn::posix_spawnattr_getpgroup spawn::posix_spawnattr_getschedparam spawn::posix_spawnattr_getschedpolicy spawn::posix_spawnattr_getsigdefault spawn::posix_spawnattr_getsigmask spawn::posix_spawnattr_init spawn::posix_spawnattr_setflags spawn::posix_spawnattr_setpgroup spawn::posix_spawnattr_setschedparam spawn::posix_spawnattr_setschedpolicy spawn::posix_spawnattr_setsigdefault spawn::posix_spawnattr_setsigmask spawn::posix_spawnattr_t spawn::sched_param
+
+== Java class-level without purpose, by package (top 12) ==
+java.util: 110
+java.util.concurrent: 62
+java class-level total=1184 glossed=1012

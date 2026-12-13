@@ -1,0 +1,8 @@
+symptom	Which C function starts a new thread running a given function with an argument?	threads::thrd_create
+symptom	Which C function waits for a thread to finish and collects its result value?	threads::thrd_join
+symptom	Which C function suspends the calling thread for a requested duration?	threads::thrd_sleep
+symptom	Which C storage specifier gives each thread its own separate copy of a variable?	threads::thread_local
+symptom	Which C function tries to lock a mutex without blocking if it is already held?	threads::mtx_trylock
+symptom	Which C function wakes all threads waiting on a condition variable?	threads::cnd_broadcast
+symptom	Which C function reads the calling thread value stored under a thread specific key?	threads::tss_get
+symptom	Which C function runs an initialization function exactly once across all threads?	threads::call_once
