@@ -1,0 +1,23 @@
+budget=500
+coding-c-musl-v1.2.5: 15651 statements, 292311 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=15651 active=15651 superseded=0 in 6.91s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 5/8 mean precision 0.065 owner precision 0.817 mean pack tokens 370 foreign facts 0/132 unrelated leaked 0/0
+  symptom: reach 5/8
+  MISS [symptom] pack=7 tok=154 Which SCSI status says an error occurred and sense data can be fetched?
+  MISS [symptom] pack=22 tok=488 Which SCSI sense key says the medium changed or the device was reset?
+  MISS [symptom] pack=13 tok=284 Which SCSI sense key says a command parameter was invalid?
+prod-only store: facts=20866 active=20701 superseded=165 in 3.31s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=36517 active=36352 superseded=165 in 5.52s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 5/8 mean precision 0.047 owner precision 0.872 mean pack tokens 372 foreign facts 0/134 unrelated leaked 0/0
+  symptom: reach 5/8
+  MISS [symptom] pack=7 tok=154 Which SCSI status says an error occurred and sense data can be fetched?
+  MISS [symptom] pack=22 tok=490 Which SCSI sense key says the medium changed or the device was reset?
+  MISS [symptom] pack=11 tok=238 Which SCSI sense key says a command parameter was invalid?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=15651 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

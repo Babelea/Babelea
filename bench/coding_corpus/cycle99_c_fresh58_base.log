@@ -1,0 +1,29 @@
+budget=500
+coding-c-musl-v1.2.5: 15583 statements, 290865 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=15583 active=15583 superseded=0 in 5.20s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 2/8 mean precision 0.011 owner precision 0.284 mean pack tokens 423 foreign facts 0/155 unrelated leaked 0/0
+  symptom: reach 2/8
+  MISS [symptom] pack=18 tok=417 Which C resource limit caps how many open file descriptors a process may hold?
+  MISS [symptom] pack=22 tok=485 Which C value means a resource limit has no limit at all?
+  MISS [symptom] pack=22 tok=487 Which C function reports processor time and page fault statistics for a process?
+  MISS [symptom] pack=7 tok=158 Which C usage selector covers terminated child processes that were waited for?
+  MISS [symptom] pack=24 tok=491 Which C function reads or sets the resource limits of another process given its identifier?
+  MISS [symptom] pack=18 tok=363 Which C function reads the scheduling priority of a process or process group?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.79s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=36449 active=36284 superseded=165 in 4.17s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 2/8 mean precision 0.011 owner precision 0.257 mean pack tokens 428 foreign facts 5/160 unrelated leaked 0/0
+  symptom: reach 2/8
+  MISS [symptom] pack=19 tok=434 Which C resource limit caps how many open file descriptors a process may hold?
+  MISS [symptom] pack=22 tok=489 Which C value means a resource limit has no limit at all?
+  MISS [symptom] pack=23 tok=499 Which C function reports processor time and page fault statistics for a process?
+  MISS [symptom] pack=8 tok=182 Which C usage selector covers terminated child processes that were waited for?
+  MISS [symptom] pack=24 tok=485 Which C function reads or sets the resource limits of another process given its identifier?
+  MISS [symptom] pack=18 tok=356 Which C function reads the scheduling priority of a process or process group?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=15583 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

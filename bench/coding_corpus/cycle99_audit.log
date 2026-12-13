@@ -1,0 +1,29 @@
+== C subjects without purpose, by header (top 12) ==
+elf: 2615
+sys/resource: 46
+scsi/scsi: 45
+sched: 41
+netinet/icmp6: 39
+time: 38
+netinet/ip6: 37
+netpacket/packet: 35
+sys/personality: 35
+math: 34
+sys/shm: 34
+threads: 33
+c subjects total=9075 glossed=4913
+-- sys/resource (46), by kind: {'macro': 37, 'function': 6, 'type': 1, 'struct': 2}
+sys::resource::PRIO_MAX sys::resource::PRIO_MIN sys::resource::PRIO_PGRP sys::resource::PRIO_PROCESS sys::resource::PRIO_USER sys::resource::RLIM64_INFINITY sys::resource::RLIM64_SAVED_CUR sys::resource::RLIM64_SAVED_MAX sys::resource::RLIMIT_AS sys::resource::RLIMIT_CORE sys::resource::RLIMIT_CPU sys::resource::RLIMIT_DATA sys::resource::RLIMIT_FSIZE sys::resource::RLIMIT_LOCKS sys::resource::RLIMIT_MEMLOCK sys::resource::RLIMIT_MSGQUEUE sys::resource::RLIMIT_NICE sys::resource::RLIMIT_NLIMITS sys::resource::RLIMIT_NOFILE sys::resource::RLIMIT_NPROC sys::resource::RLIMIT_RSS sys::resource::RLIMIT_RTPRIO sys::resource::RLIMIT_RTTIME sys::resource::RLIMIT_SIGPENDING sys::resource::RLIMIT_STACK sys::resource::RLIM_INFINITY sys::resource::RLIM_NLIMITS sys::resource::RLIM_SAVED_CUR sys::resource::RLIM_SAVED_MAX sys::resource::RUSAGE_CHILDREN sys::resource::RUSAGE_SELF sys::resource::RUSAGE_THREAD sys::resource::getpriority sys::resource::getrlimit sys::resource::getrlimit64 sys::resource::getrusage sys::resource::prlimit sys::resource::prlimit64 sys::resource::rlim64_t sys::resource::rlim_t sys::resource::rlimit sys::resource::rlimit64 sys::resource::rusage sys::resource::setpriority sys::resource::setrlimit sys::resource::setrlimit64
+-- scsi/scsi (45), by kind: {'macro': 45}
+scsi::scsi::ABORT scsi::scsi::ABORTED_COMMAND scsi::scsi::BLANK_CHECK scsi::scsi::BUSY scsi::scsi::BUS_DEVICE_RESET scsi::scsi::CHECK_CONDITION scsi::scsi::COMMAND_COMPLETE scsi::scsi::COMMAND_TERMINATED scsi::scsi::CONDITION_GOOD scsi::scsi::COPY_ABORTED scsi::scsi::DATA_PROTECT scsi::scsi::DISCONNECT scsi::scsi::EXTENDED_EXTENDED_IDENTIFY scsi::scsi::EXTENDED_MESSAGE scsi::scsi::EXTENDED_MODIFY_DATA_POINTER scsi::scsi::EXTENDED_SDTR scsi::scsi::EXTENDED_WDTR scsi::scsi::GOOD scsi::scsi::HARDWARE_ERROR scsi::scsi::HEAD_OF_QUEUE_TAG scsi::scsi::ILLEGAL_REQUEST scsi::scsi::INITIATE_RECOVERY scsi::scsi::INITIATOR_ERROR scsi::scsi::INTERMEDIATE_C_GOOD scsi::scsi::INTERMEDIATE_GOOD scsi::scsi::LINKED_CMD_COMPLETE scsi::scsi::LINKED_FLG_CMD_COMPLETE scsi::scsi::MEDIUM_ERROR scsi::scsi::MESSAGE_REJECT scsi::scsi::MISCOMPARE scsi::scsi::MSG_PARITY_ERROR scsi::scsi::NOP scsi::scsi::NOT_READY scsi::scsi::NO_SENSE scsi::scsi::ORDERED_QUEUE_TAG scsi::scsi::QUEUE_FULL scsi::scsi::RECOVERED_ERROR scsi::scsi::RELEASE_RECOVERY scsi::scsi::RESERVATION_CONFLICT scsi::scsi::RESTORE_POINTERS scsi::scsi::SAVE_POINTERS scsi::scsi::SIMPLE_QUEUE_TAG scsi::scsi::STATUS_MASK scsi::scsi::UNIT_ATTENTION scsi::scsi::VOLUME_OVERFLOW
+-- sched (41), by kind: {'macro': 34, 'function': 5, 'type': 1, 'struct': 1}
+sched::CLONE_CHILD_CLEARTID sched::CLONE_CHILD_SETTID sched::CLONE_DETACHED sched::CLONE_FILES sched::CLONE_FS sched::CLONE_IO sched::CLONE_NEWCGROUP sched::CLONE_NEWIPC sched::CLONE_NEWNET sched::CLONE_NEWNS sched::CLONE_NEWPID sched::CLONE_NEWTIME sched::CLONE_NEWUSER sched::CLONE_NEWUTS sched::CLONE_PARENT sched::CLONE_PARENT_SETTID sched::CLONE_PIDFD sched::CLONE_PTRACE sched::CLONE_SETTLS sched::CLONE_SIGHAND sched::CLONE_SYSVSEM sched::CLONE_THREAD sched::CLONE_UNTRACED sched::CLONE_VFORK sched::CLONE_VM sched::CPU_SETSIZE sched::CSIGNAL sched::SCHED_BATCH sched::SCHED_DEADLINE sched::SCHED_FIFO sched::SCHED_IDLE sched::SCHED_OTHER sched::SCHED_RESET_ON_FORK sched::SCHED_RR sched::calloc sched::cpu_set_t sched::free sched::memcmp sched::memcpy sched::memset sched::sched_param
+-- netinet/icmp6 (39), by kind: {'macro': 39}
+netinet::icmp6::icmp6_data16 netinet::icmp6::icmp6_data32 netinet::icmp6::icmp6_data8 netinet::icmp6::icmp6_id netinet::icmp6::icmp6_maxdelay netinet::icmp6::icmp6_mtu netinet::icmp6::icmp6_pptr netinet::icmp6::icmp6_seq netinet::icmp6::mld_cksum netinet::icmp6::mld_code netinet::icmp6::mld_maxdelay netinet::icmp6::mld_reserved netinet::icmp6::mld_type netinet::icmp6::nd_na_cksum netinet::icmp6::nd_na_code netinet::icmp6::nd_na_flags_reserved netinet::icmp6::nd_na_type netinet::icmp6::nd_ns_cksum netinet::icmp6::nd_ns_code netinet::icmp6::nd_ns_reserved netinet::icmp6::nd_ns_type netinet::icmp6::nd_ra_cksum netinet::icmp6::nd_ra_code netinet::icmp6::nd_ra_curhoplimit netinet::icmp6::nd_ra_flags_reserved netinet::icmp6::nd_ra_router_lifetime netinet::icmp6::nd_ra_type netinet::icmp6::nd_rd_cksum netinet::icmp6::nd_rd_code netinet::icmp6::nd_rd_reserved netinet::icmp6::nd_rd_type netinet::icmp6::nd_rs_cksum netinet::icmp6::nd_rs_code netinet::icmp6::nd_rs_reserved netinet::icmp6::nd_rs_type netinet::icmp6::rr_cksum netinet::icmp6::rr_code netinet::icmp6::rr_seqnum netinet::icmp6::rr_type
+-- time (38), by kind: {'macro': 16, 'function': 15, 'variable': 4, 'struct': 3}
+time::CLOCKS_PER_SEC time::CLOCK_BOOTTIME time::CLOCK_BOOTTIME_ALARM time::CLOCK_MONOTONIC time::CLOCK_MONOTONIC_COARSE time::CLOCK_MONOTONIC_RAW time::CLOCK_PROCESS_CPUTIME_ID time::CLOCK_REALTIME time::CLOCK_REALTIME_ALARM time::CLOCK_REALTIME_COARSE time::CLOCK_SGI_CYCLE time::CLOCK_TAI time::CLOCK_THREAD_CPUTIME_ID time::NULL time::TIMER_ABSTIME time::TIME_UTC time::asctime_r time::clock_getcpuclockid time::clock_nanosleep time::clock_settime time::ctime_r time::daylight time::getdate_err time::itimerspec time::sigevent time::stime time::strftime_l time::strptime time::timegm time::timer_create time::timer_delete time::timer_getoverrun time::timer_gettime time::timer_settime time::timezone time::tm time::tzname time::tzset
+
+== Java class-level without purpose, by package (top 12) ==
+java.util: 110
+java.util.concurrent: 62
+java class-level total=1184 glossed=1012

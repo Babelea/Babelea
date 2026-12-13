@@ -1,0 +1,29 @@
+budget=500
+coding-c-musl-v1.2.5: 15629 statements, 291834 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=15629 active=15629 superseded=0 in 2.73s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 2/8 mean precision 0.011 owner precision 0.563 mean pack tokens 440 foreign facts 0/158 unrelated leaked 0/0
+  symptom: reach 2/8
+  MISS [symptom] pack=22 tok=500 Which SCSI status says an error occurred and sense data can be fetched?
+  MISS [symptom] pack=22 tok=489 Which SCSI sense key says the medium changed or the device was reset?
+  MISS [symptom] pack=12 tok=264 Which SCSI sense key says a command parameter was invalid?
+  MISS [symptom] pack=22 tok=498 Which SCSI message resets the target device and clears its tasks?
+  MISS [symptom] pack=13 tok=286 Which SCSI queue tag gives a queued task no ordering guarantee?
+  MISS [symptom] pack=23 tok=498 Which SCSI message rejects an unsupported message from the other side?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.11s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=36495 active=36330 superseded=165 in 7.29s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 2/8 mean precision 0.011 owner precision 0.604 mean pack tokens 439 foreign facts 1/159 unrelated leaked 0/0
+  symptom: reach 2/8
+  MISS [symptom] pack=22 tok=500 Which SCSI status says an error occurred and sense data can be fetched?
+  MISS [symptom] pack=22 tok=488 Which SCSI sense key says the medium changed or the device was reset?
+  MISS [symptom] pack=10 tok=218 Which SCSI sense key says a command parameter was invalid?
+  MISS [symptom] pack=22 tok=499 Which SCSI message resets the target device and clears its tasks?
+  MISS [symptom] pack=15 tok=323 Which SCSI queue tag gives a queued task no ordering guarantee?
+  MISS [symptom] pack=23 tok=488 Which SCSI message rejects an unsupported message from the other side?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=15629 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

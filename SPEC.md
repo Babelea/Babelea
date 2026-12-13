@@ -15587,3 +15587,45 @@ java.util 110 / concurrent 62 pack-margin form).
 (5) HTML/CSS license and default co-ingest held.
 (6) HotpotQA reader A/B at large after quota reset.
 (7) LongMemEval for supersession.
+
+### 12.99 Cycle 99: C sys/resource + scsi/scsi gloss adopted; validator-retry quota-bound (2026-12-13)
+
+**SWE patch A/B.** Validator-retry generation running on
+the Pi, quota-bound (patient 429 sleep, 0/54 rows at cycle
+close). Paired-complete 31 stands. No ranking claim.
+
+**C sys/resource gloss: adopted (46).**
+`cycle99_c_resource_gloss.py`, self-authored. Sealed
+fresh58 alone 2/8 -> 8/8 all form (precision 0.011 ->
+0.289); lim form 4/8, rest form 6/8; in-set flat.
+
+**C scsi/scsi gloss: adopted (45), chained on resource
+all.** `cycle99_c_scsi_gloss.py`, self-authored. Sealed
+fresh59 alone 2/8 -> 8/8 all form (precision 0.011 ->
+0.107); stat form 5/8, rest form 5/8; in-set 24/24 alone
+(precision 0.242 -> 0.235). C patch 15,583 -> 15,674
+facts, glossed 4,913 -> 5,004 of 9,075. Claim scope as
+before.
+
+**Eight-patch full mix, adopted forms** (209,929 facts
+with production, 189,063 coding): in-set alone 172/192,
+coding-mix 151/192 (TS 24 -> 23 flip recorded),
+full-mix 153/192; production identical (15/16, 0.981,
+foreign 0/204); patch removal exact. Coding-mix tax 21.
+Default co-ingest, HTML/CSS license, Java/C++
+purpose-prose remain user decisions.
+
+**Invariants.** Test suite 127/127 plus 12 atomizer unit
+tests; probe/gate logs byte-identical to cycle 98; patch
+removal exact.
+
+**Next candidates**: (1) validator-retry 54 complete ->
+paired strict resolved recompute; then cf_r450.
+(2) Exact-replacement if retry does not lift applies.
+(3) Gloss expansion (C sched 41, netinet/icmp6 39, time
+38, netinet/ip6 37, netpacket/packet 35, sys/personality
+35; elf 2,615 separate; Java java.util 110 / concurrent
+62 pack-margin form). (4) Coding-mix tax (21),
+alias-side seed form. (5) HTML/CSS license and default
+co-ingest held. (6) HotpotQA reader A/B at large after
+quota reset. (7) LongMemEval for supersession.
