@@ -16055,3 +16055,49 @@ Java java.util 110 / concurrent 62 pack-margin form).
 license and default co-ingest held. (6) HotpotQA reader
 A/B at large after quota reset. (7) LongMemEval for
 supersession.
+
+### 12.110 Cycle 110: C regex + sys/epoll gloss adopted; validator-retry 11/54 (2026-12-14)
+
+**SWE patch A/B.** Validator-retry 11/54 rows, quota-bound,
+untouched this cycle. Paired-complete 31 stands. No ranking
+claim.
+
+**C regex gloss: adopted (23).**
+`cycle110_c_regex_gloss.py`, self-authored. Sealed fresh80
+alone 0/8 -> 8/8 all form (precision 0.000 -> 0.272);
+errs form 4/8, rest form 4/8; in-set 24/24 alone
+(precision 0.241 -> 0.238, owner precision 0.066 flat;
+errs form precision 0.241 flat, rest form 0.238, so the
+dip is rest-side dilution with no reach loss).
+
+**C sys/epoll gloss: adopted (23), chained on regex all.**
+`cycle110_c_epoll_gloss.py`, self-authored. Sealed
+fresh81 alone 1/8 -> 8/8 all form (precision 0.006 ->
+0.165); ev form 4/8, rest form 4/8; in-set 24/24 alone
+(precision 0.238 flat, owner precision 0.066 flat). No
+in-set reach loss this cycle, so both all forms adopted
+whole. C patch 16,272 -> 16,318 facts, glossed 5,602 ->
+5,648 of 9,075. Claim scope as before.
+
+**Eight-patch full mix, adopted forms** (210,573 facts
+with production, 189,707 coding): in-set alone 172/192,
+coding-mix 151/192, full-mix 153/192; production
+identical (15/16, 0.981, foreign 0/204); patch removal
+exact. Coding-mix tax 21. Default co-ingest, HTML/CSS
+license, Java/C++ purpose-prose remain user decisions.
+
+**Invariants.** Test suite 127/127 plus 12 atomizer unit
+tests; probe/gate logs byte-identical to cycle 109; patch
+removal exact.
+
+**Next candidates**: (1) validator-retry 54 complete ->
+paired strict resolved recompute; then cf_r450.
+(2) Exact-replacement if retry does not lift applies.
+(3) Gloss expansion (C endian 22, cpio 21, locale 21,
+sys/time 21; fmtmsg rest 16 held on in-set reach, needs a
+form that does not crowd the null query; elf 2,615
+separate; Java java.util 110 / concurrent 62 pack-margin
+form). (4) Coding-mix tax (21), alias-side seed form.
+(5) HTML/CSS license and default co-ingest held.
+(6) HotpotQA reader A/B at large after quota reset.
+(7) LongMemEval for supersession.

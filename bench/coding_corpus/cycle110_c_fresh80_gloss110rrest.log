@@ -1,0 +1,25 @@
+budget=500
+coding-c-musl-v1.2.5: 16282 statements, 306471 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=16282 active=16282 superseded=0 in 1.64s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 4/8 mean precision 0.123 owner precision 0.573 mean pack tokens 296 foreign facts 0/113 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=18 tok=369 Which regular expression error code means a bracket expression is missing its closing bracket?
+  MISS [symptom] pack=22 tok=456 Which regular expression error code means a repetition operator has nothing before it to repeat?
+  MISS [symptom] pack=23 tok=460 Which regular expression error code means memory ran out while compiling or matching?
+  MISS [symptom] pack=18 tok=360 Which regular expression error code means a reference to an invalid collating element?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.55s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=37148 active=36983 superseded=165 in 2.62s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 4/8 mean precision 0.131 owner precision 0.642 mean pack tokens 257 foreign facts 2/102 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=21 tok=402 Which regular expression error code means a bracket expression is missing its closing bracket?
+  MISS [symptom] pack=19 tok=379 Which regular expression error code means a repetition operator has nothing before it to repeat?
+  MISS [symptom] pack=22 tok=438 Which regular expression error code means memory ran out while compiling or matching?
+  MISS [symptom] pack=16 tok=316 Which regular expression error code means a reference to an invalid collating element?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=16282 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

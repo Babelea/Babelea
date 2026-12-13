@@ -1,0 +1,25 @@
+budget=500
+coding-c-musl-v1.2.5: 16307 statements, 307053 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=16307 active=16307 superseded=0 in 6.42s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 4/8 mean precision 0.110 owner precision 0.862 mean pack tokens 357 foreign facts 0/113 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=19 tok=496 Which epoll flag requests edge triggered notification instead of level triggered reporting?
+  MISS [symptom] pack=19 tok=492 Which epoll control operation adds a descriptor to the interest list?
+  MISS [symptom] pack=20 tok=498 Which epoll flag disables the descriptor after one event until it is rearmed?
+  MISS [symptom] pack=20 tok=498 Which epoll type carries user data such as a pointer or descriptor returned with an event?
+prod-only store: facts=20866 active=20701 superseded=165 in 2.92s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=37173 active=37008 superseded=165 in 13.89s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 4/8 mean precision 0.107 owner precision 0.880 mean pack tokens 380 foreign facts 0/121 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=19 tok=489 Which epoll flag requests edge triggered notification instead of level triggered reporting?
+  MISS [symptom] pack=19 tok=495 Which epoll control operation adds a descriptor to the interest list?
+  MISS [symptom] pack=19 tok=496 Which epoll flag disables the descriptor after one event until it is rearmed?
+  MISS [symptom] pack=19 tok=487 Which epoll type carries user data such as a pointer or descriptor returned with an event?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=16307 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

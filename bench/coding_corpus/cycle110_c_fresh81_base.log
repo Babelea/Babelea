@@ -1,0 +1,31 @@
+budget=500
+coding-c-musl-v1.2.5: 16295 statements, 306750 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=16295 active=16295 superseded=0 in 6.77s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 1/8 mean precision 0.006 owner precision 0.549 mean pack tokens 470 foreign facts 0/159 unrelated leaked 0/0
+  symptom: reach 1/8
+  MISS [symptom] pack=21 tok=489 Which epoll event bit reports data is available to read from the descriptor?
+  MISS [symptom] pack=20 tok=481 Which epoll event bit reports a hang up where the peer closed the connection?
+  MISS [symptom] pack=13 tok=326 Which epoll event bit reports the peer shut down its writing side of the connection?
+  MISS [symptom] pack=22 tok=492 Which epoll event bit reports urgent priority data is available to read?
+  MISS [symptom] pack=22 tok=496 Which epoll control operation adds a descriptor to the interest list?
+  MISS [symptom] pack=21 tok=489 Which epoll flag disables the descriptor after one event until it is rearmed?
+  MISS [symptom] pack=20 tok=496 Which epoll type carries user data such as a pointer or descriptor returned with an event?
+prod-only store: facts=20866 active=20701 superseded=165 in 3.69s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=37161 active=36996 superseded=165 in 10.09s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 1/8 mean precision 0.006 owner precision 0.570 mean pack tokens 473 foreign facts 0/160 unrelated leaked 0/0
+  symptom: reach 1/8
+  MISS [symptom] pack=21 tok=485 Which epoll event bit reports data is available to read from the descriptor?
+  MISS [symptom] pack=21 tok=500 Which epoll event bit reports a hang up where the peer closed the connection?
+  MISS [symptom] pack=14 tok=352 Which epoll event bit reports the peer shut down its writing side of the connection?
+  MISS [symptom] pack=22 tok=491 Which epoll event bit reports urgent priority data is available to read?
+  MISS [symptom] pack=21 tok=485 Which epoll control operation adds a descriptor to the interest list?
+  MISS [symptom] pack=21 tok=482 Which epoll flag disables the descriptor after one event until it is rearmed?
+  MISS [symptom] pack=20 tok=496 Which epoll type carries user data such as a pointer or descriptor returned with an event?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=16295 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

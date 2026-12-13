@@ -1,0 +1,8 @@
+symptom	Which regular expression error code means a bracket expression is missing its closing bracket?	regex::REG_EBRACK
+symptom	Which regular expression error code means a repetition operator has nothing before it to repeat?	regex::REG_BADRPT
+symptom	Which regular expression error code means memory ran out while compiling or matching?	regex::REG_ESPACE
+symptom	Which regular expression error code means a reference to an invalid collating element?	regex::REG_ECOLLATE
+symptom	Which regular expression flag makes matching ignore the case of letters?	regex::REG_ICASE
+symptom	Which regular expression flag says the start of the string is not the beginning of a line?	regex::REG_NOTBOL
+symptom	Which regular expression type holds a compiled pattern ready for matching?	regex::regex_t
+symptom	Which regular expression type holds the start and end offsets of a match?	regex::regmatch_t
