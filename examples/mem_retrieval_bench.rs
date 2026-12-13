@@ -35,6 +35,7 @@ struct LocoConv {
 
 struct LmeInst {
     qtype: String,
+    qday: Day,
     ev_sessions: Vec<String>,
     ev_turns: Vec<String>,
     question: String,
@@ -187,11 +188,12 @@ fn load_lme(path: &str) -> Vec<LmeInst> {
                 let _tag = parts.next();
                 let _qi = parts.next();
                 let qtype = parts.next().unwrap_or("").to_string();
-                let _qday = parts.next();
+                let qday: Day = parts.next().unwrap_or("19500").parse().unwrap_or(19500);
                 let ev_sessions = split_csv(parts.next().unwrap_or(""));
                 let question = parts.next().unwrap_or("").to_string();
                 cur = Some(LmeInst {
                     qtype,
+                    qday,
                     ev_sessions,
                     ev_turns: Vec::new(),
                     question,
@@ -301,7 +303,7 @@ fn run_lme(tok: &O200kTokenizer, insts: &[LmeInst], cfg: &MemoryConfig) -> (Buck
                 for turn in &inst.turns {
                     mem.add_turn(tok, &turn.sess_id, &turn.turn_id, turn.day, &turn.text);
                 }
-                let pack = mem.retrieve_and_pack(tok, &inst.question, cfg);
+                let pack = mem.retrieve_and_pack_at(tok, &inst.question, Some(inst.qday), cfg);
                 assert!(pack.total_tokens <= cfg.budget_tokens);
                 let r_turns: HashSet<String> = pack.hits.iter().map(|h| h.turn_id.clone()).collect();
                 let r_sess: HashSet<String> = pack.hits.iter().map(|h| h.session_id.clone()).collect();
@@ -344,9 +346,8 @@ fn main() {
         std::process::exit(2);
     }
     let tok = O200kTokenizer::try_new().expect("o200k_base tokenizer");
-    let budget: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(500);
     let cfg = MemoryConfig {
-        budget_tokens: budget,
+        budget_tokens: 500,
         max_excerpt_tokens: 8,
         ..MemoryConfig::default()
     };
