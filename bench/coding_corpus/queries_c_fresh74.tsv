@@ -1,0 +1,8 @@
+symptom	Which FTP reply class value marks a preliminary reply before the final answer?	arpa::ftp::PRELIM
+symptom	Which FTP reply class value marks a transient negative completion reply that may succeed later?	arpa::ftp::TRANSIENT
+symptom	Which FTP transfer type value selects image binary data sent as raw bytes?	arpa::ftp::TYPE_I
+symptom	Which FTP transfer format value selects carriage control formatting of text?	arpa::ftp::FORM_C
+symptom	Which FTP file structure value selects page structured data with page headers?	arpa::ftp::STRU_P
+symptom	Which FTP transfer mode value selects compressed mode that squeezes repeated bytes?	arpa::ftp::MODE_C
+symptom	Which FTP record structure value marks the end of the transferred file after a record?	arpa::ftp::REC_EOF
+symptom	Which FTP block mode descriptor bit marks a restart marker in the transferred data?	arpa::ftp::BLK_RESTART

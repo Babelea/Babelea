@@ -15916,3 +15916,54 @@ net/ethernet 24; elf 2,615 separate; Java java.util
 (21), alias-side seed form. (5) HTML/CSS license and
 default co-ingest held. (6) HotpotQA reader A/B at large
 after quota reset. (7) LongMemEval for supersession.
+
+### 12.107 Cycle 107: C arpa/ftp gloss adopted, fmtmsg class partial adopted (rest held); validator-retry 9/54 (2026-12-14)
+
+**SWE patch A/B.** Validator-retry 9/54 rows, quota-bound,
+untouched this cycle. Paired-complete 31 stands. No ranking
+claim.
+
+**C arpa/ftp gloss: adopted (26).**
+`cycle107_c_ftp_gloss.py`, self-authored. Sealed fresh74
+alone 3/8 -> 8/8 all form (precision 0.018 -> 0.463);
+codes form 4/8, rest form 5/8; in-set 24/24 alone
+(precision 0.203 flat, owner precision 0.066 flat; no
+further dip after the cycle 106 spawn dip).
+
+**C fmtmsg gloss: class partial adopted (10 of 26),
+chained on ftp all; rest held (16).**
+`cycle107_c_fmtmsg_gloss.py`, self-authored. Sealed fresh75
+alone 1/8 -> 8/8 all form (precision 0.006 -> 0.332), but
+all form drops in-set alone 24/24 -> 23/24 (precision
+0.203 -> 0.195; the free/null-pointer constraint query is
+crowded out, alone only). Form split isolates it: class
+form fresh75 4/8 with in-set 24/24 (precision 0.203 flat),
+rest form fresh75 4/8 with in-set 23/24 (precision 0.195;
+the MM_NULL* null values in rest crowd the null query).
+Adoption rule (fresh improves, in-set reach does not
+worsen) therefore adopts class only and holds rest. C
+patch 16,139 -> 16,175 facts, glossed 5,469 -> 5,505 of
+9,075. Claim scope as before.
+
+**Eight-patch full mix, adopted forms** (210,430 facts
+with production, 189,564 coding): in-set alone 172/192,
+coding-mix 151/192, full-mix 153/192; production
+identical (15/16, 0.981, foreign 0/204); patch removal
+exact. Coding-mix tax 21. Default co-ingest, HTML/CSS
+license, Java/C++ purpose-prose remain user decisions.
+
+**Invariants.** Test suite 127/127 plus 12 atomizer unit
+tests; probe/gate logs byte-identical to cycle 106; patch
+removal exact.
+
+**Next candidates**: (1) validator-retry 54 complete ->
+paired strict resolved recompute; then cf_r450.
+(2) Exact-replacement if retry does not lift applies.
+(3) Gloss expansion (C tar 25, net/ethernet 24,
+netinet/igmp 24, values 24; fmtmsg rest 16 held on
+in-set reach, needs a form that does not crowd the null
+query; elf 2,615 separate; Java java.util 110 /
+concurrent 62 pack-margin form). (4) Coding-mix tax
+(21), alias-side seed form. (5) HTML/CSS license and
+default co-ingest held. (6) HotpotQA reader A/B at large
+after quota reset. (7) LongMemEval for supersession.
