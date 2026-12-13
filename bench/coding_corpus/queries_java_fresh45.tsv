@@ -1,0 +1,8 @@
+symptom	Which Java class controls the lifetime of off-heap memory segments and frees them together?	java.lang.foreign::Arena
+symptom	Which Java class is a contiguous region of memory outside the heap for native data?	java.lang.foreign::MemorySegment
+symptom	Which Java class links Java code to native functions and creates downcall handles?	java.lang.foreign::Linker
+symptom	Which Java class describes the argument and return types of a native function?	java.lang.foreign::FunctionDescriptor
+symptom	Which Java class looks up native symbols by name in loaded libraries?	java.lang.foreign::SymbolLookup
+symptom	Which Java interface describes the layout of a C struct with named fields?	java.lang.foreign::StructLayout
+symptom	Which Java interface describes a sequence of repeated elements in native memory layout?	java.lang.foreign::SequenceLayout
+symptom	Which Java interface allocates memory segments for native calls?	java.lang.foreign::SegmentAllocator

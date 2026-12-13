@@ -1,0 +1,6 @@
+   3 pure_add_anchor1_disagree  e.g. [('django__django-11292', 'babelea1000-code-pin', 'django/core/management/base.py locs=[216, 221, 222]'), ('psf__requests-1921', 'babelea1000-code-pin', 'requests/sessions.py locs=[184, 202, 211, 216, 224]'), ('psf__requests-1921', 'hybrid-pin1000', 'requests/sessions.py locs=[21, 80]')]
+   3 noop_only_patch  e.g. [('mwaskom__seaborn-3069', 'hybrid-pin1000', ''), ('scikit-learn__scikit-learn-13124', 'hybrid1000', ''), ('sphinx-doc__sphinx-7590', 'hybrid-pin1000', '')]
+   2 minus_indent_shift_unique  e.g. [('django__django-16527', 'hybrid-pin1000', 'django/contrib/admin/templatetags/admin_modify.py shift=4'), ('sympy__sympy-13877', 'hybrid1000', 'sympy/core/exprtools.py shift=8')]
+   1 pure_add_anchor2_agree  e.g. [('django__django-11292', 'hybrid-pin1000', 'django/core/management/base.py')]
+   1 pure_add_anchor2_disagree  e.g. [('django__django-16527', 'hybrid1000', 'django/contrib/admin/templatetags/admin_modify.py locs=[70, 71]')]
+   1 pure_add_anchor1_agree  e.g. [('sympy__sympy-20801', 'hybrid1000', 'sympy/core/singleton.py')]

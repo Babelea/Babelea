@@ -1,0 +1,29 @@
+budget=500
+coding-java-std-v21-ga: 30176 statements, 643807 statement tokens (o200k, titles excluded)
+coding-java-std-v21-ga-only store: facts=30176 active=30176 superseded=0 in 4.28s
+coding-java-std-v21-ga queries / coding-java-std-v21-ga-only: gold reach 2/8 mean precision 0.025 owner precision 0.030 mean pack tokens 364 foreign facts 0/131 unrelated leaked 0/0
+  symptom: reach 2/8
+  MISS [symptom] pack=9 tok=207 Which Java class controls the lifetime of off-heap memory segments and frees them together?
+  MISS [symptom] pack=7 tok=161 Which Java class is a contiguous region of memory outside the heap for native data?
+  MISS [symptom] pack=23 tok=500 Which Java class links Java code to native functions and creates downcall handles?
+  MISS [symptom] pack=23 tok=493 Which Java class describes the argument and return types of a native function?
+  MISS [symptom] pack=23 tok=499 Which Java class looks up native symbols by name in loaded libraries?
+  MISS [symptom] pack=5 tok=113 Which Java interface allocates memory segments for native calls?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.12s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=51042 active=50877 superseded=165 in 7.24s
+coding-java-std-v21-ga queries / full-mix: gold reach 2/8 mean precision 0.018 owner precision 0.034 mean pack tokens 428 foreign facts 25/169 unrelated leaked 0/0
+  symptom: reach 2/8
+  MISS [symptom] pack=23 tok=495 Which Java class controls the lifetime of off-heap memory segments and frees them together?
+  MISS [symptom] pack=22 tok=285 Which Java class is a contiguous region of memory outside the heap for native data?
+  MISS [symptom] pack=23 tok=495 Which Java class links Java code to native functions and creates downcall handles?
+  MISS [symptom] pack=23 tok=500 Which Java class describes the argument and return types of a native function?
+  MISS [symptom] pack=11 tok=203 Which Java class looks up native symbols by name in loaded libraries?
+  MISS [symptom] pack=24 tok=495 Which Java interface allocates memory segments for native calls?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.982 owner precision 0.982 mean pack tokens 147 foreign facts 0/201 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-java-std-v21-ga): removed=30176 facts=20866 active=20701
+PROD queries / after coding-java-std-v21-ga removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

@@ -1,0 +1,21 @@
+CHANGE django__django-16527 hybrid-pin1000 False -> True ['trailer_strip', 'drop_noop_hunk', 'minus_indent_shift']
+CHANGE django__django-16527 hybrid1000 False -> True ['specific_anchor']
+CHANGE sympy__sympy-13877 hybrid1000 False -> True ['trailer_strip', 'minus_indent_shift']
+
+== per condition (scored; EMPTY in total)
+babelea1000-code-pin   scored=35 total=40 empty=5 strict=1 repair3=4 repair4=4 gold=24 repair4+gold=3
+hybrid-pin1000         scored=37 total=40 empty=3 strict=5 repair3=7 repair4=8 gold=26 repair4+gold=7
+hybrid1000             scored=38 total=40 empty=2 strict=6 repair3=8 repair4=10 gold=24 repair4+gold=9
+raw1000                scored=20 total=22 empty=2 strict=4 repair3=6 repair4=6 gold=10 repair4+gold=4
+
+== paired-complete instances=18
+babelea1000-code-pin   n=18 strict=0 repair3=3 repair4=3 gold=10
+hybrid-pin1000         n=18 strict=3 repair3=5 repair4=5 gold=9
+hybrid1000             n=18 strict=2 repair3=4 repair4=5 gold=7
+raw1000                n=18 strict=3 repair3=5 repair4=5 gold=8
+
+== headline denominators (EMPTY as failure, /40)
+hybrid-pin1000         strict=5/40 repair3=7/40 repair4=8/40 gold=26/40
+babelea1000-code-pin   strict=1/40 repair3=4/40 repair4=4/40 gold=24/40
+
+TOTAL scored=130 repair3=25 repair4=28

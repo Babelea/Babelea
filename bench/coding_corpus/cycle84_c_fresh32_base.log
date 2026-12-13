@@ -1,0 +1,33 @@
+budget=500
+coding-c-musl-v1.2.5: 13680 statements, 251292 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=13680 active=13680 superseded=0 in 1.30s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 0/8 mean precision 0.000 owner precision 0.181 mean pack tokens 434 foreign facts 0/164 unrelated leaked 0/0
+  symptom: reach 0/8
+  MISS [symptom] pack=3 tok=63 Which C macro is the tape operation to rewind the tape to the beginning?
+  MISS [symptom] pack=24 tok=496 Which C macro is the tape operation to move forward over file marks?
+  MISS [symptom] pack=23 tok=488 Which C macro is the tape operation to write an end of file mark?
+  MISS [symptom] pack=22 tok=486 Which C macro is the ioctl to get magnetic tape drive status?
+  MISS [symptom] pack=23 tok=500 Which C macro is the ioctl to perform a magnetic tape operation?
+  MISS [symptom] pack=21 tok=452 Which C struct holds magnetic tape drive status returned by ioctl?
+  MISS [symptom] pack=25 tok=490 Which C macro tests whether the tape is at the beginning of tape?
+  MISS [symptom] pack=23 tok=497 Which C macro is the tape operation to set the block size?
+prod-only store: facts=20866 active=20701 superseded=165 in 2.83s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=34546 active=34381 superseded=165 in 3.69s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 0/8 mean precision 0.000 owner precision 0.185 mean pack tokens 434 foreign facts 1/166 unrelated leaked 0/0
+  symptom: reach 0/8
+  MISS [symptom] pack=3 tok=63 Which C macro is the tape operation to rewind the tape to the beginning?
+  MISS [symptom] pack=24 tok=482 Which C macro is the tape operation to move forward over file marks?
+  MISS [symptom] pack=23 tok=483 Which C macro is the tape operation to write an end of file mark?
+  MISS [symptom] pack=23 tok=495 Which C macro is the ioctl to get magnetic tape drive status?
+  MISS [symptom] pack=22 tok=483 Which C macro is the ioctl to perform a magnetic tape operation?
+  MISS [symptom] pack=22 tok=474 Which C struct holds magnetic tape drive status returned by ioctl?
+  MISS [symptom] pack=26 tok=491 Which C macro tests whether the tape is at the beginning of tape?
+  MISS [symptom] pack=23 tok=500 Which C macro is the tape operation to set the block size?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=13680 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)
