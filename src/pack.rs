@@ -708,8 +708,67 @@ pub fn pack<T: Tokenizer>(
             let exempt_enabled = !std::env::var("BABELEA_DERIVED_FLOOR_EXEMPT")
                 .is_ok_and(|v| v == "0");
             let query_text = tokenizer.decode(query_tokens).to_lowercase();
+            // Cycle 80 owner-companion floor exemption (see
+            // BABELEA_PACK_OWNER_COMPANION below): the gain-only
+            // form priced identical everywhere on sealed
+            // fresh39/c26/cpp21 and the fresh32 diagnostic —
+            // the defining fact sits under this relative floor
+            // (0.45-0.49x top) and never reaches the gain race.
+            // The exempt form also retains a defining-subject
+            // candidate (subject last component = title file
+            // stem) whose title has another candidate above
+            // the floor, on code-shaped surfaces; the gain
+            // multiplier then decides packing. Bounded to a
+            // capitalised title stem (class-file convention):
+            // the unbounded form cost C fresh26 precision
+            // 0.346 -> 0.276 at flat reach.
+            let companion_factor: f64 =
+                std::env::var("BABELEA_PACK_OWNER_COMPANION")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(1.0);
+            let companion_titles: std::collections::HashSet<String> =
+                if companion_factor != 1.0
+                    && crate::retrieve::code_shaped_seeds(
+                        store,
+                        &candidates,
+                    )
+                {
+                    candidates
+                        .iter()
+                        .filter(|(_, s)| *s >= floor)
+                        .filter_map(|(id, _)| store.get(*id))
+                        .filter_map(|f| f.source.title.clone())
+                        .collect()
+                } else {
+                    std::collections::HashSet::new()
+                };
             candidates.retain(|(id, s)| {
                 *s >= floor
+                    || (!companion_titles.is_empty()
+                        && store.get(*id).is_some_and(|f| {
+                            match (&f.subject, &f.source.title) {
+                                (Some(subj), Some(title)) => {
+                                    let stem = title
+                                        .rsplit('/')
+                                        .next()
+                                        .unwrap_or(title)
+                                        .split('.')
+                                        .next()
+                                        .unwrap_or("");
+                                    stem.chars()
+                                        .next()
+                                        .is_some_and(|c| {
+                                            c.is_ascii_uppercase()
+                                        })
+                                        && subj.rsplit("::").next()
+                                            == Some(stem)
+                                        && companion_titles
+                                            .contains(title)
+                                }
+                                _ => false,
+                            }
+                        }))
                     || (exempt_enabled
                         && store.get(*id).is_some_and(|f| {
                             is_algebra_derived(f)
@@ -1092,10 +1151,28 @@ pub fn pack<T: Tokenizer>(
     };
     let pack_subject_sat = env_sat("BABELEA_PACK_SUBJECT_SAT", 0.7);
     let pack_pkg_sat = env_sat("BABELEA_PACK_PKG_SAT", 1.0);
+    // Cycle 80 owner-companion pricing toggle (SPEC §12.80):
+    // diagnosis of the glossed-family misses (cycle-80 diag on
+    // the cycle-77 fresh32 set) shows the gold class purpose
+    // fact at candidate rank 22-36, score ratio 0.45-0.49 to
+    // top, cut by the marginal floor, while member facts of
+    // the same class (same source title, e.g.
+    // Collator::compare) are packed — the pack holds the
+    // member evidence but not the defining fact of its owner.
+    // `BABELEA_PACK_OWNER_COMPANION=<f>` multiplies the gain
+    // of a candidate whose subject's last `::` component is
+    // the stem of its source title's file name (the defining
+    // subject of that file), when another fact of the same
+    // title is already selected and no fact of the
+    // candidate's subject is. Code-shaped gated like the
+    // caps/saturations. Default 1.0 = off.
+    let pack_owner_companion =
+        env_sat("BABELEA_PACK_OWNER_COMPANION", 1.0);
     let pack_caps_on = (pack_subject_cap > 0
         || pack_title_cap > 0
         || pack_subject_sat < 1.0
-        || pack_pkg_sat < 1.0)
+        || pack_pkg_sat < 1.0
+        || pack_owner_companion != 1.0)
         && crate::retrieve::code_shaped_seeds(store, &candidates);
     let mut subject_counts: std::collections::HashMap<String, usize> =
         std::collections::HashMap::new();
@@ -1242,12 +1319,46 @@ pub fn pack<T: Tokenizer>(
             } else {
                 (0, 0)
             };
+            let companion = if pack_caps_on
+                && pack_owner_companion != 1.0
+                && subj_n == 0
+            {
+                let defining = match (&fact.subject, &fact.source.title) {
+                    (Some(subj), Some(title)) => {
+                        let stem = title
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or(title)
+                            .split('.')
+                            .next()
+                            .unwrap_or("");
+                        stem.chars()
+                            .next()
+                            .is_some_and(|c| c.is_ascii_uppercase())
+                            && subj.rsplit("::").next() == Some(stem)
+                            && title_counts
+                                .get(title)
+                                .copied()
+                                .unwrap_or(0)
+                                > 0
+                    }
+                    _ => false,
+                };
+                if defining {
+                    pack_owner_companion
+                } else {
+                    1.0
+                }
+            } else {
+                1.0
+            };
             let gain = s
                 * eff_saturation.powi(n as i32)
                 * cfg.entity_saturation.powi(entity_n as i32)
                 * pack_sat.powi(pack_n as i32)
                 * pack_subject_sat.powi(subj_n as i32)
-                * pack_pkg_sat.powi(pkg_n as i32);
+                * pack_pkg_sat.powi(pkg_n as i32)
+                * companion;
             if eff_marginal > 0.0
                 && gain < top_score * eff_marginal
                 && !(cfg.predicate_evidence_exempt && predicate_evidence.contains(id))

@@ -1,0 +1,34 @@
+== gold=free seeds=64 cand=931 top=17.98 packed=11/259tok
+   Does free accept a null pointer in C?
+  0 PACK   17.98 (1.000x) wchar::wcpcpy purpose: Copies a wide string and returns a pointer to its terminating null, for chaining appends.
+     pred=Some("purpose a wide string and returns a pointer to its terminating null for chaining appends") pred_ids=[] subj=Some("wchar::wcpcpy") entities=["wchar::wcpcpy", "Copies"]
+  1 PACK   12.17 (0.677x) arpa::nameser::ns_t_nsec purpose: DNS record type constant standing for proof that a name or type does not exist in DNSSEC record.
+     pred=Some("purpose record type constant standing for proof that a name or type does not exist in record") pred_ids=[] subj=Some("arpa::nameser::ns_t_nsec") entities=["arpa::nameser::ns_t_nsec", "DNS", "DNSSEC"]
+  2 PACK   11.71 (0.651x) scsi::scsi::MISCOMPARE purpose: SCSI sense key for data that does not match the medium.
+     pred=Some("purpose sense key for data that does not match the medium") pred_ids=[] subj=Some("scsi::scsi::MISCOMPARE") entities=["scsi::scsi::MISCOMPARE", "SCSI"]
+  3 PACK   11.71 (0.651x) arpa::nameser::ns_r_nxrrset purpose: DNS response code meaning the prerequisite record set does not exist.
+     pred=Some("purpose response code meaning the prerequisite record set does not exist") pred_ids=[] subj=Some("arpa::nameser::ns_r_nxrrset") entities=["arpa::nameser::ns_r_nxrrset", "DNS"]
+  4 PACK   11.71 (0.651x) arpa::nameser::ns_r_nxdomain purpose: DNS response code meaning the queried domain name does not exist.
+     pred=Some("purpose response code meaning the queried domain name does not exist") pred_ids=[] subj=Some("arpa::nameser::ns_r_nxdomain") entities=["arpa::nameser::ns_r_nxdomain", "DNS"]
+  5 PACK   10.85 (0.604x) sched::CPU_FREE purpose: Frees a CPU set allocated with CPU_ALLOC.
+     pred=Some("purpose a set allocated with") pred_ids=[] subj=Some("sched::CPU_FREE") entities=["sched::CPU_FREE", "Frees", "CPU", "CPU_ALLOC"]
+  6        10.71 (0.596x) sys::socket::accept4 is a function declared in sys/socket.h.
+     pred=Some("is a function declared in sys/socket.h") pred_ids=[] subj=Some("sys::socket::accept4") entities=["sys::socket::accept4"]
+  7        10.71 (0.596x) netinet::tcp::TCP_DEFER_ACCEPT is a macro defined in netinet/tcp.h.
+     pred=Some("is a macro defined in netinet/tcp.h") pred_ids=[] subj=Some("netinet::tcp::TCP_DEFER_ACCEPT") entities=["netinet::tcp::TCP_DEFER_ACCEPT"]
+  8 PACK   10.71 (0.596x) sys::socket::SO_ACCEPTCONN is a macro defined in sys/socket.h.
+     pred=Some("is a macro defined in sys/socket.h") pred_ids=[] subj=Some("sys::socket::SO_ACCEPTCONN") entities=["sys::socket::SO_ACCEPTCONN"]
+  9 PACK   10.71 (0.596x) sys::socket::accept is a function declared in sys/socket.h.
+     pred=Some("is a function declared in sys/socket.h") pred_ids=[] subj=Some("sys::socket::accept") entities=["sys::socket::accept"]
+ 10        10.25 (0.570x) sys::socket::SO_ACCEPTCONN purpose: Socket option reporting whether the socket is listening for connections.
+     pred=Some("purpose option reporting whether the socket is listening for connections") pred_ids=[] subj=Some("sys::socket::SO_ACCEPTCONN") entities=["sys::socket::SO_ACCEPTCONN", "Socket"]
+ 11        10.25 (0.570x) sys::socket::accept4 signature: int accept4(int, struct sockaddr *__restrict, socklen_t *__restrict, int).
+     pred=Some("signature int accept int struct sockaddr restrict socklen_t restrict int") pred_ids=[] subj=Some("sys::socket::accept4") entities=["sys::socket::accept4", "4"]
+ 12 PACK   10.25 (0.570x) sys::socket::listen purpose: Marks a socket as ready to accept incoming connections, with a queue for pending ones.
+     pred=Some("purpose a socket as ready to accept incoming connections with a queue for pending ones") pred_ids=[] subj=Some("sys::socket::listen") entities=["sys::socket::listen", "Marks"]
+ 13        10.25 (0.570x) sys::socket::accept purpose: Accepts an incoming connection on a listening socket and returns a new socket for it.
+     pred=Some("purpose an incoming connection on a listening socket and returns a new socket for it") pred_ids=[] subj=Some("sys::socket::accept") entities=["sys::socket::accept", "Accepts"]
+ 14 PACK   10.25 (0.570x) sys::socket::accept4 purpose: Accepts an incoming connection like accept, also setting flags on the new socket.
+     pred=Some("purpose an incoming connection like accept also setting flags on the new socket") pred_ids=[] subj=Some("sys::socket::accept4") entities=["sys::socket::accept4", "Accepts"]
+ 15        10.25 (0.570x) sys::socket::accept signature: int accept(int, struct sockaddr *__restrict, socklen_t *__restrict).
+     pred=Some("signature int accept(int struct sockaddr restrict socklen_t restrict") pred_ids=[] subj=Some("sys::socket::accept") entities=["sys::socket::accept"]

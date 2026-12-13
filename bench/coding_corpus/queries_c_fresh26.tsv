@@ -1,0 +1,8 @@
+symptom	Which C function opens a file by path and flags and returns a file descriptor?	fcntl::open
+symptom	Which C function creates or truncates a file and returns a write only descriptor?	fcntl::creat
+symptom	Which C function installs a signal handler with flags and a signal mask?	signal::sigaction
+symptom	Which C function examines or changes the set of blocked signals?	signal::sigprocmask
+symptom	Which C function starts a new thread running a given routine?	pthread::pthread_create
+symptom	Which C function waits for a thread to terminate and collects its result?	pthread::pthread_join
+symptom	Which C function sends a signal to a process or process group?	signal::kill
+symptom	Which C function waits synchronously until one of a set of blocked signals arrives?	signal::sigwait

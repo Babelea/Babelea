@@ -1,0 +1,8 @@
+symptom	Which Java functional interface accepts one argument and produces a result?	java.util.function::Function
+symptom	Which Java functional interface supplies a value without taking arguments?	java.util.function::Supplier
+symptom	Which Java class buffers character input for efficient reading of text?	java.io::BufferedReader
+symptom	Which Java class is an endpoint for a TCP client connection?	java.net::Socket
+symptom	Which Java class provides static methods for file and directory operations?	java.nio.file::Files
+symptom	Which Java interface is a sequence of elements supporting aggregate operations?	java.util.stream::Stream
+symptom	Which Java class generates pairs of public and private keys?	java.security::KeyPairGenerator
+symptom	Which Java class generates secret keys for a cryptographic algorithm?	javax.crypto::KeyGenerator

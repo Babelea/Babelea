@@ -1,0 +1,29 @@
+budget=500
+coding-c-musl-v1.2.5: 13297 statements, 243137 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=13297 active=13297 superseded=0 in 2.13s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 2/8 mean precision 0.018 owner precision 0.517 mean pack tokens 447 foreign facts 0/156 unrelated leaked 0/0
+  symptom: reach 2/8
+  MISS [symptom] pack=20 tok=493 Which C macro is the SCSI command that asks a device for its identity and capabilities?
+  MISS [symptom] pack=16 tok=380 Which C macro is the SCSI command that checks whether a unit is ready?
+  MISS [symptom] pack=23 tok=500 Which C macro is the SCSI command that reads the capacity of a disk?
+  MISS [symptom] pack=21 tok=493 Which C macro is the SCSI command that requests sense data after an error?
+  MISS [symptom] pack=22 tok=495 Which C macro is the SCSI command that starts or stops a unit?
+  MISS [symptom] pack=22 tok=487 Which C macro is the SCSI command that flushes cached data to the medium?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.50s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=34163 active=33998 superseded=165 in 6.69s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 2/8 mean precision 0.018 owner precision 0.736 mean pack tokens 430 foreign facts 1/147 unrelated leaked 0/0
+  symptom: reach 2/8
+  MISS [symptom] pack=20 tok=498 Which C macro is the SCSI command that asks a device for its identity and capabilities?
+  MISS [symptom] pack=17 tok=404 Which C macro is the SCSI command that checks whether a unit is ready?
+  MISS [symptom] pack=17 tok=406 Which C macro is the SCSI command that reads the capacity of a disk?
+  MISS [symptom] pack=21 tok=498 Which C macro is the SCSI command that requests sense data after an error?
+  MISS [symptom] pack=17 tok=406 Which C macro is the SCSI command that starts or stops a unit?
+  MISS [symptom] pack=23 tok=495 Which C macro is the SCSI command that flushes cached data to the medium?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=13297 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

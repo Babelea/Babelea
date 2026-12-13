@@ -1,0 +1,80 @@
+== gold=java.text::SimpleDateFormat seeds=64 cand=2719 top=42.49 packed=10/218tok
+   Which Java class formats dates and times for a locale with a pattern?
+  0 PACK   42.49 (1.000x) java.time.format.DateTimeFormatter::ofPattern purpose: Builds a formatter from a pattern such as yyyy-MM-dd for dates and times.
+     pred=Some("java.time.format purpose a formatter from a pattern such as yyyy-mm-dd for dates and times") pred_ids=[] subj=Some("DateTimeFormatter::ofPattern") entities=["DateTimeFormatter::ofPattern", "Builds"]
+  1 PACK   41.15 (0.969x) java.text::DateFormat purpose: Format and parse dates and times for a locale.
+     pred=Some("java purpose and parse dates and times for a locale") pred_ids=[] subj=Some("text::DateFormat") entities=["text::DateFormat", "Format"]
+  2        35.33 (0.832x) java.lang.Character::isJavaLetter is a method of the Character class in package java.lang.
+     pred=Some("java.lang is a method of the class in package java.lang") pred_ids=[] subj=Some("Character::isJavaLetter") entities=["Character::isJavaLetter", "Character"]
+  3        35.33 (0.832x) java.lang.Character::isJavaIdentifierStart is a method of the Character class in package java.lang.
+     pred=Some("java.lang is a method of the class in package java.lang") pred_ids=[] subj=Some("Character::isJavaIdentifierStart") entities=["Character::isJavaIdentifierStart", "Character"]
+  4        35.33 (0.832x) java.lang.Character::isJavaLetterOrDigit is a method of the Character class in package java.lang.
+     pred=Some("java.lang is a method of the class in package java.lang") pred_ids=[] subj=Some("Character::isJavaLetterOrDigit") entities=["Character::isJavaLetterOrDigit", "Character"]
+  5 PACK   35.33 (0.832x) java.lang.Character::isJavaIdentifierPart is a method of the Character class in package java.lang.
+     pred=Some("java.lang is a method of the class in package java.lang") pred_ids=[] subj=Some("Character::isJavaIdentifierPart") entities=["Character::isJavaIdentifierPart", "Character"]
+  6 PACK   33.95 (0.799x) java.lang.Character::isJavaLetterOrDigit signature: @Deprecated(since="") public static boolean isJavaLetterOrDigit(char ch).
+     pred=Some("java.lang signature deprecated(since public static boolean isjavaletterordigit(char ch") pred_ids=[] subj=Some("Character::isJavaLetterOrDigit") entities=["Character::isJavaLetterOrDigit"]
+  7        33.95 (0.799x) java.lang.Character::isJavaLetterOrDigit is deprecated.
+     pred=Some("java.lang is deprecated") pred_ids=[] subj=Some("Character::isJavaLetterOrDigit") entities=["Character::isJavaLetterOrDigit"]
+  8        33.95 (0.799x) java.lang.Character::isJavaIdentifierStart signature: @SuppressWarnings("") public static boolean isJavaIdentifierStart(int codePoint).
+     pred=Some("java.lang signature suppresswarnings public static boolean isjavaidentifierstart(int codepoint") pred_ids=[] subj=Some("Character::isJavaIdentifierStart") entities=["Character::isJavaIdentifierStart"]
+  9        33.95 (0.799x) java.lang.Character::isJavaLetter signature: @Deprecated(since="") public static boolean isJavaLetter(char ch).
+     pred=Some("java.lang signature deprecated(since public static boolean isjavaletter(char ch") pred_ids=[] subj=Some("Character::isJavaLetter") entities=["Character::isJavaLetter"]
+ 10 PACK   33.95 (0.799x) java.lang.Character::isJavaLetter is deprecated.
+     pred=Some("java.lang is deprecated") pred_ids=[] subj=Some("Character::isJavaLetter") entities=["Character::isJavaLetter"]
+ 11        33.95 (0.799x) java.lang.Character::isJavaIdentifierPart signature: @SuppressWarnings("") public static boolean isJavaIdentifierPart(int codePoint).
+     pred=Some("java.lang signature suppresswarnings public static boolean isjavaidentifierpart(int codepoint") pred_ids=[] subj=Some("Character::isJavaIdentifierPart") entities=["Character::isJavaIdentifierPart"]
+ 12 PACK   33.95 (0.799x) java.lang.Character::isJavaIdentifierStart signature: @SuppressWarnings("") public static boolean isJavaIdentifierStart(char ch).
+     pred=Some("java.lang signature suppresswarnings public static boolean isjavaidentifierstart(char ch") pred_ids=[] subj=Some("Character::isJavaIdentifierStart") entities=["Character::isJavaIdentifierStart"]
+ 13        33.95 (0.799x) java.lang.Character::isJavaIdentifierPart signature: @SuppressWarnings("") public static boolean isJavaIdentifierPart(char ch).
+     pred=Some("java.lang signature suppresswarnings public static boolean isjavaidentifierpart(char ch") pred_ids=[] subj=Some("Character::isJavaIdentifierPart") entities=["Character::isJavaIdentifierPart"]
+ 14 PACK   27.62 (0.650x) java.util.regex.Pattern::matches is a method of the Pattern class in package java.util.regex.
+     pred=Some("java.util.regex is a method of the class in package java.util.regex") pred_ids=[] subj=Some("Pattern::matches") entities=["Pattern::matches", "Pattern"]
+ 15        27.62 (0.650x) java.util.regex.Pattern::CASE_INSENSITIVE is a field of the Pattern class in package java.util.regex.
+     pred=Some("java.util.regex is a field of the class in package java.util.regex") pred_ids=[] subj=Some("Pattern::CASE_INSENSITIVE") entities=["Pattern::CASE_INSENSITIVE", "Pattern"]
+ 36        19.20 (0.452x) java.text::SimpleDateFormat purpose: Date format using a pattern of letters for year month day and time fields.
+     pred=Some("java purpose format using a pattern of letters for year month day and time fields") pred_ids=[] subj=Some("text::SimpleDateFormat") entities=["text::SimpleDateFormat", "Date"]
+277         8.58 (0.202x) java.text::SimpleDateFormat signature: public class SimpleDateFormat extends DateFormat.
+     pred=Some("java signature public class extends") pred_ids=[] subj=Some("text::SimpleDateFormat") entities=["text::SimpleDateFormat", "SimpleDateFormat", "DateFormat"]
+278         8.58 (0.202x) java.text::SimpleDateFormat is a class in package java.text.
+     pred=Some("java is a class in package java.text") pred_ids=[] subj=Some("text::SimpleDateFormat") entities=["text::SimpleDateFormat"]
+== gold=java.text::Collator seeds=64 cand=1942 top=56.21 packed=7/147tok
+   Which Java class compares strings according to locale collation rules?
+  0 PACK   56.21 (1.000x) java.text::CollationKey purpose: Key comparing strings quickly under locale collation rules.
+     pred=Some("java purpose comparing strings quickly under locale collation rules") pred_ids=[] subj=Some("text::CollationKey") entities=["text::CollationKey", "Key"]
+  1 PACK   46.55 (0.828x) java.text.Collator::compare purpose: Compares two strings in locale ordering, where accented letters sort near their base letters.
+     pred=Some("java.text purpose two strings in locale ordering where accented letters sort near their base letters") pred_ids=[] subj=Some("Collator::compare") entities=["Collator::compare", "Compares"]
+  2 PACK   42.33 (0.753x) java.text.Collator::getCollationKey purpose: Builds a comparable key so many strings can be sorted by locale order repeatedly.
+     pred=Some("java.text purpose a comparable key so many strings can be sorted by locale order repeatedly") pred_ids=[] subj=Some("Collator::getCollationKey") entities=["Collator::getCollationKey", "Builds"]
+  3 PACK   36.54 (0.650x) java.util.Locale::getScript signature: public String getScript().
+     pred=Some("java.util signature public getscript") pred_ids=[] subj=Some("Locale::getScript") entities=["Locale::getScript", "String"]
+  4 PACK   36.54 (0.650x) java.util.Locale::Locale is a method of the Locale class in package java.util.
+     pred=Some("java.util is a method of the class in package java.util") pred_ids=[] subj=Some("Locale::Locale") entities=["Locale::Locale", "Locale"]
+  5        36.54 (0.650x) java.util.Locale::getVariant signature: public String getVariant().
+     pred=Some("java.util signature public getvariant") pred_ids=[] subj=Some("Locale::getVariant") entities=["Locale::getVariant", "String"]
+  6        36.54 (0.650x) java.util.Locale::CHINESE is a field of the Locale class in package java.util.
+     pred=Some("java.util is a field of the class in package java.util") pred_ids=[] subj=Some("Locale::CHINESE") entities=["Locale::CHINESE", "Locale"]
+  7        36.54 (0.650x) java.util.Locale::getCountry is a method of the Locale class in package java.util.
+     pred=Some("java.util is a method of the class in package java.util") pred_ids=[] subj=Some("Locale::getCountry") entities=["Locale::getCountry", "Locale"]
+  8        36.54 (0.650x) java.util.Locale::getISO3Language signature: public String getISO3Language() throws MissingResourceException.
+     pred=Some("java.util signature public getiso language throws") pred_ids=[] subj=Some("Locale::getISO3Language") entities=["Locale::getISO3Language", "String", "3", "MissingResourceException"]
+  9        36.54 (0.650x) java.util.Locale::Locale signature: @Deprecated(since="") public Locale(String language, String country).
+     pred=Some("java.util signature deprecated(since public language country") pred_ids=[] subj=Some("Locale::Locale") entities=["Locale::Locale", "Locale(String", "String"]
+ 10        36.54 (0.650x) java.util.Locale::clone is a method of the Locale class in package java.util.
+     pred=Some("java.util is a method of the class in package java.util") pred_ids=[] subj=Some("Locale::clone") entities=["Locale::clone", "Locale"]
+ 11        36.54 (0.650x) java.lang.reflect.AccessFlag.Location::INNER_CLASS is a enum constant of the Location enum in package java.lang.reflect.
+     pred=Some("java.lang.reflect.accessflag is a enum constant of the enum in package java.lang.reflect") pred_ids=[] subj=Some("Location::INNER_CLASS") entities=["Location::INNER_CLASS", "Location"]
+ 12        36.54 (0.650x) java.util.Locale::US is a field of the Locale class in package java.util.
+     pred=Some("java.util is a field of the class in package java.util") pred_ids=[] subj=Some("Locale::US") entities=["Locale::US", "Locale"]
+ 13 PACK   36.54 (0.650x) java.lang.reflect.AccessFlag.Location::CLASS is a enum constant of the Location enum in package java.lang.reflect.
+     pred=Some("java.lang.reflect.accessflag is a enum constant of the enum in package java.lang.reflect") pred_ids=[] subj=Some("Location::CLASS") entities=["Location::CLASS", "Location"]
+ 14        36.54 (0.650x) java.util.Locale::ROOT is a field of the Locale class in package java.util.
+     pred=Some("java.util is a field of the class in package java.util") pred_ids=[] subj=Some("Locale::ROOT") entities=["Locale::ROOT", "Locale"]
+ 15        36.54 (0.650x) java.util.Locale::getDefault signature: public static Locale getDefault().
+     pred=Some("java.util signature public static getdefault") pred_ids=[] subj=Some("Locale::getDefault") entities=["Locale::getDefault", "Locale"]
+ 22        27.36 (0.487x) java.text::Collator purpose: Locale sensitive comparison of strings for sorting text.
+     pred=Some("java purpose sensitive comparison of strings for sorting text") pred_ids=[] subj=Some("text::Collator") entities=["text::Collator", "Locale"]
+131        12.22 (0.217x) java.text::Collator is a class in package java.text.
+     pred=Some("java is a class in package java.text") pred_ids=[] subj=Some("text::Collator") entities=["text::Collator"]
+132        12.22 (0.217x) java.text::Collator signature: public abstract class Collator implements java.util.Comparator<Object>, Cloneable.
+     pred=Some("java signature public abstract class implements java.util.comparator<object") pred_ids=[] subj=Some("text::Collator") entities=["text::Collator", "Collator", "Cloneable"]

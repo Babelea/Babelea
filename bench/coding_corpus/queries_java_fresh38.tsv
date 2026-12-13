@@ -1,0 +1,8 @@
+symptom	Which Java class defines standard units of date and time duration?	java.time.temporal::ChronoUnit
+symptom	Which Java class provides common adjusters that modify a date?	java.time.temporal::TemporalAdjusters
+symptom	Which Java class defines fields for week based dates?	java.time.temporal::WeekFields
+symptom	Which Java class describes the range of valid values for a date field?	java.time.temporal::ValueRange
+symptom	Which Java class wraps raw bytes as a secret key?	javax.crypto.spec::SecretKeySpec
+symptom	Which Java class holds an initialization vector for a cipher?	javax.crypto.spec::IvParameterSpec
+symptom	Which Java class holds parameters for Galois counter mode encryption?	javax.crypto.spec::GCMParameterSpec
+symptom	Which Java class holds a password for password based encryption key derivation?	javax.crypto.spec::PBEKeySpec

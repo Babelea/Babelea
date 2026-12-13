@@ -1,0 +1,8 @@
+symptom	Which C++ class is a mutual exclusion lock for protecting shared data?	std::mutex
+symptom	Which C++ class template shares ownership of a heap object by reference counting?	std::shared_ptr
+symptom	Which C++ class represents a sequence of characters as text?	std::string
+symptom	Which C++ class template is a hash table of key value pairs?	std::unordered_map
+symptom	Which C++ function sorts a range of elements into order?	std::sort
+symptom	Which C++ class lets threads wait until notified of a condition?	std::condition_variable
+symptom	Which C++ class template provides atomic operations on a value?	std::atomic
+symptom	Which C++ class template retrieves a value produced asynchronously?	std::future
