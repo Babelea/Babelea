@@ -15832,3 +15832,44 @@ concurrent 62 pack-margin form). (4) Coding-mix tax (21),
 alias-side seed form. (5) HTML/CSS license and default
 co-ingest held. (6) HotpotQA reader A/B at large after
 quota reset. (7) LongMemEval for supersession.
+
+### 12.105 Cycle 105: C float + sys/inotify gloss adopted; validator-retry 6/54 (2026-12-14)
+
+**SWE patch A/B.** Validator-retry 6/54 rows, quota-bound,
+untouched this cycle. Paired-complete 31 stands. No ranking
+claim.
+
+**C float gloss: adopted (28).**
+`cycle105_c_float_gloss.py`, self-authored. Sealed fresh70
+alone 0/8 -> 8/8 all form (precision 0.000 -> 0.127);
+flt form 4/8, rest form 4/8; in-set 24/24 alone
+(precision 0.242 -> 0.241, small dip within precedent).
+
+**C sys/inotify gloss: adopted (28), chained on float
+all.** `cycle105_c_inotify_gloss.py`, self-authored. Sealed
+fresh71 alone 1/8 -> 8/8 all form (precision 0.005 ->
+0.094); events form 4/8, rest form 5/8; in-set 24/24 alone
+(precision 0.242 -> 0.241 cumulative). C patch 16,029 ->
+16,085 facts, glossed 5,359 -> 5,415 of 9,075. Claim scope
+as before.
+
+**Eight-patch full mix, adopted forms** (210,340 facts
+with production, 189,474 coding): in-set alone 172/192,
+coding-mix 151/192, full-mix 153/192; production
+identical (15/16, 0.981, foreign 0/204); patch removal
+exact. Coding-mix tax 21. Default co-ingest, HTML/CSS
+license, Java/C++ purpose-prose remain user decisions.
+
+**Invariants.** Test suite 127/127 plus 12 atomizer unit
+tests; probe/gate logs byte-identical to cycle 104; patch
+removal exact.
+
+**Next candidates**: (1) validator-retry 54 complete ->
+paired strict resolved recompute; then cf_r450.
+(2) Exact-replacement if retry does not lift applies.
+(3) Gloss expansion (C spawn 27, sys/ttydefaults 27,
+arpa/ftp 26, fmtmsg 26; elf 2,615 separate; Java java.util
+110 / concurrent 62 pack-margin form). (4) Coding-mix tax
+(21), alias-side seed form. (5) HTML/CSS license and
+default co-ingest held. (6) HotpotQA reader A/B at large
+after quota reset. (7) LongMemEval for supersession.

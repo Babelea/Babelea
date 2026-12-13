@@ -1,0 +1,8 @@
+symptom	Which C macro gives the largest finite value of the float type?	float::FLT_MAX
+symptom	Which C macro gives the difference between 1 and the least float value greater than 1?	float::FLT_EPSILON
+symptom	Which C macro tells the rounding mode used for floating point addition?	float::FLT_ROUNDS
+symptom	Which C macro gives the radix of the exponent representation for floating point types?	float::FLT_RADIX
+symptom	Which C macro gives the largest finite value of the double type?	float::DBL_MAX
+symptom	Which C macro gives the number of decimal digits that round trip through a double without change?	float::DBL_DECIMAL_DIG
+symptom	Which C macro gives the smallest positive normal value of the double type?	float::DBL_MIN
+symptom	Which C macro says whether the long double type supports subnormal numbers?	float::LDBL_HAS_SUBNORM

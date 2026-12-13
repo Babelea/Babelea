@@ -1,0 +1,25 @@
+budget=500
+coding-c-musl-v1.2.5: 16043 statements, 301036 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=16043 active=16043 superseded=0 in 2.63s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 4/8 mean precision 0.056 owner precision 0.306 mean pack tokens 276 foreign facts 0/98 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=5 tok=94 Which C macro gives the largest finite value of the double type?
+  MISS [symptom] pack=8 tok=173 Which C macro gives the number of decimal digits that round trip through a double without change?
+  MISS [symptom] pack=21 tok=487 Which C macro gives the smallest positive normal value of the double type?
+  MISS [symptom] pack=12 tok=298 Which C macro says whether the long double type supports subnormal numbers?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.24s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=36909 active=36744 superseded=165 in 5.75s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 4/8 mean precision 0.170 owner precision 0.360 mean pack tokens 287 foreign facts 0/101 unrelated leaked 0/0
+  symptom: reach 4/8
+  MISS [symptom] pack=23 tok=494 Which C macro gives the largest finite value of the double type?
+  MISS [symptom] pack=2 tok=41 Which C macro gives the number of decimal digits that round trip through a double without change?
+  MISS [symptom] pack=21 tok=483 Which C macro gives the smallest positive normal value of the double type?
+  MISS [symptom] pack=13 tok=312 Which C macro says whether the long double type supports subnormal numbers?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=16043 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

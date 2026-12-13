@@ -1,0 +1,8 @@
+symptom	Which inotify event mask bit reports that a file was modified?	sys::inotify::IN_MODIFY
+symptom	Which inotify event mask bit reports that a file was moved out of a watched directory?	sys::inotify::IN_MOVED_FROM
+symptom	Which inotify event mask bit reports that a watched file itself was deleted?	sys::inotify::IN_DELETE_SELF
+symptom	Which inotify event mask bit combines all the inotify event bits?	sys::inotify::IN_ALL_EVENTS
+symptom	Which inotify flag makes the inotify file descriptor close on exec?	sys::inotify::IN_CLOEXEC
+symptom	Which inotify flag asks for events only when the watched path is a directory?	sys::inotify::IN_ONLYDIR
+symptom	Which inotify event bit reports that the event queue overflowed and events were lost?	sys::inotify::IN_Q_OVERFLOW
+symptom	Which inotify structure describes one filesystem event read from the inotify descriptor?	sys::inotify::inotify_event

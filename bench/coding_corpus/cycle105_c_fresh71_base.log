@@ -1,0 +1,31 @@
+budget=500
+coding-c-musl-v1.2.5: 16057 statements, 301353 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=16057 active=16057 superseded=0 in 7.10s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 1/8 mean precision 0.005 owner precision 0.687 mean pack tokens 306 foreign facts 0/110 unrelated leaked 0/0
+  symptom: reach 1/8
+  MISS [symptom] pack=11 tok=238 Which inotify event mask bit reports that a file was modified?
+  MISS [symptom] pack=9 tok=220 Which inotify event mask bit reports that a file was moved out of a watched directory?
+  MISS [symptom] pack=22 tok=481 Which inotify event mask bit reports that a watched file itself was deleted?
+  MISS [symptom] pack=6 tok=144 Which inotify flag makes the inotify file descriptor close on exec?
+  MISS [symptom] pack=15 tok=344 Which inotify flag asks for events only when the watched path is a directory?
+  MISS [symptom] pack=22 tok=495 Which inotify event bit reports that the event queue overflowed and events were lost?
+  MISS [symptom] pack=1 tok=23 Which inotify structure describes one filesystem event read from the inotify descriptor?
+prod-only store: facts=20866 active=20701 superseded=165 in 3.38s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=36923 active=36758 superseded=165 in 10.08s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 1/8 mean precision 0.005 owner precision 0.726 mean pack tokens 320 foreign facts 0/115 unrelated leaked 0/0
+  symptom: reach 1/8
+  MISS [symptom] pack=13 tok=286 Which inotify event mask bit reports that a file was modified?
+  MISS [symptom] pack=11 tok=263 Which inotify event mask bit reports that a file was moved out of a watched directory?
+  MISS [symptom] pack=22 tok=485 Which inotify event mask bit reports that a watched file itself was deleted?
+  MISS [symptom] pack=6 tok=144 Which inotify flag makes the inotify file descriptor close on exec?
+  MISS [symptom] pack=15 tok=344 Which inotify flag asks for events only when the watched path is a directory?
+  MISS [symptom] pack=22 tok=497 Which inotify event bit reports that the event queue overflowed and events were lost?
+  MISS [symptom] pack=2 tok=45 Which inotify structure describes one filesystem event read from the inotify descriptor?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=16057 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

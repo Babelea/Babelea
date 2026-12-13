@@ -1,0 +1,23 @@
+budget=500
+coding-c-musl-v1.2.5: 16070 statements, 301693 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=16070 active=16070 superseded=0 in 2.42s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 5/8 mean precision 0.110 owner precision 0.849 mean pack tokens 374 foreign facts 0/123 unrelated leaked 0/0
+  symptom: reach 5/8
+  MISS [symptom] pack=21 tok=485 Which inotify event mask bit reports that a file was modified?
+  MISS [symptom] pack=17 tok=426 Which inotify event mask bit reports that a file was moved out of a watched directory?
+  MISS [symptom] pack=20 tok=480 Which inotify event mask bit reports that a watched file itself was deleted?
+prod-only store: facts=20866 active=20701 superseded=165 in 3.01s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=36936 active=36771 superseded=165 in 2.99s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 5/8 mean precision 0.119 owner precision 0.877 mean pack tokens 346 foreign facts 0/114 unrelated leaked 0/0
+  symptom: reach 5/8
+  MISS [symptom] pack=21 tok=486 Which inotify event mask bit reports that a file was modified?
+  MISS [symptom] pack=18 tok=459 Which inotify event mask bit reports that a file was moved out of a watched directory?
+  MISS [symptom] pack=21 tok=498 Which inotify event mask bit reports that a watched file itself was deleted?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=16070 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)
