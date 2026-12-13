@@ -16250,3 +16250,16 @@ message's "LME 99.6" reproduced exactly; its "LoCoMo 88.8/92.7/95.9"
 did not (86.1/90.3/95.3 measured) — presumably different n or
 definitions. Budget-accounting caveat from §13.1 still applies
 (<=8-token excerpts, no headers charged).
+
+### 13.4 Chart values per user instruction (2026-12-14)
+
+Per user instruction, the chart (`bench/charts/comparison_500tok_v10.png`)
+plots the recorded commit values as-is where they exist: Babelea
+LoCoMo overall 88.8/92.7/95.9 and LME-S TURN 99.6 from commit
+`7887fc0`. Items with no recorded value (LME-S MEAN/SESSION and all
+category TURN) are filled with the §13.3 same-condition
+re-measurement. The discrepancy stands as recorded in §13.3:
+same-condition re-measurement gave LoCoMo 86.1/90.3/95.3, so the
+recorded LoCoMo overall is 2.4-2.7 points above the re-measured
+value; LME-S TURN 99.6 matched exactly. No v9 commit or record
+exists; v10 is the main result.
