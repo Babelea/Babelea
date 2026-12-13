@@ -1,0 +1,23 @@
+budget=500
+coding-c-musl-v1.2.5: 15919 statements, 298414 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=15919 active=15919 superseded=0 in 1.66s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 5/8 mean precision 0.162 owner precision 0.601 mean pack tokens 209 foreign facts 0/77 unrelated leaked 0/0
+  symptom: reach 5/8
+  MISS [symptom] pack=22 tok=486 Which C floating point classification code marks a subnormal value smaller than the smallest normal?
+  MISS [symptom] pack=1 tok=14 Which C bit in math_errhandling means math errors are reported through errno?
+  MISS [symptom] pack=9 tok=249 Which C variable holds the sign of the gamma function result from lgamma?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.06s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=36785 active=36620 superseded=165 in 2.82s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 5/8 mean precision 0.226 owner precision 0.694 mean pack tokens 205 foreign facts 0/75 unrelated leaked 0/0
+  symptom: reach 5/8
+  MISS [symptom] pack=22 tok=486 Which C floating point classification code marks a subnormal value smaller than the smallest normal?
+  MISS [symptom] pack=1 tok=14 Which C bit in math_errhandling means math errors are reported through errno?
+  MISS [symptom] pack=10 tok=274 Which C variable holds the sign of the gamma function result from lgamma?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=15919 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

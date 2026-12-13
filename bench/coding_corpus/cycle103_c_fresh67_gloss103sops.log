@@ -1,0 +1,23 @@
+budget=500
+coding-c-musl-v1.2.5: 15951 statements, 299111 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=15951 active=15951 superseded=0 in 2.21s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 5/8 mean precision 0.074 owner precision 0.669 mean pack tokens 345 foreign facts 0/121 unrelated leaked 0/0
+  symptom: reach 5/8
+  MISS [symptom] pack=22 tok=495 Which C flag allocates a shared memory segment backed by huge pages?
+  MISS [symptom] pack=22 tok=499 Which C huge page size option requests two megabyte pages for a shared memory segment?
+  MISS [symptom] pack=21 tok=493 Which C flag creates a shared memory segment without reserving swap space for it?
+prod-only store: facts=20866 active=20701 superseded=165 in 1.72s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=36817 active=36652 superseded=165 in 4.34s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 5/8 mean precision 0.072 owner precision 0.693 mean pack tokens 337 foreign facts 5/120 unrelated leaked 0/0
+  symptom: reach 5/8
+  MISS [symptom] pack=22 tok=497 Which C flag allocates a shared memory segment backed by huge pages?
+  MISS [symptom] pack=22 tok=491 Which C huge page size option requests two megabyte pages for a shared memory segment?
+  MISS [symptom] pack=21 tok=495 Which C flag creates a shared memory segment without reserving swap space for it?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=15951 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)

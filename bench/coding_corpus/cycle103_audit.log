@@ -1,0 +1,29 @@
+== C subjects without purpose, by header (top 12) ==
+elf: 2615
+math: 34
+sys/shm: 34
+threads: 33
+dirent: 29
+float: 28
+sys/inotify: 28
+spawn: 27
+sys/ttydefaults: 27
+arpa/ftp: 26
+fmtmsg: 26
+tar: 25
+c subjects total=9075 glossed=5229
+-- math (34), by kind: {'macro': 33, 'variable': 1}
+math::FP_FAST_FMA math::FP_FAST_FMAF math::FP_FAST_FMAL math::FP_ILOGB0 math::FP_ILOGBNAN math::FP_INFINITE math::FP_NAN math::FP_NORMAL math::FP_SUBNORMAL math::FP_ZERO math::HUGE math::HUGE_VAL math::HUGE_VALF math::HUGE_VALL math::INFINITY math::MATH_ERREXCEPT math::MATH_ERRNO math::MAXFLOAT math::M_1_PI math::M_2_PI math::M_2_SQRTPI math::M_E math::M_LN10 math::M_LN2 math::M_LOG10E math::M_LOG2E math::M_PI math::M_PI_2 math::M_PI_4 math::M_SQRT1_2 math::M_SQRT2 math::NAN math::math_errhandling math::signgam
+-- sys/shm (34), by kind: {'macro': 29, 'function': 4, 'type': 1}
+sys::shm::SHM_DEST sys::shm::SHM_EXEC sys::shm::SHM_HUGETLB sys::shm::SHM_HUGE_16GB sys::shm::SHM_HUGE_16MB sys::shm::SHM_HUGE_1GB sys::shm::SHM_HUGE_1MB sys::shm::SHM_HUGE_256MB sys::shm::SHM_HUGE_2GB sys::shm::SHM_HUGE_2MB sys::shm::SHM_HUGE_32MB sys::shm::SHM_HUGE_512KB sys::shm::SHM_HUGE_512MB sys::shm::SHM_HUGE_64KB sys::shm::SHM_HUGE_8MB sys::shm::SHM_HUGE_MASK sys::shm::SHM_HUGE_SHIFT sys::shm::SHM_INFO sys::shm::SHM_LOCK sys::shm::SHM_LOCKED sys::shm::SHM_NORESERVE sys::shm::SHM_R sys::shm::SHM_RDONLY sys::shm::SHM_REMAP sys::shm::SHM_RND sys::shm::SHM_STAT sys::shm::SHM_STAT_ANY sys::shm::SHM_UNLOCK sys::shm::SHM_W sys::shm::shmat sys::shm::shmatt_t sys::shm::shmctl sys::shm::shmdt sys::shm::shmget
+-- threads (33), by kind: {'macro': 3, 'function': 24, 'type': 3, 'function-like': 1, 'function-pointer': 2}
+threads::ONCE_FLAG_INIT threads::TSS_DTOR_ITERATIONS threads::call_once threads::cnd_broadcast threads::cnd_destroy threads::cnd_init threads::cnd_signal threads::cnd_timedwait threads::cnd_wait threads::mtx_destroy threads::mtx_init threads::mtx_lock threads::mtx_timedlock threads::mtx_trylock threads::mtx_unlock threads::once_flag threads::thrd_create threads::thrd_current threads::thrd_detach threads::thrd_equal threads::thrd_exit threads::thrd_join threads::thrd_sleep threads::thrd_start_t threads::thrd_t threads::thrd_yield threads::thread_local threads::tss_create threads::tss_delete threads::tss_dtor_t threads::tss_get threads::tss_set threads::tss_t
+-- dirent (29), by kind: {'type': 1, 'function-like': 2, 'macro': 19, 'function': 7}
+dirent::DIR dirent::DTTOIF dirent::DT_BLK dirent::DT_CHR dirent::DT_DIR dirent::DT_FIFO dirent::DT_LNK dirent::DT_REG dirent::DT_SOCK dirent::DT_UNKNOWN dirent::DT_WHT dirent::IFTODT dirent::alphasort dirent::alphasort64 dirent::d_fileno dirent::dirent64 dirent::dirfd dirent::fdopendir dirent::getdents dirent::getdents64 dirent::ino64_t dirent::off64_t dirent::readdir64 dirent::readdir64_r dirent::readdir_r dirent::scandir dirent::scandir64 dirent::versionsort dirent::versionsort64
+-- float (28), by kind: {'macro': 28}
+float::DBL_DECIMAL_DIG float::DBL_DIG float::DBL_EPSILON float::DBL_HAS_SUBNORM float::DBL_MANT_DIG float::DBL_MAX float::DBL_MAX_10_EXP float::DBL_MAX_EXP float::DBL_MIN float::DBL_MIN_10_EXP float::DBL_MIN_EXP float::DBL_TRUE_MIN float::FLT_DECIMAL_DIG float::FLT_DIG float::FLT_EPSILON float::FLT_HAS_SUBNORM float::FLT_MANT_DIG float::FLT_MAX float::FLT_MAX_10_EXP float::FLT_MAX_EXP float::FLT_MIN float::FLT_MIN_10_EXP float::FLT_MIN_EXP float::FLT_RADIX float::FLT_ROUNDS float::FLT_TRUE_MIN float::LDBL_DECIMAL_DIG float::LDBL_HAS_SUBNORM
+
+== Java class-level without purpose, by package (top 12) ==
+java.util: 110
+java.util.concurrent: 62
+java class-level total=1184 glossed=1012
