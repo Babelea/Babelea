@@ -331,4 +331,9 @@ impl Store {
     pub fn active_facts(&self) -> impl Iterator<Item = &Fact> {
         self.facts.values().filter(|f| f.superseded_by.is_none())
     }
+
+    /// All facts in the store, including superseded ones.
+    pub fn all_facts(&self) -> impl Iterator<Item = &Fact> {
+        self.facts.values()
+    }
 }

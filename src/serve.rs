@@ -1,0 +1,749 @@
+//! Persistent zero-dependency JSON-RPC 2.0 / MCP stdio server (`babelea serve`).
+//!
+//! Keeps an [`OverlayEngine`] (`mmap` `.bpack` base + `.btomb` tombstones +
+//! live delta layer) resident in memory so coding agents and harnesses can
+//! trigger sub-millisecond queries, checkpoint repacks, live upserts,
+//! tombstoning, and compaction over stdio with zero cold-start overhead.
+//!
+//! Supported JSON-RPC 2.0 methods:
+//! - MCP lifecycle: `initialize`, `notifications/initialized`, `ping`,
+//!   `tools/list`, `tools/call`
+//! - Direct RPC shortcuts: `babelea/query`, `babelea/repack`,
+//!   `babelea/upsert`, `babelea/tombstone`, `babelea/compact`, `babelea/stats`
+
+use crate::overlay::{OverlayEngine, OverlaySource};
+use crate::repack::{Checkpoint, RepackRequest};
+use crate::tokenizer::Tokenizer;
+use std::collections::BTreeMap;
+use std::io::{self, BufRead, Write};
+use std::path::Path;
+
+// ---------------------------------------------------------------------------
+// Minimal zero-dependency JSON value, parser, and serializer
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum JsonVal {
+    Null,
+    Bool(bool),
+    UInt(u64),
+    Num(f64),
+    Str(String),
+    Arr(Vec<JsonVal>),
+    Obj(BTreeMap<String, JsonVal>),
+}
+
+impl JsonVal {
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            JsonVal::Str(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    pub fn as_u64(&self) -> Option<u64> {
+        match self {
+            JsonVal::UInt(u) => Some(*u),
+            JsonVal::Num(n) if *n >= 0.0 => Some(*n as u64),
+            JsonVal::Str(s) => s.parse::<u64>().ok(),
+            _ => None,
+        }
+    }
+
+    pub fn as_usize(&self) -> Option<usize> {
+        self.as_u64().map(|v| v as usize)
+    }
+
+    pub fn as_obj(&self) -> Option<&BTreeMap<String, JsonVal>> {
+        match self {
+            JsonVal::Obj(m) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub fn as_arr(&self) -> Option<&[JsonVal]> {
+        match self {
+            JsonVal::Arr(v) => Some(v.as_slice()),
+            _ => None,
+        }
+    }
+
+    pub fn get(&self, key: &str) -> Option<&JsonVal> {
+        self.as_obj()?.get(key)
+    }
+
+    pub fn to_json_string(&self) -> String {
+        let mut out = String::new();
+        self.write_json(&mut out);
+        out
+    }
+
+    fn write_json(&self, out: &mut String) {
+        match self {
+            JsonVal::Null => out.push_str("null"),
+            JsonVal::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            JsonVal::UInt(u) => out.push_str(&u.to_string()),
+            JsonVal::Num(n) => {
+                if n.is_finite() {
+                    if n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 {
+                        out.push_str(&format!("{}", *n as i64));
+                    } else {
+                        out.push_str(&format!("{n}"));
+                    }
+                } else {
+                    out.push_str("null");
+                }
+            }
+            JsonVal::Str(s) => write_json_str(s, out),
+            JsonVal::Arr(arr) => {
+                out.push('[');
+                for (i, v) in arr.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    v.write_json(out);
+                }
+                out.push(']');
+            }
+            JsonVal::Obj(map) => {
+                out.push('{');
+                for (i, (k, v)) in map.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    write_json_str(k, out);
+                    out.push(':');
+                    v.write_json(out);
+                }
+                out.push('}');
+            }
+        }
+    }
+}
+
+fn write_json_str(s: &str, out: &mut String) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+struct JsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> JsonParser<'a> {
+    fn new(input: &'a str) -> Self {
+        Self {
+            bytes: input.as_bytes(),
+            pos: 0,
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() {
+            match self.bytes[self.pos] {
+                b' ' | b'\t' | b'\r' | b'\n' => self.pos += 1,
+                _ => break,
+            }
+        }
+    }
+
+    fn peek(&mut self) -> Option<u8> {
+        self.skip_ws();
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn parse_val(&mut self) -> Result<JsonVal, String> {
+        let b = self.peek().ok_or_else(|| "unexpected EOF".to_string())?;
+        match b {
+            b'n' => self.parse_lit(b"null", JsonVal::Null),
+            b't' => self.parse_lit(b"true", JsonVal::Bool(true)),
+            b'f' => self.parse_lit(b"false", JsonVal::Bool(false)),
+            b'"' => self.parse_str().map(JsonVal::Str),
+            b'[' => self.parse_arr(),
+            b'{' => self.parse_obj(),
+            b'-' | b'0'..=b'9' => self.parse_num(),
+            _ => Err(format!("unexpected byte '{}' at {}", b as char, self.pos)),
+        }
+    }
+
+    fn parse_lit(&mut self, lit: &[u8], val: JsonVal) -> Result<JsonVal, String> {
+        if self.bytes[self.pos..].starts_with(lit) {
+            self.pos += lit.len();
+            Ok(val)
+        } else {
+            Err(format!("invalid literal at {}", self.pos))
+        }
+    }
+
+    fn parse_str(&mut self) -> Result<String, String> {
+        if self.bytes.get(self.pos) != Some(&b'"') {
+            return Err("expected '\"'".to_string());
+        }
+        self.pos += 1;
+        let mut out = String::new();
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            if b == b'"' {
+                self.pos += 1;
+                return Ok(out);
+            }
+            if b == b'\\' {
+                self.pos += 1;
+                if self.pos >= self.bytes.len() {
+                    return Err("unterminated escape".to_string());
+                }
+                let esc = self.bytes[self.pos];
+                self.pos += 1;
+                match esc {
+                    b'"' => out.push('"'),
+                    b'\\' => out.push('\\'),
+                    b'/' => out.push('/'),
+                    b'b' => out.push('\u{0008}'),
+                    b'f' => out.push('\u{000C}'),
+                    b'n' => out.push('\n'),
+                    b'r' => out.push('\r'),
+                    b't' => out.push('\t'),
+                    b'u' => {
+                        let code = self.parse_hex4()?;
+                        if (0xD800..=0xDBFF).contains(&code)
+                            && self.bytes.get(self.pos..self.pos + 2) == Some(b"\\u")
+                        {
+                            self.pos += 2;
+                            let low = self.parse_hex4()?;
+                            let cp = 0x10000
+                                + (((code as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
+                            if let Some(ch) = char::from_u32(cp) {
+                                out.push(ch);
+                            }
+                        } else if let Some(ch) = char::from_u32(code as u32) {
+                            out.push(ch);
+                        }
+                    }
+                    other => return Err(format!("invalid escape \\{}", other as char)),
+                }
+            } else {
+                // Copy UTF-8 character slice directly.
+                let rest = std::str::from_utf8(&self.bytes[self.pos..])
+                    .map_err(|_| "invalid utf-8".to_string())?;
+                let ch = rest.chars().next().ok_or_else(|| "EOF in string".to_string())?;
+                out.push(ch);
+                self.pos += ch.len_utf8();
+            }
+        }
+        Err("unterminated string".to_string())
+    }
+
+    fn parse_hex4(&mut self) -> Result<u16, String> {
+        if self.pos + 4 > self.bytes.len() {
+            return Err("truncated \\uXXXX".to_string());
+        }
+        let s = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
+            .map_err(|_| "invalid hex".to_string())?;
+        let val = u16::from_str_radix(s, 16).map_err(|_| "invalid hex".to_string())?;
+        self.pos += 4;
+        Ok(val)
+    }
+
+    fn parse_num(&mut self) -> Result<JsonVal, String> {
+        let start = self.pos;
+        if self.bytes.get(self.pos) == Some(&b'-') {
+            self.pos += 1;
+        }
+        while self.pos < self.bytes.len()
+            && matches!(
+                self.bytes[self.pos],
+                b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-'
+            )
+        {
+            self.pos += 1;
+        }
+        let s = std::str::from_utf8(&self.bytes[start..self.pos])
+            .map_err(|_| "invalid num".to_string())?;
+        if !s.starts_with('-') && !s.contains('.') && !s.contains('e') && !s.contains('E') {
+            if let Ok(u) = s.parse::<u64>() {
+                return Ok(JsonVal::UInt(u));
+            }
+        }
+        let n: f64 = s.parse().map_err(|_| format!("invalid number '{s}'"))?;
+        Ok(JsonVal::Num(n))
+    }
+
+    fn parse_arr(&mut self) -> Result<JsonVal, String> {
+        self.pos += 1; // '['
+        let mut items = Vec::new();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Ok(JsonVal::Arr(items));
+        }
+        loop {
+            items.push(self.parse_val()?);
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b']') => {
+                    self.pos += 1;
+                    return Ok(JsonVal::Arr(items));
+                }
+                _ => return Err(format!("expected ',' or ']' at {}", self.pos)),
+            }
+        }
+    }
+
+    fn parse_obj(&mut self) -> Result<JsonVal, String> {
+        self.pos += 1; // '{'
+        let mut map = BTreeMap::new();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return Ok(JsonVal::Obj(map));
+        }
+        loop {
+            self.skip_ws();
+            let k = self.parse_str()?;
+            if self.peek() != Some(b':') {
+                return Err(format!("expected ':' at {}", self.pos));
+            }
+            self.pos += 1;
+            let v = self.parse_val()?;
+            map.insert(k, v);
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b'}') => {
+                    self.pos += 1;
+                    return Ok(JsonVal::Obj(map));
+                }
+                _ => return Err(format!("expected ',' or '}}' at {}", self.pos)),
+            }
+        }
+    }
+}
+
+pub fn parse_json(input: &str) -> Result<JsonVal, String> {
+    let mut p = JsonParser::new(input);
+    p.parse_val()
+}
+
+fn obj(pairs: Vec<(&str, JsonVal)>) -> JsonVal {
+    let mut m = BTreeMap::new();
+    for (k, v) in pairs {
+        m.insert(k.to_string(), v);
+    }
+    JsonVal::Obj(m)
+}
+
+fn str_list(val: Option<&JsonVal>) -> Vec<String> {
+    val.and_then(JsonVal::as_arr)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+// ---------------------------------------------------------------------------
+// JSON-RPC 2.0 / MCP request dispatcher
+// ---------------------------------------------------------------------------
+
+fn ok_response(id: JsonVal, result: JsonVal) -> JsonVal {
+    obj(vec![
+        ("jsonrpc", JsonVal::Str("2.0".to_string())),
+        ("id", id),
+        ("result", result),
+    ])
+}
+
+fn err_response(id: JsonVal, code: i64, message: &str) -> JsonVal {
+    obj(vec![
+        ("jsonrpc", JsonVal::Str("2.0".to_string())),
+        ("id", id),
+        (
+            "error",
+            obj(vec![
+                ("code", JsonVal::Num(code as f64)),
+                ("message", JsonVal::Str(message.to_string())),
+            ]),
+        ),
+    ])
+}
+
+fn tool_schema(name: &str, description: &str, props: Vec<(&str, &str, &str)>, required: &[&str]) -> JsonVal {
+    let mut prop_map = BTreeMap::new();
+    for (pname, ptype, pdesc) in props {
+        prop_map.insert(
+            pname.to_string(),
+            obj(vec![
+                ("type", JsonVal::Str(ptype.to_string())),
+                ("description", JsonVal::Str(pdesc.to_string())),
+            ]),
+        );
+    }
+    obj(vec![
+        ("name", JsonVal::Str(name.to_string())),
+        ("description", JsonVal::Str(description.to_string())),
+        (
+            "inputSchema",
+            obj(vec![
+                ("type", JsonVal::Str("object".to_string())),
+                ("properties", JsonVal::Obj(prop_map)),
+                (
+                    "required",
+                    JsonVal::Arr(required.iter().map(|s| JsonVal::Str((*s).to_string())).collect()),
+                ),
+            ]),
+        ),
+    ])
+}
+
+fn tools_list_result() -> JsonVal {
+    obj(vec![(
+        "tools",
+        JsonVal::Arr(vec![
+            tool_schema(
+                "babelea_query",
+                "Run deterministic Block-Max WAND + delta overlay retrieval over the resident .bpack.",
+                vec![
+                    ("query", "string", "Search query text."),
+                    ("top_k", "integer", "Max hits to return (default 16)."),
+                    ("budget_tokens", "integer", "Token budget for packed context (default 256)."),
+                    ("facet", "string", "Optional pack/facet name filter."),
+                ],
+                &["query"],
+            ),
+            tool_schema(
+                "babelea_repack",
+                "Run a deterministic checkpoint repack (StageBoundary / TurnBoundary / OnError) over the 2-layer engine.",
+                vec![
+                    ("original_request", "string", "Original task prompt."),
+                    ("state_texts", "array", "Current code, logs, or error strings."),
+                    ("spec_texts", "array", "Optional spec source texts for anchor preservation."),
+                    ("next_task", "string", "Optional next task item."),
+                    ("checkpoint", "string", "StageBoundary | TurnBoundary | OnError."),
+                    ("budget_tokens", "integer", "Exact token budget (default 256)."),
+                    ("facet", "string", "Optional pack/facet name filter."),
+                ],
+                &["original_request"],
+            ),
+            tool_schema(
+                "babelea_upsert",
+                "Insert a live fact into the in-memory delta overlay (optionally superseding a base fact ID in .btomb).",
+                vec![
+                    ("text", "string", "Atomic fact text."),
+                    ("pack", "string", "Pack/facet name (default 'live')."),
+                    ("title", "string", "Optional fact title."),
+                    ("supersede_fact_id", "integer", "Optional base FactId to mark dead in .btomb."),
+                ],
+                &["text"],
+            ),
+            tool_schema(
+                "babelea_tombstone",
+                "Mark a fact ID dead in .btomb (or remove it from the live delta layer).",
+                vec![("fact_id", "integer", "FactId to tombstone.")],
+                &["fact_id"],
+            ),
+            tool_schema(
+                "babelea_compact",
+                "Compact base .bpack + live delta - tombstones into a fresh .bpack file and hot-swap mmap.",
+                vec![("out_path", "string", "Output path for the compacted .bpack file.")],
+                &["out_path"],
+            ),
+            tool_schema(
+                "babelea_stats",
+                "Return base/delta/tombstone fact counts for the resident 2-layer engine.",
+                vec![],
+                &[],
+            ),
+        ]),
+    )])
+}
+
+fn dispatch_tool<T: Tokenizer>(
+    engine: &mut OverlayEngine,
+    tokenizer: &T,
+    tool_name: &str,
+    args: &JsonVal,
+) -> Result<JsonVal, String> {
+    match tool_name {
+        "babelea_query" | "babelea/query" => {
+            let query = args
+                .get("query")
+                .and_then(JsonVal::as_str)
+                .ok_or_else(|| "missing required string 'query'".to_string())?;
+            let top_k = args.get("top_k").and_then(JsonVal::as_usize).unwrap_or(16);
+            let budget = args
+                .get("budget_tokens")
+                .and_then(JsonVal::as_usize)
+                .unwrap_or(256);
+            let facet_mask = args
+                .get("facet")
+                .and_then(JsonVal::as_str)
+                .and_then(|f| engine.facet_mask_for_pack(f));
+            let anchors = str_list(args.get("anchors"));
+
+            let (hits, stats) = engine.search(tokenizer, query, &anchors, facet_mask, top_k);
+            let packed = engine.pack_hits(tokenizer, &hits, budget, 0.0, stats);
+
+            let hits_json: Vec<JsonVal> = packed
+                .hits
+                .iter()
+                .map(|h| {
+                    let src = match h.source {
+                        OverlaySource::Base { .. } => "base",
+                        OverlaySource::Delta => "delta",
+                    };
+                    obj(vec![
+                        ("fact_id", JsonVal::UInt(h.fact_id)),
+                        ("source", JsonVal::Str(src.to_string())),
+                        ("score", JsonVal::Num((h.score * 1000.0).round() / 1000.0)),
+                        ("text", JsonVal::Str(engine.hit_text(tokenizer, h))),
+                    ])
+                })
+                .collect();
+
+            Ok(obj(vec![
+                ("pack_text", JsonVal::Str(packed.text)),
+                ("total_tokens", JsonVal::Num(packed.total_tokens as f64)),
+                ("base_hits", JsonVal::Num(packed.base_hits as f64)),
+                ("delta_hits", JsonVal::Num(packed.delta_hits as f64)),
+                ("elapsed_us", JsonVal::Num(packed.stats.elapsed_us as f64)),
+                (
+                    "blocks_skipped",
+                    JsonVal::Num(packed.stats.base_stats.blocks_skipped as f64),
+                ),
+                ("hits", JsonVal::Arr(hits_json)),
+            ]))
+        }
+        "babelea_repack" | "babelea/repack" => {
+            let original_request = args
+                .get("original_request")
+                .and_then(JsonVal::as_str)
+                .ok_or_else(|| "missing required string 'original_request'".to_string())?
+                .to_string();
+            let state_texts = str_list(args.get("state_texts"));
+            let spec_texts = str_list(args.get("spec_texts"));
+            let next_task = args
+                .get("next_task")
+                .and_then(JsonVal::as_str)
+                .map(str::to_string);
+            let checkpoint = match args.get("checkpoint").and_then(JsonVal::as_str) {
+                Some("OnError") => Checkpoint::OnError,
+                Some("TurnBoundary") => Checkpoint::TurnBoundary,
+                _ => Checkpoint::StageBoundary,
+            };
+            let budget = args
+                .get("budget_tokens")
+                .and_then(JsonVal::as_usize)
+                .unwrap_or(256);
+            let top_k = args.get("top_k").and_then(JsonVal::as_usize).unwrap_or(32);
+            let facet_mask = args
+                .get("facet")
+                .and_then(JsonVal::as_str)
+                .and_then(|f| engine.facet_mask_for_pack(f));
+
+            let req = RepackRequest {
+                original_request,
+                state_texts,
+                spec_texts,
+                next_task,
+                checkpoint,
+            };
+            let packed = engine.repack(tokenizer, &req, budget, facet_mask, top_k);
+
+            Ok(obj(vec![
+                ("pack_text", JsonVal::Str(packed.text)),
+                ("total_tokens", JsonVal::Num(packed.total_tokens as f64)),
+                ("gated_empty", JsonVal::Bool(packed.gated_empty)),
+                ("base_hits", JsonVal::Num(packed.base_hits as f64)),
+                ("delta_hits", JsonVal::Num(packed.delta_hits as f64)),
+                ("elapsed_us", JsonVal::Num(packed.stats.elapsed_us as f64)),
+            ]))
+        }
+        "babelea_upsert" | "babelea/upsert" => {
+            let text = args
+                .get("text")
+                .and_then(JsonVal::as_str)
+                .ok_or_else(|| "missing required string 'text'".to_string())?;
+            let pack = args
+                .get("pack")
+                .and_then(JsonVal::as_str)
+                .unwrap_or("live");
+            let title = args.get("title").and_then(JsonVal::as_str);
+            let supersede_id = args.get("supersede_fact_id").and_then(JsonVal::as_u64);
+            let ids = engine
+                .upsert_fact(tokenizer, text, pack, title, Vec::new(), supersede_id)
+                .map_err(|e| e.to_string())?;
+            Ok(obj(vec![
+                (
+                    "fact_ids",
+                    JsonVal::Arr(ids.into_iter().map(|id| JsonVal::UInt(id)).collect()),
+                ),
+                ("delta_facts", JsonVal::Num(engine.stats().delta_facts as f64)),
+            ]))
+        }
+        "babelea_tombstone" | "babelea/tombstone" => {
+            let fact_id = args
+                .get("fact_id")
+                .and_then(JsonVal::as_u64)
+                .ok_or_else(|| "missing required integer 'fact_id'".to_string())?;
+            let removed = engine
+                .tombstone_fact(fact_id)
+                .map_err(|e| e.to_string())?;
+            Ok(obj(vec![
+                ("fact_id", JsonVal::UInt(fact_id)),
+                ("tombstoned", JsonVal::Bool(removed)),
+                ("base_dead", JsonVal::Num(engine.stats().base_dead as f64)),
+            ]))
+        }
+        "babelea_compact" | "babelea/compact" => {
+            let out_path = args
+                .get("out_path")
+                .and_then(JsonVal::as_str)
+                .ok_or_else(|| "missing required string 'out_path'".to_string())?;
+            let st = engine
+                .compact_to_path(tokenizer, Path::new(out_path))
+                .map_err(|e| e.to_string())?;
+            Ok(obj(vec![
+                ("out_path", JsonVal::Str(out_path.to_string())),
+                ("base_facts", JsonVal::Num(st.base_facts as f64)),
+                ("delta_facts", JsonVal::Num(st.delta_facts as f64)),
+                ("base_dead", JsonVal::Num(st.base_dead as f64)),
+            ]))
+        }
+        "babelea_stats" | "babelea/stats" => {
+            let st = engine.stats();
+            Ok(obj(vec![
+                ("base_facts", JsonVal::Num(st.base_facts as f64)),
+                ("base_dead", JsonVal::Num(st.base_dead as f64)),
+                ("base_live", JsonVal::Num(st.base_live as f64)),
+                ("delta_facts", JsonVal::Num(st.delta_facts as f64)),
+                ("total_live", JsonVal::Num(st.total_live as f64)),
+            ]))
+        }
+        other => Err(format!("unknown tool '{other}'")),
+    }
+}
+
+/// Handle one newline-delimited JSON-RPC 2.0 request. Returns `None` for
+/// notifications (requests without an `id`).
+pub fn handle_rpc_line<T: Tokenizer>(
+    engine: &mut OverlayEngine,
+    tokenizer: &T,
+    line: &str,
+) -> Option<String> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let req = match parse_json(trimmed) {
+        Ok(v) => v,
+        Err(e) => return Some(err_response(JsonVal::Null, -32700, &format!("parse error: {e}")).to_json_string()),
+    };
+
+    let id = req.get("id").cloned();
+    let Some(method) = req.get("method").and_then(JsonVal::as_str) else {
+        return id.map(|i| err_response(i, -32600, "missing method").to_json_string());
+    };
+    let params = req
+        .get("params")
+        .cloned()
+        .unwrap_or_else(|| JsonVal::Obj(BTreeMap::new()));
+
+    // Notifications (no `id`) produce no response.
+    let Some(id_val) = id else {
+        return None;
+    };
+
+    let resp = match method {
+        "initialize" => ok_response(
+            id_val,
+            obj(vec![
+                ("protocolVersion", JsonVal::Str("2024-11-05".to_string())),
+                ("capabilities", obj(vec![("tools", obj(vec![]))])),
+                (
+                    "serverInfo",
+                    obj(vec![
+                        ("name", JsonVal::Str("babelea".to_string())),
+                        ("version", JsonVal::Str("0.1.0".to_string())),
+                    ]),
+                ),
+            ]),
+        ),
+        "ping" => ok_response(id_val, obj(vec![])),
+        "tools/list" => ok_response(id_val, tools_list_result()),
+        "tools/call" => {
+            let tool_name = params.get("name").and_then(JsonVal::as_str).unwrap_or("");
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| JsonVal::Obj(BTreeMap::new()));
+            match dispatch_tool(engine, tokenizer, tool_name, &args) {
+                Ok(payload) => {
+                    let text_repr = payload.to_json_string();
+                    ok_response(
+                        id_val,
+                        obj(vec![
+                            (
+                                "content",
+                                JsonVal::Arr(vec![obj(vec![
+                                    ("type", JsonVal::Str("text".to_string())),
+                                    ("text", JsonVal::Str(text_repr)),
+                                ])]),
+                            ),
+                            ("structuredContent", payload),
+                            ("isError", JsonVal::Bool(false)),
+                        ]),
+                    )
+                }
+                Err(msg) => ok_response(
+                    id_val,
+                    obj(vec![
+                        (
+                            "content",
+                            JsonVal::Arr(vec![obj(vec![
+                                ("type", JsonVal::Str("text".to_string())),
+                                ("text", JsonVal::Str(msg)),
+                            ])]),
+                        ),
+                        ("isError", JsonVal::Bool(true)),
+                    ]),
+                ),
+            }
+        }
+        m if m.starts_with("babelea/") => match dispatch_tool(engine, tokenizer, m, &params) {
+            Ok(payload) => ok_response(id_val, payload),
+            Err(msg) => err_response(id_val, -32602, &msg),
+        },
+        other => err_response(id_val, -32601, &format!("method not found: {other}")),
+    };
+
+    Some(resp.to_json_string())
+}
+
+/// Serve newline-delimited JSON-RPC 2.0 / MCP over `reader` -> `writer` until EOF.
+pub fn serve_stdio<T: Tokenizer, R: BufRead, W: Write>(
+    engine: &mut OverlayEngine,
+    tokenizer: &T,
+    reader: R,
+    mut writer: W,
+) -> io::Result<()> {
+    for line in reader.lines() {
+        let line = line?;
+        if let Some(resp) = handle_rpc_line(engine, tokenizer, &line) {
+            writeln!(writer, "{resp}")?;
+            writer.flush()?;
+        }
+    }
+    Ok(())
+}
