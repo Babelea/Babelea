@@ -41,7 +41,6 @@ pub struct MemoryTurn {
     stem_len: f64,
     pos_in_session: usize,
     has_temporal_cue: bool,
-    has_self_disclosure: bool,
 }
 
 impl MemoryTurn {
@@ -169,7 +168,6 @@ impl MemoryIndex {
         let has_temp = has_temporal_cue(&norm);
 
         let (speaker, body) = split_speaker(&norm);
-        let has_sd = has_first_person(body);
         let speaker_stem = speaker.as_deref().map(light_stem);
         if let Some(ref sp) = speaker {
             self.speakers.insert(sp.clone());
@@ -179,9 +177,6 @@ impl MemoryIndex {
         }
 
         let mut stems = content_stems(body);
-        if body.as_bytes().windows(2).any(|w| w[0] == b'#' && w[1].is_ascii_alphabetic()) {
-            stems.push("hashtag".to_string());
-        }
         let mut bigrams: HashSet<(String, String)> = HashSet::new();
         for w in stems.windows(2) {
             bigrams.insert((w[0].clone(), w[1].clone()));
@@ -232,7 +227,6 @@ impl MemoryIndex {
             stem_len,
             pos_in_session,
             has_temporal_cue: has_temp,
-            has_self_disclosure: has_sd,
         });
         idx
     }
@@ -352,22 +346,8 @@ impl MemoryIndex {
             }
         }
 
-        if cfg.concept_weight > 0.0 {
-            let max_concept_df = ((n_turns as f64) * 0.25).max(8.0) as usize;
-            for key in raw_q_words.iter().chain(q_stems.iter()) {
-                if target_speakers.contains(key) {
-                    continue;
-                }
-                for &exp in expand_concept_stems(key) {
-                    let es = light_stem(exp);
-                    if let Some(&df_v) = self.df.get(&es) {
-                        if df_v > 0 && df_v <= max_concept_df && term_seen.insert(es.clone()) {
-                            concept_terms.push((es, cfg.concept_weight));
-                        }
-                    }
-                }
-            }
-        }
+        // Corpus-driven Pseudo-Relevance Feedback (PRF) replaces any hardcoded thesaurus:
+        // populated after initial BM25 pass below using top-ranked turns' high-IDF stems.
 
         let q_bigrams: Vec<(String, String)> = raw_q_stems
             .windows(2)
@@ -452,10 +432,45 @@ impl MemoryIndex {
             }
         }
 
-        // Length-normalized, capped concept expansion so verbose assistant essays
-        // cannot swamp concise user/dialog turns with incidental concept hits.
-        // Also track concept hits in `matched_per_turn` with discounted IDF so submodular
-        // packing diversifies across distinct concept instances (e.g., camping + pottery + swimming).
+        // Corpus-driven Pseudo-Relevance Feedback (RM3-style co-occurrence expansion):
+        // extract high-IDF co-occurring stems from top initial BM25 turns without any
+        // hardcoded domain thesaurus. Scale-invariant DF bounds adapt to corpus size.
+        let max_rare_df = ((n_docs * 0.04).clamp(6.0, 64.0)) as usize;
+        let max_prf_df = ((n_docs * 0.08).clamp(8.0, 96.0)) as usize;
+        if cfg.concept_weight > 0.0 {
+            let mut prf_seeds: Vec<(usize, f64)> = base_sc
+                .iter()
+                .enumerate()
+                .filter(|(_, &v)| v > 0.25)
+                .map(|(i, &v)| (i, v))
+                .collect();
+            prf_seeds.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            let top_prf = prf_seeds.first().map(|x| x.1).unwrap_or(1.0).max(1.0);
+            let mut stem_weights: HashMap<&str, f64> = HashMap::new();
+            for &(si, ssc) in prf_seeds.iter().take(8) {
+                let s_norm = (ssc / top_prf).clamp(0.2, 1.0);
+                let dl = self.turns[si].stem_len.max(1.0);
+                for (st, &tf) in &self.turns[si].stem_tf {
+                    if term_seen.contains(st) || target_speakers.contains(st) {
+                        continue;
+                    }
+                    let df_v = *self.df.get(st).unwrap_or(&0);
+                    if df_v < 2 || df_v > max_prf_df {
+                        continue;
+                    }
+                    let idf = ((n_docs - df_v as f64 + 0.5) / (df_v as f64 + 0.5) + 1.0).ln();
+                    *stem_weights.entry(st.as_str()).or_insert(0.0) +=
+                        s_norm * (tf as f64 / dl) * idf;
+                }
+            }
+            let mut ranked_prf: Vec<(&str, f64)> = stem_weights.into_iter().collect();
+            ranked_prf.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            let max_w = ranked_prf.first().map(|x| x.1).unwrap_or(1.0).max(1e-6);
+            for (st, w) in ranked_prf.into_iter().take(12) {
+                let norm_w = (w / max_w).clamp(0.15, 1.0);
+                concept_terms.push((st.to_string(), cfg.concept_weight * norm_w));
+            }
+        }
         let primary_count = primary_terms.len();
         for (ci, (st, weight)) in concept_terms.iter().enumerate() {
             let df_v = *self.df.get(st).unwrap_or(&0) as f64;
@@ -464,20 +479,19 @@ impl MemoryIndex {
                 continue;
             }
             let idf = ((n_docs - df_v + 0.5) / (df_v + 0.5) + 1.0).ln();
-            let spec_mult = if idf >= 3.5 { 1.85 } else { 0.80 };
-            term_idfs.push(idf * (*weight) * spec_mult * 0.45);
+            term_idfs.push(idf * (*weight) * 0.45);
             if let Some(dlist) = self.postings.get(st) {
                 for &ti in dlist {
                     let dl = self.turns[ti].stem_len;
-                    let len_norm = (25.0 / dl.max(25.0)).sqrt();
-                    concept_sc[ti] += (*weight) * spec_mult * idf * len_norm;
+                    let len_norm = (avgdl / dl.max(avgdl)).sqrt();
+                    concept_sc[ti] += (*weight) * idf * len_norm;
                     matched_per_turn.entry(ti).or_default().push(primary_count + ci);
                 }
             }
         }
         for ti in 0..n_turns {
             if concept_sc[ti] > 0.0 {
-                base_sc[ti] += concept_sc[ti].min(cfg.concept_cap);
+                base_sc[ti] += concept_sc[ti].min(cfg.concept_cap * 0.5);
             }
         }
 
@@ -520,7 +534,7 @@ impl MemoryIndex {
                         continue;
                     }
                     let df_v = *self.df.get(st).unwrap_or(&999);
-                    if !(2..=16).contains(&df_v) {
+                    if df_v < 2 || df_v > max_rare_df {
                         continue;
                     }
                     let idf = ((n_docs - df_v as f64 + 0.5) / (df_v as f64 + 0.5) + 1.0).ln();
@@ -550,7 +564,7 @@ impl MemoryIndex {
                         continue;
                     }
                     let df_v = *self.df.get(st).unwrap_or(&999);
-                    if !(2..=12).contains(&df_v) {
+                    if df_v < 2 || df_v > (max_rare_df * 3 / 4).max(4) {
                         continue;
                     }
                     let idf = ((n_docs - df_v as f64 + 0.5) / (df_v as f64 + 0.5) + 1.0).ln();
@@ -569,16 +583,12 @@ impl MemoryIndex {
         }
 
         // Cross-speaker shared rare-stem resonance when query names 2 speakers
-        // (e.g., "What do Jon and Gina both have in common?", "What interests do X and Y share?").
+        // and has sparse non-speaker lexical anchors (template- and language-neutral).
         let mut shared_sc = vec![0.0f64; n_turns];
+        let non_speaker_q = q_stems.iter().filter(|st| !target_speakers.contains(*st)).count();
         if target_speakers.len() == 2 {
-            let low_q = query.to_ascii_lowercase();
-            let asks_shared = low_q.contains("common")
-                || low_q.contains("both")
-                || low_q.contains("share")
-                || low_q.contains("similar")
-                || q_stems.len() <= 4;
-            if asks_shared {
+            let strong_hits = base_sc.iter().filter(|&&v| v >= 2.5).count();
+            if non_speaker_q <= 3 || strong_hits < 4 {
                 let sp_vec: Vec<&String> = target_speakers.iter().collect();
                 let (sp_a, sp_b) = (sp_vec[0].as_str(), sp_vec[1].as_str());
                 let mut stems_a: HashSet<&str> = HashSet::new();
@@ -595,7 +605,7 @@ impl MemoryIndex {
                 for st in stems_a.intersection(&stems_b) {
                     if target_speakers.contains(*st) { continue; }
                     let df_v = *self.df.get(*st).unwrap_or(&999);
-                    if !(2..=22).contains(&df_v) { continue; }
+                    if df_v < 2 || df_v > max_prf_df { continue; }
                     let idf = ((n_docs - df_v as f64 + 0.5) / (df_v as f64 + 0.5) + 1.0).ln();
                     if let Some(dlist) = self.postings.get(*st) {
                         for &ti in dlist {
@@ -609,7 +619,7 @@ impl MemoryIndex {
         // Session-level entity-chain bridge: link top seed sessions to other sessions
         // sharing rare cross-session entity/topic stems (helps multi-hop background chains).
         let mut sess_chain_sc = vec![0.0f64; n_turns];
-        if !is_user_assistant_log && !sess_sc.is_empty() {
+        if self.session_turns.len() >= 2 && !sess_sc.is_empty() {
             let mut top_sess: Vec<(&str, f64)> = sess_sc.iter().map(|(&k, &v)| (k, v)).collect();
             top_sess.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
             let mut seed_sids: HashSet<&str> = HashSet::new();
@@ -624,7 +634,7 @@ impl MemoryIndex {
                         for st in self.turns[ti].stem_tf.keys() {
                             if q_seen.contains(st) || target_speakers.contains(st) { continue; }
                             let df_v = *self.df.get(st).unwrap_or(&999);
-                            if !(2..=14).contains(&df_v) { continue; }
+                            if df_v < 2 || df_v > max_rare_df { continue; }
                             let idf = ((n_docs - df_v as f64 + 0.5) / (df_v as f64 + 0.5) + 1.0).ln();
                             let entry = chain_stems.entry(st.as_str()).or_insert(0.0);
                             *entry = entry.max(idf / (df_v as f64).sqrt());
@@ -646,32 +656,21 @@ impl MemoryIndex {
             }
         }
 
-        // Speaker Salient-Profile Fallback (for open-domain / broad-profile queries on a named speaker
-        // when direct lexical hits are sparse, e.g. "Would X prefer...", "What personality traits...").
+        // Speaker Salient-Profile Fallback (purely statistical, template- & language-neutral):
+        // when a query targets one named speaker but direct lexical evidence is sparse,
+        // surface that speaker's highest information-density turns (top-3 rare-stem IDF mean).
         let mut profile_sc = vec![0.0f64; n_turns];
         if single_named_speaker {
-            let low_q = query.to_ascii_lowercase();
-            let is_inferential = low_q.starts_with("would ")
-                || low_q.starts_with("is it likely")
-                || low_q.starts_with("based on ")
-                || low_q.contains("likely ")
-                || low_q.contains("personality")
-                || low_q.contains("activities")
-                || low_q.contains("hobbies")
-                || low_q.contains("interests")
-                || low_q.contains("identity")
-                || low_q.contains("what kind of")
-                || low_q.contains("what types of");
             let strong_hits = base_sc.iter().filter(|&&v| v >= 2.5).count();
-            if strong_hits < 4 || (is_inferential && strong_hits < 6) {
-                let scale = if strong_hits < 3 { 0.65 } else { 0.30 };
+            if strong_hits < 5 {
+                let scale = if strong_hits < 2 { 0.70 } else { 0.30 };
                 for ti in 0..n_turns {
                     let is_target = self.turns[ti]
                         .speaker_stem
                         .as_ref()
                         .map(|x| target_speakers.contains(x))
                         .unwrap_or(false);
-                    if !is_target || !self.turns[ti].has_self_disclosure || self.turns[ti].stem_len < 6.0 {
+                    if !is_target || self.turns[ti].stem_len < 6.0 {
                         continue;
                     }
                     let mut idfs: Vec<f64> = self.turns[ti]
@@ -679,7 +678,7 @@ impl MemoryIndex {
                         .keys()
                         .filter_map(|st| {
                             let df_v = *self.df.get(st).unwrap_or(&0);
-                            if (2..=22).contains(&df_v) {
+                            if df_v >= 2 && df_v <= max_prf_df {
                                 Some(((n_docs - df_v as f64 + 0.5) / (df_v as f64 + 0.5) + 1.0).ln())
                             } else {
                                 None
@@ -1102,199 +1101,26 @@ fn has_first_person(q: &str) -> bool {
 
 fn expand_abbreviation(st: &str) -> &'static [&'static str] {
     match st {
-        "educ" | "educat" | "educaton" => &["edu", "school", "college", "university", "degree"],
-        "edu" => &["education", "school", "college", "university", "degree"],
+        "edu" => &["education"],
+        "educ" | "educat" => &["edu"],
         "fam" => &["family"],
         "famili" => &["fam"],
-        "pic" | "pictur" => &["photo", "photography", "image"],
-        "photo" | "photograph" => &["pic", "picture", "image", "camera"],
-        "doc" | "doctor" | "doctors" | "doct" => &["dr", "doctor", "physician", "specialist", "ent", "clinic", "prescription", "prescribed", "diagnosed"],
-        "dr" => &["doctor", "physician"],
-        "gf" => &["girlfriend", "partner"],
+        "pic" => &["picture", "photo"],
+        "dr" => &["doctor"],
+        "doc" | "doctor" => &["dr"],
+        "gf" => &["girlfriend"],
         "girlfriend" => &["gf"],
-        "bf" => &["boyfriend", "partner"],
+        "bf" => &["boyfriend"],
         "boyfriend" => &["bf"],
         "mom" => &["mother"],
         "mother" => &["mom"],
         "dad" => &["father"],
         "father" => &["dad"],
-        "kid" => &["child", "children"],
-        "child" => &["kid"],
         "bday" => &["birthday"],
         "birthday" => &["bday"],
-        "uni" => &["university", "college"],
+        "uni" => &["university"],
         "vet" => &["veterinarian"],
-        "tv" => &["television", "cable"],
-        _ => &[],
-    }
-}
-
-fn expand_concept_stems(st: &str) -> &'static [&'static str] {
-    match st {
-        "sport" | "sports" => &[
-            "triathlon", "tournament", "marathon", "5k", "race", "soccer", "tennis",
-            "basketball", "baseball", "football", "hockey", "volleyball", "swim", "bike",
-            "cycling", "run", "running", "jog", "golf", "kickboxing", "taekwondo",
-        ],
-        "activit" | "activiti" | "activity" | "activities" | "hobbi" | "hobby" | "hobbies"
-        | "pastim" | "recreat" | "partak" | "enjoy" | "interest" | "interests" => {
-            &[
-                "paint", "pottery", "camp", "swim", "hike", "run", "yoga", "read", "cook", "bake",
-                "dance", "sing", "music", "guitar", "piano", "photography", "garden", "fish",
-                "cycle", "bike", "kayak", "surf", "ski", "climb", "bowl", "tennis", "soccer",
-                "basketball", "knit", "sew", "draw", "sketch", "craft", "volunteer", "travel",
-                "game", "chess", "golf", "jog", "walk", "exercise", "workout", "gym", "class",
-                "movie", "board", "kickboxing", "taekwondo", "karate", "race", "marathon", "5k",
-                "triathlon", "tournament",
-            ]
-        }
-        "martial" => &["taekwondo", "kickboxing", "karate", "judo", "boxing", "jiujitsu", "kung"],
-        "pet" | "animal" => &[
-            "dog", "cat", "puppy", "pup", "kitten", "bird", "parrot", "fish", "rabbit", "hamster",
-            "turtle", "horse", "reptile", "fur", "allergic", "rescue", "adopt", "vet", "shelter",
-        ],
-        "cloth" | "outfit" | "wear" | "apparel" | "garment" | "fashion" => &[
-            "shirt", "pants", "jeans", "dress", "jacket", "coat", "blazer", "suit", "shoe", "boot",
-            "sneaker", "hat", "scarf", "sweater", "hoodie", "skirt", "sock", "clean", "dry",
-            "collection", "brand", "store",
-        ],
-        "furnitur" => &[
-            "couch", "sofa", "table", "chair", "desk", "bed", "shelf", "bookshelf", "lamp",
-            "pillow", "cabinet", "dresser", "rug", "coffee", "living",
-        ],
-        "bak" => &[
-            "bread", "sourdough", "crust", "cake", "pie", "cookie", "muffin", "croissant",
-            "pastry", "dessert", "oven", "dough", "recipe",
-        ],
-        "movi" | "film" | "cinema" => &[
-            "movie", "film", "director", "actor", "casting", "cinematography", "festival",
-            "theater", "screen", "watch", "independent",
-        ],
-        "deliveri" => &["uber", "eats", "doordash", "grubhub", "takeout", "order", "delivery"],
-        "devic" | "gadget" | "applianc" | "kitchen" => &[
-            "hearing", "aid", "battery", "monitor", "fitbit", "watch", "tracker", "pot", "instant",
-            "fryer", "blender", "mixer", "oven", "toaster", "cooker", "grill", "bbq", "smoker",
-        ],
-        "relationship" | "relationships" | "statu" | "status" | "marri" | "married" | "partner" | "dat" | "romant" | "wed" | "wedding" | "weddings" => &[
-            "single", "married", "divorced", "engaged", "boyfriend", "girlfriend", "gf", "bf",
-            "husband", "wife", "spouse", "partner", "parent", "family", "wedding", "venue",
-            "aisle", "bridesmaid", "ceremony",
-        ],
-        "career" | "job" | "work" | "profess" | "occup" | "field" | "pursu" | "persu" | "rol" => &[
-            "counseling", "therapy", "teach", "doctor", "nurse", "engineer", "developer",
-            "design", "write", "author", "lawyer", "manager", "consulting", "research", "medical",
-            "health", "mental", "school", "college", "university", "degree", "major", "graduate",
-            "edu", "study", "company", "experience", "marketing", "campaign",
-        ],
-        "destress" | "stress" | "relax" | "calm" | "unwind" | "cop" | "peac" | "mental" => &[
-            "therapy", "meditate", "yoga", "run", "walk", "hike", "paint", "pottery", "nature",
-            "unplug", "music", "read", "breathe", "headspace", "journal", "swim", "camp", "park",
-            "trail", "beach", "album", "comfort",
-        ],
-        "food" | "eat" | "meal" | "cuisin" | "dish" | "restaur" | "din" | "dinner" | "ingredi"
-        | "cook" => &[
-            "pizza", "pasta", "sushi", "ramen", "taco", "burger", "salad", "steak", "chicken",
-            "seafood", "vegan", "vegetarian", "italian", "mexican", "korean", "japanese",
-            "chinese", "thai", "indian", "french", "cook", "bake", "recipe", "cafe", "coffee",
-            "tea", "dessert", "cake", "basil", "mint", "tomato", "herb", "garden", "harvest",
-            "bread", "banana", "croissant", "chili",
-        ],
-        "homegrown" | "garden" => &[
-            "garden", "harvest", "basil", "mint", "tomato", "herb", "plant", "grow",
-        ],
-        "book" | "read" | "author" | "literatur" | "novel" | "bookshelf" => &[
-            "read", "book", "novel", "story", "classic", "poetry", "biography", "memoir",
-            "library", "chapter", "kid", "education", "culture", "fantasy", "potter", "alchemist",
-        ],
-        "travel" | "trip" | "vacat" | "visit" | "destin" | "plac" | "countri" | "citi" => &[
-            "trip", "flight", "hotel", "camp", "beach", "mountain", "park", "museum", "resort",
-            "road", "abroad", "home", "city", "state", "nation", "lake", "forest", "trail",
-        ],
-        "museum" | "exhibit" => &[
-            "museum", "exhibit", "gallery", "tour", "art", "history", "dinosaur",
-        ],
-        "photograph" | "camera" | "setup" | "accessori" => &[
-            "camera", "lens", "flash", "tripod", "sony", "canon", "nikon", "photo", "pic", "shoot",
-            "edit", "bag", "gear",
-        ],
-        "music" | "musical" | "instrument" | "instruments" | "instru" | "band" | "song" | "concert" => &[
-            "guitar", "piano", "violin", "drum", "sing", "song", "album", "concert", "band",
-            "symphony", "jazz", "rock", "classic", "playlist", "festival", "headline",
-            "stratocaster", "fender", "amp",
-        ],
-        "event" | "charit" | "volunt" | "communit" => &[
-            "gala", "fundraiser", "donate", "volunteer", "drive", "marathon", "race", "walk",
-            "ride", "benefit", "community", "support", "group", "parade", "festival", "shelter",
-            "5k", "triathlon", "tournament", "wedding", "aisle",
-        ],
-        "polit" | "lean" | "valu" | "belief" | "ideolog" | "ident" => &[
-            "conservative", "liberal", "progressive", "democrat", "republican", "religious",
-            "activist", "right", "equal", "lgbtq", "transgender", "climate", "environment",
-        ],
-        "health" | "fit" | "medic" | "exercis" => &[
-            "workout", "exercise", "gym", "run", "jog", "yoga", "step", "blood", "pressure",
-            "sleep", "diet", "doctor", "dr", "checkup", "therapy", "stretch", "swim", "hike",
-            "prescription", "hearing", "aid",
-        ],
-        "gift" | "present" | "buy" | "purchas" | "order" | "shop" | "stor" => &[
-            "buy", "order", "purchase", "gift", "present", "store", "amazon", "return", "exchange",
-            "pick", "receive", "deliver", "shop", "spend", "cost",
-        ],
-        "famili" | "kid" | "child" | "parent" | "relat" | "sibl" => &[
-            "mom", "mother", "dad", "father", "sister", "brother", "sibling", "aunt", "uncle",
-            "cousin", "grandma", "grandpa", "son", "daughter", "baby", "kid", "child", "fam",
-            "family", "wedding", "aisle",
-        ],
-        "project" | "research" | "public" | "confer" => &[
-            "project", "research", "paper", "poster", "competition", "analysis", "data", "model",
-            "study", "present", "learn", "field", "visualization",
-        ],
-        "natur" | "outdoor" | "park" => &[
-            "camp", "hike", "mountain", "lake", "beach", "forest", "trail", "wildlife", "star",
-            "meteor", "tree", "garden", "park", "outdoor", "fish",
-        ],
-        "mishap" | "accid" | "problem" | "issu" | "break" => &[
-            "accident", "break", "crash", "repair", "fix", "damage", "injury", "lose", "cancel",
-        ],
-        "popular" | "fam" | "grow" => &[
-            "brand", "fanbase", "worldwide", "network", "reach", "audience",
-        ],
-        "social" | "soci" | "media" => &[
-            "post", "share", "instagram", "twitter", "tiktok", "hashtag", "recipe", "followers",
-            "youtube", "blog",
-        ],
-        "bik" | "cycl" => &["bike", "bicycle", "tire", "ride", "trail", "commuter", "wheel", "gear"],
-        "old" | "older" | "ag" | "age" | "year" | "years" => &[
-            "30s", "20s", "40s", "birthday", "born", "age", "graduate", "years", "working", "career",
-        ],
-        "trait" | "traits" | "personal" | "personality" => &[
-            "thoughtful", "caring", "kind", "supportive", "empathy", "passionate", "driven",
-            "determined", "creative", "brave", "honest", "loyal", "generous", "adventurous",
-            "patient", "real", "concern", "drive",
-        ],
-        "financi" | "financial" | "money" | "wealth" => &[
-            "money", "afford", "rich", "poor", "budget", "cost", "expensive", "cheap", "pay",
-            "paid", "salary", "donate", "charity", "tough", "help",
-        ],
-        "patriot" | "patriotic" => &[
-            "military", "army", "navy", "veteran", "service", "country", "flag", "aptitude",
-            "enlist", "serve", "volunteer",
-        ],
-        "symbol" | "symbols" => &[
-            "necklace", "tattoo", "ring", "flag", "photo", "painting", "meaning", "special",
-            "represent", "pride", "rainbow",
-        ],
-        "friend" | "friends" => &[
-            "friend", "meet", "met", "group", "community", "church", "gym", "club", "team",
-            "volunteer", "shelter", "neighbor", "coworker",
-        ],
-        "potteri" | "pottery" | "clay" => &[
-            "clay", "pottery", "ceramic", "mug", "bowl", "vase", "sculpt", "wheel", "kiln",
-        ],
-        "item" | "items" | "bought" => &[
-            "buy", "new", "shoes", "camera", "doll", "gift", "present", "order", "purchase",
-            "store", "collect", "collection",
-        ],
+        "tv" => &["television"],
         _ => &[],
     }
 }
@@ -1576,12 +1402,31 @@ pub fn content_stems(text: &str) -> Vec<String> {
             }
         }
         for tok in trimmed.split(|c: char| !c.is_alphanumeric()) {
-            if tok.len() < 2 {
+            if tok.is_empty() {
                 continue;
             }
-            let low = tok.to_ascii_lowercase();
-            if !is_stopword(&low) {
-                out.push(light_stem(&low));
+            if tok.is_ascii() {
+                if tok.len() < 2 {
+                    continue;
+                }
+                let low = tok.to_ascii_lowercase();
+                if !is_stopword(&low) {
+                    out.push(light_stem(&low));
+                }
+            } else {
+                // Non-ASCII / CJK scripts: emit overlapping character bigrams (and unigram if len==1)
+                // so Japanese/Chinese/Korean logs work without an external segmenter.
+                let chars: Vec<char> = tok.chars().flat_map(|c| c.to_lowercase()).collect();
+                if chars.len() == 1 {
+                    out.push(chars[0].to_string());
+                } else {
+                    for w in chars.windows(2) {
+                        let mut bg = String::with_capacity(8);
+                        bg.push(w[0]);
+                        bg.push(w[1]);
+                        out.push(bg);
+                    }
+                }
             }
         }
     }
@@ -1653,5 +1498,20 @@ mod tests {
         let tids: HashSet<&str> = pack.hits.iter().map(|h| h.turn_id.as_str()).collect();
         assert!(tids.contains("D1:1"), "expected painting turn, got {tids:?}");
         assert!(tids.contains("D2:1"), "expected puppy turn, got {tids:?}");
+    }
+
+    #[test]
+    fn memory_index_supports_japanese_cjk_bigrams() {
+        let tok = O200kTokenizer::new();
+        let mut idx = MemoryIndex::new();
+        idx.add_turn(&tok, "s1", "t1", 19800, "田中: 来週の火曜日に名古屋駅で打ち合わせします。");
+        idx.add_turn(&tok, "s1", "t2", 19800, "佐藤: 了解です、資料を準備しておきます。");
+        idx.add_turn(&tok, "s2", "t3", 19805, "田中: 新しいサーバーのメモリは64GBにしました。");
+
+        let cfg = MemoryConfig::default();
+        let pack = idx.retrieve_and_pack(&tok, "名古屋駅での打ち合わせはいつ？", &cfg);
+        assert!(!pack.hits.is_empty());
+        assert_eq!(pack.hits[0].turn_id, "t1");
+        assert!(pack.total_tokens <= cfg.budget_tokens);
     }
 }
