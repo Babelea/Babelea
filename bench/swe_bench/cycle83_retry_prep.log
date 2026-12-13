@@ -1,0 +1,20 @@
+patch_prompts_retry83.jsonl 41 rows sha256 2358965a31ec040b4c44aac39186536dd259c92b979d23ad82bd07e6f583177b
+patch_prompts_exact83.jsonl 41 rows sha256 34e8d9bba05c37e245ab58becb3bcdf8cb02245997a73122f538d69b3b806191
+paired-complete 13 ['django__django-11087', 'django__django-13344', 'django__django-13449', 'django__django-14493', 'django__django-16315', 'matplotlib__matplotlib-21568', 'pydata__xarray-4094', 'pytest-dev__pytest-7324', 'scikit-learn__scikit-learn-13124', 'scikit-learn__scikit-learn-14710', 'sympy__sympy-13852', 'sympy__sympy-13877', 'sympy__sympy-20801']
+('babelea1000-code-pin', 'CONTEXT_AMBIGUOUS') 1
+('babelea1000-code-pin', 'CONTEXT_NOT_FOUND') 7
+('babelea1000-code-pin', 'NO_DIFF') 1
+('babelea1000-code-pin', 'TARGET_MISSING') 2
+('hybrid-pin1000', 'CONTEXT_AMBIGUOUS') 1
+('hybrid-pin1000', 'CONTEXT_NOT_FOUND') 4
+('hybrid-pin1000', 'NO_DIFF') 1
+('hybrid-pin1000', 'TARGET_MISSING') 3
+('hybrid1000', 'CONTEXT_AMBIGUOUS') 1
+('hybrid1000', 'CONTEXT_NOT_FOUND') 6
+('hybrid1000', 'NO_DIFF') 3
+('hybrid1000', 'TARGET_MISSING') 1
+('raw1000', 'CONTEXT_AMBIGUOUS') 2
+('raw1000', 'CONTEXT_NOT_FOUND') 5
+('raw1000', 'NO_DIFF') 2
+('raw1000', 'TARGET_MISSING') 1
+est tokens retry 174630

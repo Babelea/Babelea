@@ -1,0 +1,8 @@
+symptom	Which Java class formats and parses date time values with a pattern?	java.time.format::DateTimeFormatter
+symptom	Which Java enum controls how strictly date fields are resolved when parsing?	java.time.format::ResolverStyle
+symptom	Which Java class represents an authenticated user with principals and credentials?	javax.security.auth::Subject
+symptom	Which Java class maps bytes to characters for a named character encoding?	java.nio.charset::Charset
+symptom	Which Java class holds constants for standard character encodings like UTF-8?	java.nio.charset::StandardCharsets
+symptom	Which Java class reads entries and manifest from a jar archive file?	java.util.jar::JarFile
+symptom	Which Java class is a reference that does not prevent garbage collection of its referent?	java.lang.ref::WeakReference
+symptom	Which Java class runs a cleanup action when an object becomes phantom reachable?	java.lang.ref::Cleaner

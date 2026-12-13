@@ -13652,3 +13652,158 @@ and the defining-fact band: alias-side seed form next.
 (5) HTML/CSS license and default co-ingest decisions held.
 (6) Reader A/B at large on HotpotQA after quota reset
 (§12.20). (7) LongMemEval for supersession.
+
+### 12.83 Cycle 83: repair3 adopted as harness stage (drop no-op hunks + cross-file-unique retarget; repair2i 18 -> repair3 22 of scored 125, paired-14 raw 3 / hybrid 3 / code-pin 2 / hybrid-pin 4), validator-retry and exact-replacement prompts frozen (41 rows each, quota-gated behind raw1000), Java small-package gloss adopted (43, fresh44 1/8 -> 7/8, in-set flat), C if_ether gloss adopted (112, fresh31 0/8 -> 8/8, in-set flat), patch A/B auxiliary 135 -> 137/160 (2026-12-13)
+
+Roadmap: §12.82 next candidates with the 2026-12-13 15:37 JST
+SWE-first priority. Sealed fresh sets before any variant was
+built (sha256 in `cycle83_fresh_seal.log`):
+`queries_java_fresh44.tsv`, `queries_c_fresh31.tsv`. Bench
+additions: the query sets, `cycle83_audit.py` + log,
+`cycle83_java_gloss.py`, `cycle83_c_gloss.py`, cycle-83
+pricing/invariant logs and scripts, the adopted Java/C
+patches, and on the SWE side `cycle83_repair3_diag.py`,
+`cycle83_crossfile_diag.py`, `cycle83_repair3.py`
+(+ results), `cycle83_resolved.py` (+ results),
+`cycle83_retry_prep.py` (+ log; frozen prompts are
+gitignored regenerable artifacts, sha256 in the log), and
+the synced patch A/B results/score. No push.
+
+**Patch A/B auxiliary tier.** 135 -> 137/160 rows at sync
+(raw1000 17 answered of which 2 EMPTY retained, gold
+contact 7/15 scored, strict 1/15; scored 125 total; the Pi
+runner is alive, was not restarted, and remains in 429
+patient sleep on raw1000 — TPD quota still exhausted; one
+new EMPTY is a tool_use_failed exhaustion, retained), so
+the cf_r450 freeze was again not launched. Missing
+generation is exactly raw1000 23 rows; paired-complete rose
+13 -> 14 and can rise to at most 33 when raw1000 completes
+(EMPTY rows in other conditions cap it). Headline unchanged
+and complete: paired n=40, raw applies 0/40 vs 0/40, strict
+5/40 vs 1/40, gold contact 26/40 vs 24/40 (hybrid-pin vs
+code-pin). No gold/test material ingested.
+
+**Repair3: adopted as the harness repair stage.**
+Diagnosis of the 106 repair2i-failing scored rows
+(`cycle83_repair3_diag.py`, `cycle83_crossfile_diag.py`):
+drop-k-context first-hunk shapes 8 but 0 net under a
+location-agreement guard (pure-addition anchors of one line
+and later unfixable hunks); suffix-path completion 0 unique;
+ambiguous-header 0 (all bare); old-subsequence / strip /
+trailing-whitespace 0 beyond drop-k; cross-file-unique old
+side 1; no_diff 8, all reader refusals; the rest quote old
+lines absent everywhere (91) or name missing targets. One
+shape was unpriced: 44 context-only no-op hunks (old side
+equals new side, zero net change) in 36 rows, which strict
+repair rejects when their context does not locate, failing
+the whole diff. repair3 = repair2i + drop_noop_hunk +
+retarget_crossfile_unique (old side occurs exactly once in
+the whole tree, tests excluded; file headers rewritten,
++/- byte-identical) + guarded drop_k_context (k=2..4, 0 net
+this cycle). Identical for every condition, reader diff +
+base tree only, strict repair + `git apply --check`
+required. Same generations, EMPTY retained: repair2i
+18/125 scored -> repair3 22/125. Per condition (scored):
+raw1000 1/15 -> 3, hybrid1000 7/38 -> 8, code-pin 4/35 ->
+4, hybrid-pin 6/37 -> 7. Headline denominators: hybrid-pin
+6/40 -> 7/40, code-pin 4/40 flat. Paired-complete 14:
+strict raw 1, hybrid 2, code-pin 0, hybrid-pin 2; repair3
+raw 3, hybrid 3, code-pin 2, hybrid-pin 4; gold contact
+paired-14: code-pin 8, hybrid-pin 7, raw 6, hybrid 5.
+Claim scope: applies-rate improvement of the harness stage
+on existing generations; retarget changes the named file
+only where the quoted old lines occur exactly once in the
+tree, and is reported as its own shape; no resolved ranking.
+
+**Resolved under repair3.** The 4 newly applying rows
+evaluated (`cycle83_resolved.py`, FAIL_TO_PASS only,
+PASS_TO_PASS unchecked): 0/4 resolve (django-11087 raw
+retarget and django-14493 hybrid-pin genuine failures,
+django-16560 hybrid loader failure, scikit-learn-14710 raw
+distutils env failure). Cumulative repair3-applied 22 rows:
+code-pin 2/3 evaluated, hybrid-pin 1/6, hybrid1000 2/8,
+raw1000 1/3 (2 sympy rows env-infeasible, several
+env-tainted failures counted as evaluated per cycle-82
+convention). Inside paired-complete 14 the only resolved
+row remains raw1000 django-14493; no condition ranking is
+claimed with 23 raw rows still missing.
+
+**Validator-retry + exact-replacement: prompts frozen,
+generation quota-gated.** `cycle83_retry_prep.py` freezes
+41 retry prompts (paired-complete instances failing repair3:
+code-pin 11, hybrid-pin 9, hybrid 11, raw 10; reasons
+CONTEXT_NOT_FOUND 22, TARGET_MISSING 7, NO_DIFF 7,
+CONTEXT_AMBIGUOUS 5) as original prompt + mechanical
+feedback (reason code + offending path only), and 41
+exact-replacement prompts (FILE/OLD/NEW/END, OLD must
+include >=2 exact context lines — the cycle-82 dry run's
+OLD='-' form left pure additions anchorless; conversion
+dry run with OLD=old side validates 15/124 vs minus-only
+12/124 and repair3 22/124). Estimated retry cost ~175k
+tokens, i.e. most of a TPD window, so generation queues
+behind raw1000's 23 rows; contract unchanged (gpt-oss-20b,
+reasoning_effort low, temperature 0, max 2 retries, EMPTY
+retained, all attempts recorded).
+
+**Java small-package gloss: adopted (43).**
+`cycle83_java_gloss.py`, self-authored, bounded scope as
+named (java.time.format 8 + javax.security.auth 8 +
+java.nio.charset 7 + java.util.jar 7 + javax.security.cert
+7 + java.lang.ref 6). Sealed fresh44 1/8 -> 7/8 alone
+(precision 0.006 -> 0.133) and 0/8 -> 7/8 prod mix, in-set
+flat 23/24 alone (precision 0.132 -> 0.133) and 22/24 prod
+mix; production unchanged (15/16); removal exact. Adopted:
+Java patch 30,133 -> 30,176 facts, glossed 1,579 -> 1,622
+of 13,115. Claim scope: fresh44 targets inside the glossed
+scopes by construction, n=8; reader impact unpriced.
+
+**C if_ether gloss: adopted (112).** `cycle83_c_gloss.py`,
+self-authored. Sealed fresh31 0/8 -> 8/8 alone (precision
+0.000 -> 0.068) and prod mix (0.000 -> 0.064), in-set flat
+24/24 alone (0.207 -> 0.204) and 23/24 prod mix;
+production unchanged; removal exact. C patch 13,568 ->
+13,680 facts, glossed 2,898 -> 3,010 of 9,075. Claim scope
+as Java.
+
+**Eight-patch full mix, adopted forms** (207,873 facts
+with production, 187,007 coding): in-set alone 172/192
+(TS 24, DOM 22, Rust 19, Python 20, Go 16, Java 23,
+C++ 24, C 24), coding-mix 152/192, full-mix 153/192
+(TS 24, DOM 21, Rust 17, Python 17, Go 16, Java 21,
+C++ 20, C 17); production identical (15/16, 0.981,
+foreign 0/204); patch removal exact in every mix, final
+counts equal prod-only. Coding-mix tax stays 20. All
+patches remain available, not default co-ingest; default
+co-ingest, HTML/CSS MDN CC-BY-SA license, and Java/C++
+purpose-prose remain user decisions.
+
+**Invariants.** Test suite 127/127 (115+6+6) plus 12
+atomizer unit tests; probe (direct/bridge recall 1.000,
+paraphrase 0.833/1.000/1.000), Japanese gate (relevant
+30/30, leaks 0/24) and English production gate (leaks
+0/10) logs byte-identical to §12.81; production gold
+15/16 prod-only (0.991) and in the eight-patch full mix
+(0.981, foreign 0/204); patch removal exact in every mix.
+Corpus totals: eight-patch coding mix 187,007 facts,
+in-set alone 172/192, full-mix 153/192; common core 148
+topics / 671 facts; glossed C++ 958/5,029, Java
+1,622/13,115, C 3,010/9,075.
+
+**Next candidates**: (1) Finish raw1000 (23 rows) for
+paired-complete up to 33, then the frozen validator-retry
+generation (41 rows, ~175k tokens) and the cf_r450 freeze,
+in that quota order; resolved ranking only inside the
+completed paired set. (2) Exact-replacement format
+generation (41 frozen prompts) if retry does not lift
+applies. (3) Gloss expansion (Java java.lang.foreign 14
+bounded, java.nio.channels.spi 6, java.text.spi 6,
+java.time.zone 5; C sys/mtio 105, netinet/ip 104,
+netinet/ip_icmp 99, icmp6 lower field macros 39, nameser
+remainder 128 bounded; self-authored, sealed fresh per
+tranche); util/concurrent (172) and the Python
+duplicated-purpose surface need a form that survives
+pack-margin competition. (4) Coding-mix tax (20) and the
+defining-fact band: alias-side seed form next. (5) HTML/CSS
+license and default co-ingest decisions held. (6) Reader
+A/B at large on HotpotQA after quota reset (§12.20).
+(7) LongMemEval for supersession.

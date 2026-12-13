@@ -1,0 +1,8 @@
+symptom	Which C macro is the Ethernet protocol type for IPv4 packets?	netinet::if_ether::ETH_P_IP
+symptom	Which C macro is the Ethernet protocol type for IPv6 packets?	netinet::if_ether::ETH_P_IPV6
+symptom	Which C macro is the Ethernet protocol type for address resolution protocol?	netinet::if_ether::ETH_P_ARP
+symptom	Which C macro is the Ethernet protocol type for VLAN tagged frames 802.1Q?	netinet::if_ether::ETH_P_8021Q
+symptom	Which C struct is the Ethernet frame header with destination source and protocol?	netinet::if_ether::ethhdr
+symptom	Which C macro is the length in bytes of an Ethernet hardware address?	netinet::if_ether::ETH_ALEN
+symptom	Which C macro is the Ethernet protocol type matching all protocols?	netinet::if_ether::ETH_P_ALL
+symptom	Which C macro is the maximum transmission unit size for Ethernet payload?	netinet::if_ether::ETH_DATA_LEN

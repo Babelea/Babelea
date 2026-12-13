@@ -1,0 +1,2 @@
+django__django-11087 raw1000 crossfile_unique:django/db/models/query.py
+Counter({'old_absent_everywhere': 91, 'no_diff_refusal_or_other': 8, 'other': 3, 'crossfile_unique': 1, 'rows_with_duplicate_hunk': 1})
