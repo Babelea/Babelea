@@ -1,0 +1,33 @@
+budget=500
+coding-c-musl-v1.2.5: 15715 statements, 293684 statement tokens (o200k, titles excluded)
+coding-c-musl-v1.2.5-only store: facts=15715 active=15715 superseded=0 in 1.52s
+coding-c-musl-v1.2.5 queries / coding-c-musl-v1.2.5-only: gold reach 0/8 mean precision 0.000 owner precision 0.497 mean pack tokens 443 foreign facts 0/156 unrelated leaked 0/0
+  symptom: reach 0/8
+  MISS [symptom] pack=21 tok=497 Which C field macro gives the current hop limit a router advertisement tells hosts to use?
+  MISS [symptom] pack=22 tok=499 Which C field macro says how long the sender of a router advertisement stays a default router?
+  MISS [symptom] pack=22 tok=492 Which C field macro holds the router solicited and override flags of a neighbor advertisement?
+  MISS [symptom] pack=21 tok=496 Which C field macro gives the type of a router solicitation message?
+  MISS [symptom] pack=16 tok=369 Which C field macro reports the link maximum transmission unit in a packet too big message?
+  MISS [symptom] pack=22 tok=489 Which C field macro holds the identifier of an echo request or reply?
+  MISS [symptom] pack=23 tok=500 Which C field macro holds the sequence number of an echo request or reply?
+  MISS [symptom] pack=9 tok=199 Which C field macro gives the maximum response delay in a multicast listener discovery query?
+prod-only store: facts=20866 active=20701 superseded=165 in 3.20s
+PROD queries / prod-only: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+full-mix store: facts=36581 active=36416 superseded=165 in 3.93s
+coding-c-musl-v1.2.5 queries / full-mix: gold reach 0/8 mean precision 0.000 owner precision 0.494 mean pack tokens 457 foreign facts 0/162 unrelated leaked 0/0
+  symptom: reach 0/8
+  MISS [symptom] pack=21 tok=498 Which C field macro gives the current hop limit a router advertisement tells hosts to use?
+  MISS [symptom] pack=22 tok=500 Which C field macro says how long the sender of a router advertisement stays a default router?
+  MISS [symptom] pack=22 tok=500 Which C field macro holds the router solicited and override flags of a neighbor advertisement?
+  MISS [symptom] pack=21 tok=489 Which C field macro gives the type of a router solicitation message?
+  MISS [symptom] pack=22 tok=484 Which C field macro reports the link maximum transmission unit in a packet too big message?
+  MISS [symptom] pack=22 tok=487 Which C field macro holds the identifier of an echo request or reply?
+  MISS [symptom] pack=23 tok=500 Which C field macro holds the sequence number of an echo request or reply?
+  MISS [symptom] pack=9 tok=199 Which C field macro gives the maximum response delay in a multicast listener discovery query?
+PROD queries / full-mix: gold reach 15/16 mean precision 0.988 owner precision 0.988 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+after remove_patch(coding-c-musl-v1.2.5): removed=15715 facts=20866 active=20701
+PROD queries / after coding-c-musl-v1.2.5 removal: gold reach 15/16 mean precision 0.991 owner precision 0.991 mean pack tokens 153 foreign facts 0/209 unrelated leaked 0/0
+  MISS [prod] pack=11 tok=137 What is the capital of the country where Albert Einstein was born?
+final counts_equal_prod_only=true (facts=20866 active=20701 vs prod-only facts=20866 active=20701)
