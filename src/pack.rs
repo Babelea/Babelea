@@ -1475,6 +1475,144 @@ pub fn pack<T: Tokenizer>(
     }
 }
 
+
+// ============================================================================
+// U4: Deterministic Abstention & Confidence Gate
+// ============================================================================
+
+/// Sentinel emitted when deterministic evidence coverage is insufficient.
+pub const INSUFFICIENT_EVIDENCE_SENTINEL: &str = "[EVIDENCE: INSUFFICIENT]";
+
+/// Deterministic confidence classification of a packed evidence set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PackConfidence {
+    /// Strong lexical/stem coverage and clear score support.
+    Grounded,
+    /// Partial evidence found; reader may answer with caveats.
+    Partial,
+    /// Evidence is missing or lexically disconnected from the query.
+    Insufficient,
+}
+
+impl PackConfidence {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            PackConfidence::Grounded => "grounded",
+            PackConfidence::Partial => "partial",
+            PackConfidence::Insufficient => "insufficient",
+        }
+    }
+}
+
+/// Quantitative confidence breakdown computed deterministically without neural weights.
+#[derive(Clone, Debug)]
+pub struct ConfidenceReport {
+    pub level: PackConfidence,
+    /// Fraction of query content stems covered by the packed evidence (0.0..=1.0).
+    pub query_coverage: f64,
+    /// Highest retrieval score among packed items.
+    pub top_score: f64,
+    /// Relative margin between #1 and #2 scores: `(s1 - s2) / s1` (1.0 if single hit).
+    pub score_margin: f64,
+    /// Number of packed evidence items.
+    pub hit_count: usize,
+}
+
+/// Assess confidence directly from query text and scored packed items `(score, tokens)`.
+pub fn assess_hit_confidence<T: Tokenizer>(
+    tokenizer: &T,
+    query_text: &str,
+    hits: &[(f64, Vec<TokenId>)],
+) -> ConfidenceReport {
+    if hits.is_empty() {
+        return ConfidenceReport {
+            level: PackConfidence::Insufficient,
+            query_coverage: 0.0,
+            top_score: 0.0,
+            score_margin: 0.0,
+            hit_count: 0,
+        };
+    }
+
+    let top_score = hits.iter().map(|(s, _)| *s).fold(0.0_f64, f64::max);
+    let mut scores: Vec<f64> = hits.iter().map(|(s, _)| *s).collect();
+    scores.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+    let score_margin = if scores.len() >= 2 && scores[0] > 0.0 {
+        ((scores[0] - scores[1]) / scores[0]).clamp(0.0, 1.0)
+    } else if scores[0] > 0.0 {
+        1.0
+    } else {
+        0.0
+    };
+
+    let q_stems: std::collections::HashSet<String> = crate::text_norm::content_stems(query_text)
+        .into_iter()
+        .filter(|s| !crate::retrieve::is_function_word(s) && s.chars().count() >= 2)
+        .collect();
+
+    let mut ev_stems: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (_, toks) in hits {
+        let decoded = tokenizer.decode(toks);
+        for st in crate::text_norm::content_stems(&decoded) {
+            ev_stems.insert(st);
+        }
+    }
+
+    let query_coverage = if q_stems.is_empty() {
+        if top_score > 0.0 { 1.0 } else { 0.0 }
+    } else {
+        let matched = q_stems.iter().filter(|s| ev_stems.contains(*s)).count();
+        matched as f64 / q_stems.len() as f64
+    };
+
+    let level = if top_score <= 0.0 || (!q_stems.is_empty() && query_coverage < 0.20) {
+        PackConfidence::Insufficient
+    } else if query_coverage >= 0.50 && (top_score >= 1.5 || hits.len() >= 2) {
+        PackConfidence::Grounded
+    } else {
+        PackConfidence::Partial
+    };
+
+    ConfidenceReport {
+        level,
+        query_coverage,
+        top_score,
+        score_margin,
+        hit_count: hits.len(),
+    }
+}
+
+/// Assess confidence of a `Pack` against a `Store`.
+pub fn assess_pack_confidence<T: Tokenizer>(
+    store: &Store,
+    tokenizer: &T,
+    query_text: &str,
+    scored: &[(FactId, f64)],
+    pack: &Pack,
+) -> ConfidenceReport {
+    let score_map: std::collections::HashMap<FactId, f64> = scored.iter().copied().collect();
+    let hits: Vec<(f64, Vec<TokenId>)> = pack
+        .facts
+        .iter()
+        .filter_map(|id| {
+            let f = store.get(*id)?;
+            let sc = score_map.get(id).copied().unwrap_or(0.0);
+            Some((sc, f.block.tokens.clone()))
+        })
+        .collect();
+    assess_hit_confidence(tokenizer, query_text, &hits)
+}
+
+/// Gate packed text: returns [`INSUFFICIENT_EVIDENCE_SENTINEL`] when confidence
+/// is [`PackConfidence::Insufficient`], otherwise returns `packed_text`.
+pub fn gate_pack_text(confidence: &ConfidenceReport, packed_text: &str) -> String {
+    if confidence.level == PackConfidence::Insufficient {
+        INSUFFICIENT_EVIDENCE_SENTINEL.to_string()
+    } else {
+        packed_text.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2339,4 +2477,23 @@ mod tests {
             "typed floor cuts 0.40 candidate"
         );
     }
+
+    #[test]
+    fn u4_confidence_gate_distinguishes_grounded_and_insufficient() {
+        let tok = crate::tokenizer::O200kTokenizer::new();
+        let grounded_hits = vec![
+            (4.5, tok.encode_text("Alice moved to Tokyo in 2025")),
+            (2.1, tok.encode_text("Alice works at Acme Corp")),
+        ];
+        let rep = assess_hit_confidence(&tok, "Where did Alice move in 2025?", &grounded_hits);
+        assert_eq!(rep.level, PackConfidence::Grounded);
+        assert!(rep.query_coverage >= 0.5);
+        assert_ne!(gate_pack_text(&rep, "Alice moved to Tokyo"), INSUFFICIENT_EVIDENCE_SENTINEL);
+
+        let unrelated_hits = vec![(0.8, tok.encode_text("Bananas grow in tropical climates"))];
+        let rep_bad = assess_hit_confidence(&tok, "What is Alice's quantum algorithm?", &unrelated_hits);
+        assert_eq!(rep_bad.level, PackConfidence::Insufficient);
+        assert_eq!(gate_pack_text(&rep_bad, "Bananas"), INSUFFICIENT_EVIDENCE_SENTINEL);
+    }
 }
+

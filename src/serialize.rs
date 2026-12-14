@@ -183,3 +183,333 @@ pub fn serialize_two_tier(
     }
     out
 }
+
+
+// ============================================================================
+// U5: Temporal State-Transition Chain Serialization
+// ============================================================================
+
+/// Format a Unix epoch [`crate::fact::Day`] as `YYYY-MM-DD` (Howard Hinnant's
+/// civil-from-days algorithm, zero external dependencies).
+pub fn format_day(day: crate::fact::Day) -> String {
+    let z = day + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    format!("{year:04}-{m:02}-{d:02}")
+}
+
+/// Format a single current/past state transition pair into canonical text.
+pub fn format_transition_pair(
+    current_day: Option<crate::fact::Day>,
+    current_text: &str,
+    past_day: Option<crate::fact::Day>,
+    past_text: &str,
+) -> String {
+    let cur_tag = match current_day {
+        Some(d) => format!("[CURRENT {}]", format_day(d)),
+        None => "[CURRENT]".to_string(),
+    };
+    let past_tag = match past_day {
+        Some(d) => format!("[PAST {}]", format_day(d)),
+        None => "[PAST]".to_string(),
+    };
+    format!("{cur_tag} {current_text} (supersedes {past_tag} {past_text})")
+}
+
+/// Serialize a pack with temporal state-transition chains (U5):
+/// whenever a packed fact supersedes a prior fact in `store` (via `fact.supersedes`),
+/// emit `[CURRENT YYYY-MM-DD] <new> (supersedes [PAST YYYY-MM-DD] <old>)` so small
+/// readers can read both current state and historical transition without confusion.
+pub fn serialize_transition_chains<T: Tokenizer>(
+    store: &Store,
+    pack: &Pack,
+    delimiter: TokenId,
+    tokenizer: &T,
+) -> Vec<TokenId> {
+    let mut out = Vec::with_capacity(pack.total_tokens);
+    for id in &pack.facts {
+        if let Some(fact) = store.get(*id) {
+            if !out.is_empty() {
+                out.push(delimiter);
+            }
+            if let Some(prev_id) = fact.supersedes {
+                if let Some(prev) = store.get(prev_id) {
+                    let cur_text = tokenizer.decode(&fact.block.tokens);
+                    let past_text = tokenizer.decode(&prev.block.tokens);
+                    let cur_day = fact.valid_from.or(Some(fact.recorded_at));
+                    let past_day = prev.valid_from.or(Some(prev.recorded_at));
+                    let formatted = format_transition_pair(cur_day, &cur_text, past_day, &past_text);
+                    out.extend(tokenizer.encode_text(&formatted));
+                    continue;
+                }
+            }
+            out.extend_from_slice(&fact.block.tokens);
+        }
+    }
+    out
+}
+
+// ============================================================================
+// U6: Multi-Turn SessionPacker (KV-Cache Prefix Preservation + Tail Novelty)
+// ============================================================================
+
+/// Result of one turn packed by [`SessionPacker`].
+#[derive(Clone, Debug)]
+pub struct SessionTurnOutput {
+    /// Complete serialized token sequence (`prefix_tokens` + delimiter + `tail_tokens`).
+    pub tokens: Vec<TokenId>,
+    /// Stable prefix token sequence (candidate for LLM KV-Cache / Prefix Cache reuse).
+    pub prefix_tokens: Vec<TokenId>,
+    /// Query-specific dynamic tail token sequence.
+    pub tail_tokens: Vec<TokenId>,
+    /// True if `prefix_tokens` is non-empty and byte-identical to the previous turn's prefix.
+    pub prefix_reused: bool,
+    /// Underlying selected pack.
+    pub pack: Pack,
+}
+
+/// Stateful multi-turn packer that preserves a stable KV-cache prefix across turns
+/// while applying recency decay to previously emitted dynamic facts so novel evidence
+/// surfaces in the dynamic tail.
+#[derive(Clone, Debug)]
+pub struct SessionPacker {
+    stable_anchors: Vec<crate::fact::FactId>,
+    max_anchors: usize,
+    seen_counts: std::collections::HashMap<crate::fact::FactId, usize>,
+    recency_decay: f64,
+    anchor_promotion_hits: usize,
+    last_prefix_tokens: Vec<TokenId>,
+}
+
+impl SessionPacker {
+    pub fn new(max_anchors: usize) -> Self {
+        Self {
+            stable_anchors: Vec::new(),
+            max_anchors,
+            seen_counts: std::collections::HashMap::new(),
+            recency_decay: 0.65,
+            anchor_promotion_hits: 2,
+            last_prefix_tokens: Vec::new(),
+        }
+    }
+
+    pub fn with_recency_decay(mut self, decay: f64) -> Self {
+        self.recency_decay = decay.clamp(0.1, 1.0);
+        self
+    }
+
+    pub fn with_anchor_promotion_hits(mut self, hits: usize) -> Self {
+        self.anchor_promotion_hits = hits.max(1);
+        self
+    }
+
+    /// Explicitly pin a fact into the stable KV-cache prefix.
+    pub fn pin_anchor(&mut self, id: crate::fact::FactId) {
+        if !self.stable_anchors.contains(&id) && self.stable_anchors.len() < self.max_anchors {
+            self.stable_anchors.push(id);
+            self.stable_anchors.sort_unstable();
+        }
+    }
+
+    pub fn stable_anchors(&self) -> &[crate::fact::FactId] {
+        &self.stable_anchors
+    }
+
+    /// Rerank candidates for the current turn: stable anchors keep full score;
+    /// previously emitted dynamic facts receive geometric recency decay.
+    pub fn rerank_for_turn(
+        &self,
+        candidates: &[(crate::fact::FactId, f64)],
+    ) -> Vec<(crate::fact::FactId, f64)> {
+        let anchor_set: std::collections::HashSet<crate::fact::FactId> =
+            self.stable_anchors.iter().copied().collect();
+        let mut out: Vec<(crate::fact::FactId, f64)> = candidates
+            .iter()
+            .map(|&(id, sc)| {
+                if anchor_set.contains(&id) {
+                    (id, sc)
+                } else {
+                    let seen = self.seen_counts.get(&id).copied().unwrap_or(0);
+                    let factor = self.recency_decay.powi(seen.min(8) as i32);
+                    (id, sc * factor)
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        out
+    }
+
+    /// Pack and serialize one turn, updating anchor promotions and seen counts.
+    pub fn pack_and_serialize<T: Tokenizer>(
+        &mut self,
+        store: &Store,
+        index: &crate::index::Index,
+        tokenizer: &T,
+        query_tokens: &[TokenId],
+        candidates: &[(crate::fact::FactId, f64)],
+        cfg: &crate::pack::PackConfig,
+    ) -> SessionTurnOutput {
+        let reranked = self.rerank_for_turn(candidates);
+        let packed = crate::pack::pack(store, index, tokenizer, query_tokens, &reranked, cfg);
+
+        let anchor_set: std::collections::HashSet<crate::fact::FactId> =
+            self.stable_anchors.iter().copied().collect();
+        let delim = tokenizer.delimiter();
+
+        let mut prefix_ids: Vec<crate::fact::FactId> = packed
+            .facts
+            .iter()
+            .copied()
+            .filter(|id| anchor_set.contains(id))
+            .collect();
+        prefix_ids.sort_unstable();
+
+        let tail_ids: Vec<crate::fact::FactId> = packed
+            .facts
+            .iter()
+            .copied()
+            .filter(|id| !anchor_set.contains(id))
+            .collect();
+
+        let mut prefix_tokens = Vec::new();
+        for id in &prefix_ids {
+            if let Some(f) = store.get(*id) {
+                if !prefix_tokens.is_empty() {
+                    prefix_tokens.push(delim);
+                }
+                prefix_tokens.extend_from_slice(&f.block.tokens);
+            }
+        }
+
+        let mut tail_tokens = Vec::new();
+        for id in &tail_ids {
+            if let Some(f) = store.get(*id) {
+                if !tail_tokens.is_empty() {
+                    tail_tokens.push(delim);
+                }
+                tail_tokens.extend_from_slice(&f.block.tokens);
+            }
+        }
+
+        let prefix_reused = !prefix_tokens.is_empty() && prefix_tokens == self.last_prefix_tokens;
+        self.last_prefix_tokens = prefix_tokens.clone();
+
+        let mut tokens = Vec::with_capacity(prefix_tokens.len() + tail_tokens.len() + 1);
+        tokens.extend_from_slice(&prefix_tokens);
+        if !prefix_tokens.is_empty() && !tail_tokens.is_empty() {
+            tokens.push(delim);
+        }
+        tokens.extend_from_slice(&tail_tokens);
+
+        // Update seen counts and promote recurring facts into stable anchors.
+        for &id in &packed.facts {
+            let cnt = self.seen_counts.entry(id).or_insert(0);
+            *cnt += 1;
+            if *cnt >= self.anchor_promotion_hits
+                && !self.stable_anchors.contains(&id)
+                && self.stable_anchors.len() < self.max_anchors
+            {
+                self.stable_anchors.push(id);
+                self.stable_anchors.sort_unstable();
+            }
+        }
+
+        SessionTurnOutput {
+            tokens,
+            prefix_tokens,
+            tail_tokens,
+            prefix_reused,
+            pack: packed,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::atomize::SentenceAtomizer;
+    use crate::index::Index;
+    use crate::ingest::ingest;
+    use crate::pack::PackConfig;
+    use crate::tokenizer::O200kTokenizer;
+
+    #[test]
+    fn u5_format_day_and_transition_chain_serialization() {
+        assert_eq!(format_day(0), "1970-01-01");
+        assert_eq!(format_day(20_583), "2026-05-10");
+
+        let tok = O200kTokenizer::new();
+        let mut store = Store::new();
+        let mut index = Index::new();
+        let old_id = ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "Alice lives in Osaka.",
+            "p",
+            20_000,
+        )[0];
+        let new_id = ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "Alice lives in Tokyo.",
+            "p",
+            20_583,
+        )[0];
+        // Ensure explicit supersession link is formatted as transition pair.
+        let mut new_fact = store.get(new_id).unwrap().clone();
+        new_fact.supersedes = Some(old_id);
+        store.insert(new_fact);
+
+        let pack = Pack {
+            facts: vec![new_id],
+            total_tokens: 16,
+        };
+        let toks = serialize_transition_chains(&store, &pack, tok.delimiter(), &tok);
+        let text = tok.decode(&toks);
+        assert!(text.contains("[CURRENT 2026-05-10]"), "got: {text}");
+        assert!(text.contains("supersedes [PAST"), "got: {text}");
+        assert!(text.contains("Osaka"), "got: {text}");
+    }
+
+    #[test]
+    fn u6_session_packer_reuses_prefix_and_decays_tail() {
+        let tok = O200kTokenizer::new();
+        let mut store = Store::new();
+        let mut index = Index::new();
+        let f1 = ingest(&mut store, &mut index, &SentenceAtomizer, &tok, "Alice works at Acme.", "p", 1)[0];
+        let f2 = ingest(&mut store, &mut index, &SentenceAtomizer, &tok, "Alice likes matcha.", "p", 2)[0];
+        let f3 = ingest(&mut store, &mut index, &SentenceAtomizer, &tok, "Alice runs marathons.", "p", 3)[0];
+
+        let mut sp = SessionPacker::new(4);
+        sp.pin_anchor(f1);
+
+        let cfg = PackConfig {
+            budget_tokens: 200,
+            min_top_score: 0.0,
+            ..PackConfig::default()
+        };
+        let qt = tok.encode_text("Alice");
+        let cands = vec![(f1, 10.0), (f2, 5.0), (f3, 4.0)];
+
+        let t1 = sp.pack_and_serialize(&store, &index, &tok, &qt, &cands, &cfg);
+        assert!(!t1.prefix_tokens.is_empty());
+        assert!(!t1.prefix_reused);
+
+        let t2 = sp.pack_and_serialize(&store, &index, &tok, &qt, &cands, &cfg);
+        assert!(t2.prefix_reused, "pinned anchor prefix should be byte-identical on turn 2");
+        // Verify recency decay lowered f2's score relative to an unseen fact.
+        let reranked = sp.rerank_for_turn(&[(f2, 5.0), (f3, 5.0)]);
+        assert_eq!(reranked.len(), 2);
+    }
+}

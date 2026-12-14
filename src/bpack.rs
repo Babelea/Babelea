@@ -1693,3 +1693,204 @@ impl<'a> BlockCursor<'a> {
         }
     }
 }
+
+
+// ============================================================================
+// U3: .bsrc Verbatim Source Sidecar (mmap) & High-Confidence Verbatim Promotion
+// ============================================================================
+
+const BSRC_MAGIC: [u8; 8] = *b"BSRC\x00\x01\x00\x00";
+const BSRC_HEADER_LEN: usize = 24;
+
+/// Zero-copy `mmap`-backed verbatim source text store (`.bsrc` sidecar).
+/// Pairs with `.bpack` `FactMeta` byte spans `(span_start, span_end)` so
+/// high-confidence facts can be promoted to exact verbatim excerpts on demand.
+pub struct BsrcStore {
+    backing: Backing,
+    text_len: usize,
+}
+
+impl BsrcStore {
+    /// Write UTF-8 verbatim source text to a `.bsrc` file with FNV-1a checksum.
+    pub fn write(path: &Path, source_text: &str) -> io::Result<usize> {
+        let bytes = source_text.as_bytes();
+        let checksum = fnv1a(bytes);
+        let mut buf = Vec::with_capacity(BSRC_HEADER_LEN + bytes.len());
+        buf.extend_from_slice(&BSRC_MAGIC);
+        buf.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+        buf.extend_from_slice(&checksum.to_le_bytes());
+        buf.extend_from_slice(bytes);
+        std::fs::write(path, &buf)?;
+        Ok(buf.len())
+    }
+
+    /// Open a `.bsrc` file via zero-copy `mmap` (on Unix) and verify magic + checksum.
+    pub fn open(path: &Path) -> io::Result<Self> {
+        let backing = mmap_readonly(path)?;
+        Self::from_backing(backing)
+    }
+
+    pub fn from_bytes(bytes: Vec<u8>) -> io::Result<Self> {
+        Self::from_backing(Backing::Owned(bytes))
+    }
+
+    fn from_backing(backing: Backing) -> io::Result<Self> {
+        let slice = backing.as_slice();
+        if slice.len() < BSRC_HEADER_LEN || slice[..8] != BSRC_MAGIC {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid .bsrc magic or truncated header",
+            ));
+        }
+        let text_len = u64::from_le_bytes(slice[8..16].try_into().unwrap()) as usize;
+        let expected_crc = u64::from_le_bytes(slice[16..24].try_into().unwrap());
+        if slice.len() < BSRC_HEADER_LEN + text_len {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "truncated .bsrc payload",
+            ));
+        }
+        let payload = &slice[BSRC_HEADER_LEN..BSRC_HEADER_LEN + text_len];
+        if fnv1a(payload) != expected_crc {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                ".bsrc checksum mismatch",
+            ));
+        }
+        if std::str::from_utf8(payload).is_err() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                ".bsrc payload is not valid UTF-8",
+            ));
+        }
+        Ok(Self { backing, text_len })
+    }
+
+    /// Borrow the entire verbatim source text with zero copies.
+    pub fn as_str(&self) -> &str {
+        let payload = &self.backing.as_slice()[BSRC_HEADER_LEN..BSRC_HEADER_LEN + self.text_len];
+        // Validated as UTF-8 on open.
+        unsafe { std::str::from_utf8_unchecked(payload) }
+    }
+
+    /// Slice a bounds- and char-boundary-checked verbatim excerpt.
+    pub fn excerpt(&self, span: (usize, usize)) -> Option<&str> {
+        let (s, e) = span;
+        let full = self.as_str();
+        if s < e && e <= full.len() && full.is_char_boundary(s) && full.is_char_boundary(e) {
+            Some(&full[s..e])
+        } else {
+            None
+        }
+    }
+}
+
+impl Bpack {
+    /// Pack top hits within `budget_tokens`, promoting the highest-confidence hit(s)
+    /// to their exact verbatim source excerpt from `bsrc` whenever the verbatim span
+    /// fits within the remaining token budget (U3).
+    pub fn pack_with_verbatim_promotion<T: Tokenizer>(
+        &self,
+        tokenizer: &T,
+        hits: &[BpackHit],
+        budget_tokens: usize,
+        bsrc: Option<&BsrcStore>,
+        max_promoted: usize,
+    ) -> Vec<TokenId> {
+        let delim = tokenizer.delimiter();
+        let mut out = Vec::new();
+        let mut used = 0usize;
+        let mut promoted = 0usize;
+        let mut tok_buf = Vec::new();
+
+        for hit in hits {
+            let mut candidate_tokens: Option<Vec<TokenId>> = None;
+            if promoted < max_promoted {
+                if let Some(src) = bsrc {
+                    if let Some(span) = self.fact_span(hit.dense_id) {
+                        if let Some(excerpt) = src.excerpt(span) {
+                            let enc = tokenizer.encode_text(excerpt);
+                            if !enc.is_empty() {
+                                let cost = enc.len() + usize::from(!out.is_empty());
+                                if used + cost <= budget_tokens {
+                                    candidate_tokens = Some(enc);
+                                    promoted += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            let toks: &[TokenId] = if let Some(ref c) = candidate_tokens {
+                c.as_slice()
+            } else {
+                self.fact_tokens_into(hit.dense_id, &mut tok_buf);
+                tok_buf.as_slice()
+            };
+            if toks.is_empty() {
+                continue;
+            }
+            let cost = toks.len() + usize::from(!out.is_empty());
+            if used + cost > budget_tokens {
+                continue;
+            }
+            if !out.is_empty() {
+                out.push(delim);
+            }
+            out.extend_from_slice(toks);
+            used += cost;
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod u3_tests {
+    use super::*;
+    use crate::index::Index;
+    use crate::store::Store;
+    use crate::tokenizer::O200kTokenizer;
+
+    #[test]
+    fn u3_bsrc_sidecar_roundtrip_and_verbatim_promotion() {
+        let tok = O200kTokenizer::new();
+        let source = "Reactor-7 nominal pressure is 14.82 MPa at 312.5 K under steady load.";
+        let mut store = Store::new();
+        let mut index = Index::new();
+        crate::ingest::ingest_raw_facts(
+            &mut store,
+            &mut index,
+            &tok,
+            &[crate::ingest::RawFact {
+                statement: "Reactor-7 nominal pressure spec".to_string(),
+                source_span: (0, source.len()),
+                aliases: vec![],
+                title: None,
+            }],
+            "spec",
+            20000,
+        );
+
+        let dir = std::env::temp_dir().join(format!("babelea_u3_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let bpack_path = dir.join("test.bpack");
+        let bsrc_path = dir.join("test.bsrc");
+
+        write_bpack(&bpack_path, &store, &index, &tok, &BuildOptions::default()).unwrap();
+        BsrcStore::write(&bsrc_path, source).unwrap();
+
+        let pack = Bpack::open(&bpack_path).unwrap();
+        let bsrc = BsrcStore::open(&bsrc_path).unwrap();
+        assert_eq!(bsrc.as_str(), source);
+
+        let qt = tok.encode_text("Reactor-7 nominal pressure");
+        let (hits, _) = pack.search_block_max_wand(&qt, None, None, 5);
+        assert!(!hits.is_empty());
+        let promoted = pack.pack_with_verbatim_promotion(&tok, &hits, 200, Some(&bsrc), 1);
+        let text = tok.decode(&promoted);
+        assert!(text.contains("14.82 MPa"), "verbatim excerpt should be promoted, got: {text}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

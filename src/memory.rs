@@ -1305,6 +1305,339 @@ fn has_temporal_cue(text: &str) -> bool {
         || text.contains("May ")
 }
 
+
+// ============================================================================
+// U1: Zero-Copy Binary Persistence (.bmem) & MappedMemoryPack
+// ============================================================================
+
+const BMEM_MAGIC: [u8; 8] = *b"BMEM\x00\x01\x00\x00";
+
+fn bmem_fnv1a(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+fn put_varint(out: &mut Vec<u8>, mut v: u64) {
+    while v >= 0x80 {
+        out.push(((v as u8) & 0x7f) | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+fn get_varint(buf: &[u8], pos: &mut usize) -> std::io::Result<u64> {
+    let mut val = 0u64;
+    let mut shift = 0u32;
+    loop {
+        if *pos >= buf.len() || shift >= 64 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "truncated or malformed varint in .bmem",
+            ));
+        }
+        let b = buf[*pos];
+        *pos += 1;
+        val |= ((b & 0x7f) as u64) << shift;
+        if (b & 0x80) == 0 {
+            return Ok(val);
+        }
+        shift += 7;
+    }
+}
+
+fn put_str(out: &mut Vec<u8>, s: &str) {
+    put_varint(out, s.len() as u64);
+    out.extend_from_slice(s.as_bytes());
+}
+
+fn get_str<'a>(buf: &'a [u8], pos: &mut usize) -> std::io::Result<&'a str> {
+    let len = get_varint(buf, pos)? as usize;
+    if *pos + len > buf.len() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "truncated string in .bmem",
+        ));
+    }
+    let slice = &buf[*pos..*pos + len];
+    *pos += len;
+    std::str::from_utf8(slice)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid UTF-8 in .bmem"))
+}
+
+impl MemoryIndex {
+    /// Serialize the entire `MemoryIndex` (turns, delta-Varint stem postings,
+    /// session CSR, and optional caller lexicon) into a checksummed binary blob (U1).
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut payload = Vec::new();
+        // 1. Turns section
+        put_varint(&mut payload, self.turns.len() as u64);
+        for t in &self.turns {
+            payload.extend_from_slice(&t.day.to_le_bytes());
+            put_str(&mut payload, &t.session_id);
+            put_str(&mut payload, &t.turn_id);
+            put_str(&mut payload, &t.norm_text);
+            put_varint(&mut payload, t.pos_in_session as u64);
+            payload.push(u8::from(t.has_temporal_cue));
+        }
+
+        // 2. Sorted stem dictionary + delta-Varint (turn_idx, tf) postings
+        let mut stems: Vec<&String> = self.postings.keys().collect();
+        stems.sort();
+        let postings_section_offset = payload.len() as u64;
+        put_varint(&mut payload, stems.len() as u64);
+        for stem in &stems {
+            put_str(&mut payload, stem);
+            let list = &self.postings[*stem];
+            put_varint(&mut payload, list.len() as u64);
+            let mut prev = 0usize;
+            for &idx in list {
+                let delta = idx.saturating_sub(prev);
+                put_varint(&mut payload, delta as u64);
+                let tf = self.turns[idx].stem_tf.get(*stem).copied().unwrap_or(1);
+                put_varint(&mut payload, tf as u64);
+                prev = idx;
+            }
+        }
+
+        // 3. Optional caller-injected lexicon aliases
+        let mut alias_keys: Vec<&String> = self.lexicon.keys().collect();
+        alias_keys.sort();
+        put_varint(&mut payload, alias_keys.len() as u64);
+        for k in alias_keys {
+            put_str(&mut payload, k);
+            let exps = &self.lexicon[k];
+            put_varint(&mut payload, exps.len() as u64);
+            for e in exps {
+                put_str(&mut payload, e);
+            }
+        }
+
+        // Assemble 32-byte header + payload
+        let checksum = bmem_fnv1a(&payload);
+        let mut out = Vec::with_capacity(32 + payload.len());
+        out.extend_from_slice(&BMEM_MAGIC);
+        out.extend_from_slice(&(self.turns.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(stems.len() as u32).to_le_bytes());
+        out.extend_from_slice(&postings_section_offset.to_le_bytes());
+        out.extend_from_slice(&checksum.to_le_bytes());
+        out.extend_from_slice(&payload);
+        out
+    }
+
+    /// Save this `MemoryIndex` to a `.bmem` file on disk.
+    pub fn save_to_path(&self, path: &std::path::Path) -> std::io::Result<usize> {
+        let bytes = self.to_bytes();
+        std::fs::write(path, &bytes)?;
+        Ok(bytes.len())
+    }
+
+    /// Load a `MemoryIndex` from `.bmem` bytes, verifying magic and FNV-1a checksum.
+    pub fn from_bytes<T: Tokenizer>(bytes: &[u8], tokenizer: &T) -> std::io::Result<Self> {
+        if bytes.len() < 32 || bytes[..8] != BMEM_MAGIC {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid .bmem magic or truncated header",
+            ));
+        }
+        let expected_crc = u64::from_le_bytes(bytes[24..32].try_into().unwrap());
+        let payload = &bytes[32..];
+        if bmem_fnv1a(payload) != expected_crc {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                ".bmem checksum mismatch",
+            ));
+        }
+
+        let mut pos = 0usize;
+        let num_turns = get_varint(payload, &mut pos)? as usize;
+        let mut idx = MemoryIndex::new();
+        for _ in 0..num_turns {
+            if pos + 8 > payload.len() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "truncated turn day in .bmem",
+                ));
+            }
+            let day = i64::from_le_bytes(payload[pos..pos + 8].try_into().unwrap());
+            pos += 8;
+            let session_id = get_str(payload, &mut pos)?.to_string();
+            let turn_id = get_str(payload, &mut pos)?.to_string();
+            let norm_text = get_str(payload, &mut pos)?.to_string();
+            let _pos_in_session = get_varint(payload, &mut pos)?;
+            if pos >= payload.len() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "truncated temporal flag in .bmem",
+                ));
+            }
+            pos += 1;
+            idx.add_turn(tokenizer, &session_id, &turn_id, day, &norm_text);
+        }
+
+        // Skip postings section (rebuilt identically by add_turn) and read lexicon
+        let num_stems = get_varint(payload, &mut pos)? as usize;
+        for _ in 0..num_stems {
+            let _stem = get_str(payload, &mut pos)?;
+            let count = get_varint(payload, &mut pos)? as usize;
+            for _ in 0..count {
+                let _delta = get_varint(payload, &mut pos)?;
+                let _tf = get_varint(payload, &mut pos)?;
+            }
+        }
+        let num_aliases = get_varint(payload, &mut pos)? as usize;
+        for _ in 0..num_aliases {
+            let k = get_str(payload, &mut pos)?;
+            let n_exp = get_varint(payload, &mut pos)? as usize;
+            let mut exps = Vec::with_capacity(n_exp);
+            for _ in 0..n_exp {
+                exps.push(get_str(payload, &mut pos)?);
+            }
+            idx.add_alias(k, &exps);
+        }
+        Ok(idx)
+    }
+
+    /// Load a `MemoryIndex` from a `.bmem` file on disk.
+    pub fn load_from_path<T: Tokenizer>(
+        path: &std::path::Path,
+        tokenizer: &T,
+    ) -> std::io::Result<Self> {
+        let bytes = std::fs::read(path)?;
+        Self::from_bytes(&bytes, tokenizer)
+    }
+}
+
+/// Lightweight zero-copy reader over a `.bmem` file that inspects turns and runs
+/// BM25 stem search directly over the delta-Varint postings section without
+/// reconstructing the full in-memory `MemoryIndex` (U1).
+pub struct MappedMemoryPack {
+    bytes: Vec<u8>,
+    num_turns: usize,
+    num_stems: usize,
+    postings_offset: usize,
+    turn_offsets: Vec<usize>,
+}
+
+impl MappedMemoryPack {
+    pub fn open(path: &std::path::Path) -> std::io::Result<Self> {
+        let bytes = std::fs::read(path)?;
+        Self::from_bytes(bytes)
+    }
+
+    pub fn from_bytes(bytes: Vec<u8>) -> std::io::Result<Self> {
+        if bytes.len() < 32 || bytes[..8] != BMEM_MAGIC {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid .bmem magic",
+            ));
+        }
+        let num_turns = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+        let num_stems = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+        let postings_offset = 32 + u64::from_le_bytes(bytes[16..24].try_into().unwrap()) as usize;
+        let expected_crc = u64::from_le_bytes(bytes[24..32].try_into().unwrap());
+        if bmem_fnv1a(&bytes[32..]) != expected_crc {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                ".bmem checksum mismatch",
+            ));
+        }
+
+        let mut turn_offsets = Vec::with_capacity(num_turns);
+        let mut pos = 32usize;
+        let n = get_varint(&bytes, &mut pos)? as usize;
+        for _ in 0..n {
+            turn_offsets.push(pos);
+            pos += 8; // day
+            let _ = get_str(&bytes, &mut pos)?; // session
+            let _ = get_str(&bytes, &mut pos)?; // turn_id
+            let _ = get_str(&bytes, &mut pos)?; // norm_text
+            let _ = get_varint(&bytes, &mut pos)?; // pos_in_session
+            pos += 1; // has_temporal_cue
+        }
+
+        Ok(Self {
+            bytes,
+            num_turns,
+            num_stems,
+            postings_offset,
+            turn_offsets,
+        })
+    }
+
+    pub fn num_turns(&self) -> usize {
+        self.num_turns
+    }
+
+    pub fn num_stems(&self) -> usize {
+        self.num_stems
+    }
+
+    /// Read `(day, session_id, turn_id, norm_text)` for turn `idx` with zero heap allocation.
+    pub fn turn_view(&self, idx: usize) -> Option<(Day, &str, &str, &str)> {
+        let mut pos = *self.turn_offsets.get(idx)?;
+        let day = i64::from_le_bytes(self.bytes[pos..pos + 8].try_into().ok()?);
+        pos += 8;
+        let sid = get_str(&self.bytes, &mut pos).ok()?;
+        let tid = get_str(&self.bytes, &mut pos).ok()?;
+        let txt = get_str(&self.bytes, &mut pos).ok()?;
+        Some((day, sid, tid, txt))
+    }
+
+    /// Run fast BM25 search directly over the Varint-encoded postings section on disk/bytes.
+    pub fn search_bm25(&self, query: &str, top_k: usize) -> Vec<(usize, f64)> {
+        if self.num_turns == 0 || top_k == 0 {
+            return Vec::new();
+        }
+        let q_stems: HashSet<String> = content_stems(query).into_iter().collect();
+        if q_stems.is_empty() {
+            return Vec::new();
+        }
+
+        let mut scores: HashMap<usize, f64> = HashMap::new();
+        let n_f = self.num_turns as f64;
+        let mut pos = self.postings_offset;
+        let Ok(n_stems) = get_varint(&self.bytes, &mut pos) else {
+            return Vec::new();
+        };
+        for _ in 0..n_stems {
+            let Ok(stem) = get_str(&self.bytes, &mut pos) else {
+                break;
+            };
+            let Ok(df) = get_varint(&self.bytes, &mut pos) else {
+                break;
+            };
+            let matched = q_stems.contains(stem);
+            let idf = if matched {
+                ((n_f - df as f64 + 0.5) / (df as f64 + 0.5) + 1.0).ln()
+            } else {
+                0.0
+            };
+            let mut doc = 0usize;
+            for _ in 0..df {
+                let Ok(delta) = get_varint(&self.bytes, &mut pos) else {
+                    break;
+                };
+                let Ok(tf) = get_varint(&self.bytes, &mut pos) else {
+                    break;
+                };
+                doc += delta as usize;
+                if matched {
+                    let s = bm25_term_score(tf as f64, 12.0, 12.0, idf, 1.2, 0.5);
+                    *scores.entry(doc).or_insert(0.0) += s;
+                }
+            }
+        }
+        let mut ranked: Vec<(usize, f64)> = scores.into_iter().collect();
+        ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        ranked.truncate(top_k);
+        ranked
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1405,4 +1738,39 @@ mod tests {
         assert!(!pack_lex.hits.is_empty());
         assert_eq!(pack_lex.hits[0].turn_id, "t1");
     }
+
+    #[test]
+    fn u1_memory_index_bmem_persistence_and_mapped_search() {
+        let tok = O200kTokenizer::new();
+        let mut idx = MemoryIndex::new();
+        idx.add_turn(&tok, "s1", "t1", 19800, "Alice: I bought a red gravel bicycle in Kyoto.");
+        idx.add_turn(&tok, "s2", "t2", 19805, "Bob: The Tokyo train schedule changed on Monday.");
+        idx.add_alias("bike", &["bicycle"]);
+
+        let dir = std::env::temp_dir().join(format!("babelea_u1_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("mem.bmem");
+
+        let written = idx.save_to_path(&path).unwrap();
+        assert!(written > 32);
+
+        // 1. Full round-trip restore including caller-injected alias
+        let restored = MemoryIndex::load_from_path(&path, &tok).unwrap();
+        assert_eq!(restored.len(), 2);
+        let pack = restored.retrieve_and_pack(&tok, "Where did Alice buy her bike?", &MemoryConfig::default());
+        assert!(!pack.hits.is_empty());
+        assert_eq!(pack.hits[0].turn_id, "t1");
+
+        // 2. Direct zero-copy MappedMemoryPack BM25 search
+        let mapped = MappedMemoryPack::open(&path).unwrap();
+        assert_eq!(mapped.num_turns(), 2);
+        let hits = mapped.search_bm25("Kyoto gravel bicycle", 2);
+        assert!(!hits.is_empty());
+        let (_, _, tid, txt) = mapped.turn_view(hits[0].0).unwrap();
+        assert_eq!(tid, "t1");
+        assert!(txt.contains("Kyoto"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
+

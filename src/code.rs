@@ -1885,6 +1885,230 @@ pub fn atomize_source_auto(file: &str, src: &str) -> Vec<RawFact> {
     }
 }
 
+
+// ============================================================================
+// U8: Cross-Language Call-Graph Extraction & Incremental Directory SyncManifest
+// ============================================================================
+
+/// A static caller -> callee edge extracted deterministically from source code.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CallEdge {
+    pub caller: String,
+    pub callee: String,
+    pub file: String,
+}
+
+/// Extract deterministic caller -> callee edges for Rust, Python, TypeScript/JS, and Go
+/// without external parser dependencies. Recognizes calls to known symbols defined in
+/// `known_symbols` (or functions defined within the same file when `known_symbols` is empty).
+pub fn extract_call_edges(
+    file: &str,
+    src: &str,
+    known_symbols: &std::collections::HashSet<String>,
+) -> Vec<CallEdge> {
+    let mut local_defs: Vec<(String, usize)> = Vec::new();
+    let lines: Vec<&str> = src.lines().collect();
+
+    for (line_idx, raw_line) in lines.iter().enumerate() {
+        let trimmed = raw_line.trim();
+        let def_name = if file.ends_with(".rs") {
+            extract_ident_after(trimmed, "fn ")
+        } else if file.ends_with(".py") {
+            extract_ident_after(trimmed, "def ")
+        } else if file.ends_with(".ts")
+            || file.ends_with(".tsx")
+            || file.ends_with(".js")
+            || file.ends_with(".jsx")
+        {
+            extract_ident_after(trimmed, "function ")
+        } else if file.ends_with(".go") {
+            extract_go_func_name(trimmed)
+        } else {
+            None
+        };
+        if let Some(name) = def_name {
+            if name.len() >= 2 {
+                local_defs.push((name, line_idx));
+            }
+        }
+    }
+
+    let mut targets: std::collections::HashSet<String> = known_symbols.clone();
+    for (name, _) in &local_defs {
+        targets.insert(name.clone());
+    }
+
+    let mut edges = std::collections::BTreeSet::new();
+    for (idx, (caller, start_line)) in local_defs.iter().enumerate() {
+        let end_line = local_defs
+            .get(idx + 1)
+            .map(|(_, l)| *l)
+            .unwrap_or(lines.len());
+        let body = lines[(*start_line + 1).min(lines.len())..end_line].join("\n");
+        let bytes = body.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+                let start = i;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                let ident = &body[start..i];
+                // Skip whitespace to see if followed by `(`
+                let mut j = i;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'(' && ident != caller && targets.contains(ident)
+                {
+                    edges.insert(CallEdge {
+                        caller: caller.clone(),
+                        callee: ident.to_string(),
+                        file: file.to_string(),
+                    });
+                }
+            } else {
+                i += 1;
+            }
+        }
+    }
+    edges.into_iter().collect()
+}
+
+fn extract_ident_after(line: &str, kw: &str) -> Option<String> {
+    let pos = line.find(kw)?;
+    let rest = line[pos + kw.len()..].trim_start();
+    let ident: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    if ident.is_empty() { None } else { Some(ident) }
+}
+
+fn extract_go_func_name(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("func ")?.trim_start();
+    let after_recv = if rest.starts_with('(') {
+        let close = rest.find(')')?;
+        rest[close + 1..].trim_start()
+    } else {
+        rest
+    };
+    let ident: String = after_recv
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    if ident.is_empty() { None } else { Some(ident) }
+}
+
+/// Convert [`CallEdge`]s into atomic [`RawFact`]s using Babelea's `DependsOn` frame
+/// (`"<caller> depends on <callee>"`) so `RelationCsr` and 1-hop bridge expansion
+/// traverse call graphs automatically.
+pub fn call_edges_to_raw_facts(edges: &[CallEdge]) -> Vec<RawFact> {
+    edges
+        .iter()
+        .map(|e| RawFact {
+            statement: format!("{} depends on {}", e.caller, e.callee),
+            source_span: (0, 0),
+            aliases: Vec::new(),
+            title: Some(e.file.clone()),
+        })
+        .collect()
+}
+
+/// Difference between a stored [`SyncManifest`] and the current filesystem tree.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SyncDiff {
+    pub added: Vec<String>,
+    pub modified: Vec<String>,
+    pub deleted: Vec<String>,
+}
+
+/// File-path -> FNV-1a 64-bit content hash manifest for incremental `babelea sync`.
+#[derive(Clone, Debug, Default)]
+pub struct SyncManifest {
+    pub files: std::collections::BTreeMap<String, u64>,
+}
+
+impl SyncManifest {
+    pub fn load(path: &std::path::Path) -> std::io::Result<Self> {
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        let text = std::fs::read_to_string(path)?;
+        let mut files = std::collections::BTreeMap::new();
+        for line in text.lines() {
+            if let Some((hex, rel)) = line.split_once('\t') {
+                if let Ok(h) = u64::from_str_radix(hex.trim(), 16) {
+                    files.insert(rel.to_string(), h);
+                }
+            }
+        }
+        Ok(Self { files })
+    }
+
+    pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
+        let mut out = String::new();
+        for (rel, h) in &self.files {
+            out.push_str(&format!("{h:016x}\t{rel}\n"));
+        }
+        std::fs::write(path, out)
+    }
+
+    /// Scan `root` recursively for supported source/text files (`.rs`, `.py`, `.ts`, `.tsx`,
+    /// `.js`, `.jsx`, `.go`, `.md`, `.txt`) and compute `(SyncDiff, new_manifest)`.
+    pub fn diff_directory(&self, root: &std::path::Path) -> std::io::Result<(SyncDiff, Self)> {
+        let mut current = std::collections::BTreeMap::new();
+        collect_sync_files(root, root, &mut current)?;
+
+        let mut diff = SyncDiff::default();
+        for (rel, &hash) in &current {
+            match self.files.get(rel) {
+                None => diff.added.push(rel.clone()),
+                Some(&old) if old != hash => diff.modified.push(rel.clone()),
+                Some(_) => {}
+            }
+        }
+        for rel in self.files.keys() {
+            if !current.contains_key(rel) {
+                diff.deleted.push(rel.clone());
+            }
+        }
+        Ok((diff, Self { files: current }))
+    }
+}
+
+fn collect_sync_files(
+    root: &std::path::Path,
+    dir: &std::path::Path,
+    out: &mut std::collections::BTreeMap<String, u64>,
+) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.starts_with('.') || name_str == "target" || name_str == "node_modules" {
+            continue;
+        }
+        if path.is_dir() {
+            collect_sync_files(root, &path, out)?;
+        } else if path.is_file() {
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+            if matches!(ext, "rs" | "py" | "ts" | "tsx" | "js" | "jsx" | "go" | "md" | "txt") {
+                if let Ok(bytes) = std::fs::read(&path) {
+                    let rel = path
+                        .strip_prefix(root)
+                        .unwrap_or(&path)
+                        .to_string_lossy()
+                        .to_string();
+                    out.insert(rel, crate::fact::fnv1a(&bytes));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2083,4 +2307,37 @@ mod tests {
         assert!(go_facts.iter().any(|f| f.statement.contains("Router")));
         assert!(go_facts.iter().any(|f| f.statement.contains("ServeHTTP")));
     }
+
+    #[test]
+    fn u8_cross_lang_call_graph_and_sync_manifest() {
+        let py = "def helper(x):\n    return x + 1\ndef pipeline(y):\n    return helper(y)\n";
+        let edges = extract_call_edges("pipe.py", py, &std::collections::HashSet::new());
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].caller, "pipeline");
+        assert_eq!(edges[0].callee, "helper");
+
+        let facts = call_edges_to_raw_facts(&edges);
+        assert_eq!(facts[0].statement, "pipeline depends on helper");
+
+        let dir = std::env::temp_dir().join(format!("babelea_u8_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.py"), py).unwrap();
+
+        let m0 = SyncManifest::default();
+        let (d1, m1) = m0.diff_directory(&dir).unwrap();
+        assert_eq!(d1.added, vec!["a.py"]);
+        assert!(d1.modified.is_empty() && d1.deleted.is_empty());
+
+        std::fs::write(dir.join("a.py"), "def helper(x):\n    return x + 2\n").unwrap();
+        let (d2, m2) = m1.diff_directory(&dir).unwrap();
+        assert_eq!(d2.modified, vec!["a.py"]);
+
+        std::fs::remove_file(dir.join("a.py")).unwrap();
+        let (d3, _) = m2.diff_directory(&dir).unwrap();
+        assert_eq!(d3.deleted, vec!["a.py"]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
+
