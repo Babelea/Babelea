@@ -1,47 +1,125 @@
-# Babelea
+<p align="center">
+  <img src="assets/babelea-icon.svg" alt="Babelea" width="128" height="128" />
+</p>
 
-A knowledge layer that sits one level above RAG.
+<h1 align="center">Babelea</h1>
 
-Babelea moves the work that conventional RAG leaves to query time — fact
-atomization, entity typing, date resolution, contradiction handling, and
-budget packing — to write time, performed by deterministic code. At query
-time it selects and packs atomic facts into a fixed token budget and hands
-them to a reader model in a canonical serialized form. The reader model is
-replaceable: the structure is designed to work with small models that have
-no RL training and make no retrieval decisions.
+<p align="center">
+  <strong>A deterministic token-space knowledge layer one level above RAG.</strong>
+</p>
 
-Babelea is a component of the LLM, not a tool for human readers. Its
-storage and pack formats are token-space and are optimized solely for the
-model: facts are stored as token-ID blocks, and budgets are accounted in
-exact tokens.
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
+  <img src="https://img.shields.io/badge/Rust-2021-orange.svg?logo=rust&logoColor=white" alt="Rust 2021" />
+  <img src="https://img.shields.io/badge/Dependencies-tiktoken--rs%20only-22c55e.svg" alt="Single Dependency: tiktoken-rs" />
+  <img src="https://img.shields.io/badge/Neural%20Weights-0-0ea5e9.svg" alt="Zero Neural Weights" />
+  <img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-8b5cf6.svg" alt="MCP JSON-RPC 2.0" />
+  <img src="https://img.shields.io/badge/Tokenizer-o200k__base%20%2B%20Pluggable%20BPE-f59e0b.svg" alt="Tokenizer: o200k_base + Pluggable BPE" />
+  <img src="https://img.shields.io/badge/Tests-125%2B%20Passing-16a34a.svg" alt="Tests: 125+ Passing" />
+</p>
 
-The name is a play on Borges' "The Library of Babel": a library that
-contains everything is useless without a catalog and admission rules.
+---
 
-## Status
+**Babelea** moves the work that conventional RAG leaves to query time — fact atomization, entity typing, calendar date resolution, contradiction supersession, and exact-budget packing — to **write time**, performed by deterministic Rust code with zero neural weights and zero LLM calls.
 
-Design draft v0.2 with a working Rust implementation of the pipeline:
-o200k_base tokenizer (tiktoken-rs), ingest-boundary normalization
-(full-width folding, canonical dates, comma-grouped numbers),
-deterministic date resolution (absolute and relative, EN/JA), rule-based
-entity typing, sentence atomization, automatic supersession, and the
-query pipeline (surprisal retrieval, bridge expansion, saturation
-packing, canonical serialization). A CLI (`babelea run <file> <query>
-[--budget N]`) and a synthetic recall probe (`examples/probe.rs`) are
-included. Open design questions and the draft rules the implementation
-currently encodes are listed in [SPEC.md](SPEC.md) §7–§8.
+At query time, Babelea selects and packs atomic facts (and conversational memory turns) into a **fixed, exact token budget** and hands them to a reader model in a **canonical, KV-cache-friendly serialized form**. The reader model is completely replaceable: small models with no RL training and no retrieval decisions can answer directly from the pack.
 
-## Design sources
+> The name is a play on Borges' *"The Library of Babel"*: a library that contains everything is useless without a catalog and admission rules.
 
-The structure consolidates mechanisms from three earlier projects:
+## Key Capabilities
 
-- **fatrag** — verbatim packs, deterministic search, Git-manageable
-  hierarchical index (storage layer).
-- **neveremem** — write-time atomization of conversations and documents
-  into dated atomic facts (write layer).
-- **ChronoResonance** — surprisal-weighted selection and submodular
-  saturation packing under a fixed token budget (packing layer).
+- **Write-Time Resolution (`ingest`, `normalize`, `resolve`, `entities`, `derive`)**
+  - Sentence atomization, full-width folding, canonical dates (EN/JA absolute & relative), rule-based entity typing, relational derivation, and bi-temporal auto-supersession.
+- **Zero-Copy `.bpack` Binary Format + 2-Layer LSM Overlay (`bpack`, `overlay`)**
+  - `mmap`-backed (`madvise(MADV_RANDOM)`) immutable `.bpack` base with Block-Max WAND pruning, facet-mask isolation, verbatim span lookup, `.btomb` tombstones, crash-safe `.bwal` write-ahead log, cross-layer auto-supersession, and automatic compaction.
+- **Unified Semantic + Episodic Memory (`memory`, `overlay::hybrid_pack`)**
+  - Pure-IR `MemoryIndex` (4-pass morphological stemmer + CJK bigrams, BM25, Per-Facet RRF, role-aware RM3 PRF, 1-hop/2-hop rare-stem bridges, relative date windows, optional caller-injected domain aliases) integrated directly into `OverlayEngine` and MCP.
+- **Federated Multi-`.bpack` Mount (`federated`)**
+  - Mount multiple independent `.bpack` files (`Code`, `Knowledge`, `Memory`, `General`) without rebuilding, with deterministic query-surface routing and unified exact-budget packing.
+- **Built-In Multi-Language AST Atomizer (`code`)**
+  - Zero-dependency source atomization for **Rust, Python, TypeScript/JavaScript, and Go**, paired with file-level incremental refresh (`OverlayEngine::refresh_file_facts`).
+- **Token-Space Storage & KV-Cache Serialization (`tokenizer`, `serialize`)**
+  - Exact `o200k_base` accounting via `tiktoken-rs` plus `PluggableBpeTokenizer` (`.tiktoken` loader & `cl100k_base`), and two-tier canonical serialization (`serialize_two_tier`) to keep stable anchor prefixes identical across turns.
+- **Persistent Zero-Dependency MCP / JSON-RPC 2.0 Server (`serve`)**
+  - Sub-millisecond stdio daemon (`babelea serve`) exposing 9 tools: `babelea_query`, `babelea_repack`, `babelea_upsert`, `babelea_tombstone`, `babelea_compact`, `babelea_memory_append`, `babelea_memory_pack`, `babelea_hybrid_pack`, and `babelea_stats`.
+
+## Conversational Memory Retrieval (Pure-IR, Exact 500-Token Budget)
+
+Evaluated with `o200k_base`, `budget_tokens = 500`, `max_excerpt_tokens = 8`, **zero neural weights**, and **zero hardcoded concept thesaurus** (`MemoryIndex` v13 Pure-IR):
+
+| Benchmark | TURN | MEAN | SESSION | Notes |
+|---|---:|---:|---:|---|
+| **LoCoMo** (`1,978` turn-evidence Q) | **88.1%** | **91.6%** | **96.4%** | `C1 MH 56.7%`, `C2 Temp 90.6%`, `C3 OD 56.2%`, `C4 SH 97.4%`, `C5 ADV 95.1%` |
+| **LongMemEval-S** (`479` turn-evidence Q) | **96.9%** | **97.9%** | **98.2%** | `SSU 100%`, `SSA 100%`, `SSP 93.3%`, `Multi 94.4%`, `Temp 96.2%`, `KU 98.6%` |
+
+See [SPEC.md](SPEC.md) for the full design specification, evaluation methodology, and cycle-by-cycle measurement logs.
+
+## Quickstart
+
+### Build & Test
+
+```bash
+cargo build --release
+cargo test --release
+```
+
+### CLI Usage
+
+```bash
+# Ingest a text file and pack top facts within 500 exact tokens
+babelea run notes.txt "When is the Tokyo meeting?" --budget 500 --show-pack
+
+# Compile facts into a zero-copy mmap .bpack binary
+babelea export corpus.bfacts knowledge.bpack --pack wiki
+
+# Query a .bpack directly with Block-Max WAND
+babelea query-pack knowledge.bpack "Rust memory model" --budget 256 --show-pack
+
+# Start the persistent MCP / JSON-RPC 2.0 stdio server with crash-safe WAL & auto-compaction
+babelea serve knowledge.bpack \
+  --tombstone knowledge.btomb \
+  --wal knowledge.bwal \
+  --auto-compact 4096
+```
+
+### Rust Library Example
+
+```rust
+use babelea::memory::{MemoryConfig, MemoryIndex};
+use babelea::tokenizer::O200kTokenizer;
+
+let tok = O200kTokenizer::new();
+let mut mem = MemoryIndex::new();
+mem.add_turn(&tok, "s1", "t1", 19800, "Alice: I started learning pottery last week.");
+mem.add_turn(&tok, "s2", "t2", 19807, "Bob: How is the ceramic mug coming along?");
+
+// Optional caller-injected domain alias (empty by default for 100% pure IR)
+mem.add_alias("hobby", &["pottery", "ceramics"]);
+
+let pack = mem.retrieve_and_pack(&tok, "What hobby did Alice pick up?", &MemoryConfig::default());
+assert!(pack.total_tokens <= 500);
+```
+
+## Architecture & Module Map
+
+| Module | Responsibility |
+|---|---|
+| `src/ingest.rs`, `atomize.rs`, `normalize.rs`, `resolve.rs`, `entities.rs`, `derive.rs` | Write-time fact distillation, EN/JA date resolution, entity typing, supersession, relational derivation |
+| `src/bpack.rs`, `overlay.rs`, `federated.rs` | Zero-copy `mmap` `.bpack`, Block-Max WAND, `.btomb` tombstones, `.bwal` WAL, auto-compaction, multi-pack federation |
+| `src/memory.rs`, `text_norm.rs` | Pure-IR conversational `MemoryIndex`, shared 4-pass stemmer + CJK bigrams, BM25/RRF/PRF, submodular gain |
+| `src/retrieve.rs`, `pack.rs`, `repack.rs`, `serialize.rs` | Surprisal retrieval, bridge expansion, checkpoint repacking, canonical & two-tier KV-cache serialization |
+| `src/code.rs` | Built-in Rust, Python, TypeScript/JS, and Go AST atomizers |
+| `src/tokenizer.rs` | `Tokenizer` trait, `O200kTokenizer`, `PluggableBpeTokenizer` (`.tiktoken` / `cl100k_base`) |
+| `src/serve.rs`, `main.rs` | Zero-dependency MCP / JSON-RPC 2.0 stdio daemon and CLI |
+
+## Design Sources
+
+Babelea consolidates mechanisms from three earlier projects:
+
+- **fatrag** — verbatim packs, deterministic search, Git-manageable hierarchical index (storage layer).
+- **neveremem** — write-time atomization of conversations and documents into dated atomic facts (write layer).
+- **ChronoResonance** — surprisal-weighted selection and submodular saturation packing under a fixed token budget (packing layer).
 
 ## License
 
-MIT
+[MIT](LICENSE)
