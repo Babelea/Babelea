@@ -12,8 +12,16 @@
 //!   `babelea/upsert`, `babelea/tombstone`, `babelea/compact`, `babelea/stats`
 
 use crate::memory::MemoryConfig;
+use crate::neveremem::{
+    apply_deterministic_decay, build_repository_index, ingest_raw_text_to_repo,
+    inject_within_budget_with_tokenizer, load_memory_repo, IngestOptions, DEFAULT_NEVEREMEM_BUDGET,
+};
+use crate::normalize::canonical_iso_date;
 use crate::overlay::{OverlayEngine, OverlaySource};
+use crate::pack::{assess_hit_confidence, gate_pack_text, PackConfidence};
 use crate::repack::{Checkpoint, RepackRequest};
+use crate::serialize::split_pack_tokens_into_slots;
+use crate::text_norm::DEFAULT_DEDUP_THRESHOLD;
 use crate::tokenizer::Tokenizer;
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, Write};
@@ -53,6 +61,24 @@ impl JsonVal {
 
     pub fn as_usize(&self) -> Option<usize> {
         self.as_u64().map(|v| v as usize)
+    }
+
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            JsonVal::Num(n) => Some(*n),
+            JsonVal::UInt(u) => Some(*u as f64),
+            JsonVal::Str(s) => s.parse::<f64>().ok(),
+            _ => None,
+        }
+    }
+
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            JsonVal::Bool(b) => Some(*b),
+            JsonVal::Str(s) if s.eq_ignore_ascii_case("true") => Some(true),
+            JsonVal::Str(s) if s.eq_ignore_ascii_case("false") => Some(false),
+            _ => None,
+        }
     }
 
     pub fn as_obj(&self) -> Option<&BTreeMap<String, JsonVal>> {
@@ -414,12 +440,16 @@ fn tools_list_result() -> JsonVal {
         JsonVal::Arr(vec![
             tool_schema(
                 "babelea_query",
-                "Run deterministic Block-Max WAND + delta overlay retrieval over the resident .bpack.",
+                "Run deterministic Block-Max WAND + delta overlay retrieval over the resident .bpack (with optional conflict-safe DedupSignature, attribute-aware U4 confidence gate, and non-shared slot output).",
                 vec![
                     ("query", "string", "Search query text."),
                     ("top_k", "integer", "Max hits to return (default 16)."),
                     ("budget_tokens", "integer", "Token budget for packed context (default 256)."),
                     ("facet", "string", "Optional pack/facet name filter."),
+                    ("dedup", "boolean", "Suppress near-duplicate paraphrases while preserving numeric and negation contrasts (default false)."),
+                    ("dedup_threshold", "number", "Stem-overlap threshold for conflict-safe DedupSignature (0.5..1.0, default 0.88)."),
+                    ("gate", "boolean", "Apply attribute-aware U4 confidence gate ([EVIDENCE: INSUFFICIENT]) when ungrounded (default false)."),
+                    ("emit_slots", "boolean", "Include token-space delimiter-split 'slots' array for non-shared reader contexts (default false)."),
                 ],
                 &["query"],
             ),
@@ -484,15 +514,53 @@ fn tools_list_result() -> JsonVal {
             ),
             tool_schema(
                 "babelea_hybrid_pack",
-                "Unified semantic (.bpack + delta) + episodic (MemoryIndex) pack within one exact token budget.",
+                "Unified semantic (.bpack + delta) + episodic (MemoryIndex) pack within one exact token budget (with optional conflict-safe DedupSignature).",
                 vec![
                     ("query", "string", "Query text."),
                     ("query_day", "integer", "Optional Unix day anchor."),
                     ("budget_tokens", "integer", "Total token budget (default 500)."),
                     ("memory_ratio", "number", "Fraction of budget allocated to episodic memory (0.0..1.0, default 0.5)."),
                     ("facet", "string", "Optional pack/facet name filter."),
+                    ("dedup", "boolean", "Suppress near-duplicate knowledge facts while preserving numeric and negation contrasts (default false)."),
+                    ("dedup_threshold", "number", "Stem-overlap threshold for conflict-safe DedupSignature (0.5..1.0, default 0.88)."),
                 ],
                 &["query"],
+            ),
+            tool_schema(
+                "babelea_neveremem_ingest",
+                "Distill raw conversation turns or notes into a 3-layer Neveremem Markdown memory repo (<repo_dir>/entries/*.md) with zero LLM calls, additive [YYYY-MM-DD] relative-date grounding, duplicate confirmation, automatic surface->settled temporal supersession, 1-hop related linking, and INDEX.md/index.json rebuild.",
+                vec![
+                    ("text", "string", "Raw utterance, conversation turn, or note text to distill."),
+                    ("repo_dir", "string", "Path to Neveremem repository directory (optional if --mem-repo was set on babelea serve)."),
+                    ("today", "string", "Reference ISO date YYYY-MM-DD for relative-date grounding (defaults to current UTC date)."),
+                    ("subject", "string", "Optional subject override (self | counterpart | world | auto)."),
+                    ("audience", "string", "Optional 'for' audience tag."),
+                    ("force_core", "boolean", "Force entry depth to 'core' (locked environmental premise)."),
+                    ("pin", "boolean", "Pin entry in the always-on layer."),
+                ],
+                &["text"],
+            ),
+            tool_schema(
+                "babelea_neveremem_inject",
+                "Retrieve and pack 3-layer Neveremem structural memories (core fused premise + relevant BM25/1-hop graph + pinned/intentions) under an exact token budget (default 100 tokens) with digit- and negation-safe deduplication and frontmatter stripping.",
+                vec![
+                    ("query", "string", "Query text for relevant memory selection."),
+                    ("repo_dir", "string", "Path to Neveremem repository directory (optional if --mem-repo was set on babelea serve)."),
+                    ("budget_tokens", "integer", "Strict token budget (default 100)."),
+                    ("today", "string", "Optional ISO date YYYY-MM-DD for TTL filtering."),
+                    ("audience", "string", "Optional 'for' audience filter."),
+                    ("max_slots", "integer", "Max non-shared reader context slots to partition into (default 8)."),
+                ],
+                &["query"],
+            ),
+            tool_schema(
+                "babelea_neveremem_decay",
+                "Run deterministic Neveremem lifecycle maintenance (30d episode/surface->settled sinking, 90d fact decay, expired TTL and done/dropped archiving) and rebuild INDEX.md + index.json.",
+                vec![
+                    ("repo_dir", "string", "Path to Neveremem repository directory (optional if --mem-repo was set on babelea serve)."),
+                    ("today", "string", "Reference ISO date YYYY-MM-DD (defaults to current UTC date)."),
+                ],
+                &[],
             ),
             tool_schema(
                 "babelea_stats",
@@ -527,8 +595,37 @@ fn dispatch_tool<T: Tokenizer>(
                 .and_then(|f| engine.facet_mask_for_pack(f));
             let anchors = str_list(args.get("anchors"));
 
+            let dedup = args.get("dedup").and_then(JsonVal::as_bool).unwrap_or(false);
+            let dedup_threshold = args
+                .get("dedup_threshold")
+                .and_then(JsonVal::as_f64)
+                .unwrap_or(DEFAULT_DEDUP_THRESHOLD);
+            let gate = args.get("gate").and_then(JsonVal::as_bool).unwrap_or(false);
+            let emit_slots = args
+                .get("emit_slots")
+                .and_then(JsonVal::as_bool)
+                .unwrap_or(false);
+
             let (hits, stats) = engine.search(tokenizer, query, &anchors, facet_mask, top_k);
-            let packed = engine.pack_hits(tokenizer, &hits, budget, 0.0, stats);
+            let packed = if dedup {
+                engine.pack_hits_dedup(tokenizer, &hits, budget, 0.0, dedup_threshold, stats)
+            } else {
+                engine.pack_hits(tokenizer, &hits, budget, 0.0, stats)
+            };
+
+            let scored_items: Vec<(f64, Vec<u32>)> = packed
+                .hits
+                .iter()
+                .take(8)
+                .map(|h| (h.score, engine.hit_tokens(h)))
+                .collect();
+            let conf = assess_hit_confidence(tokenizer, query, &scored_items);
+            let is_gated = gate && conf.level == PackConfidence::Insufficient;
+            let final_pack_text = if gate {
+                gate_pack_text(&conf, &packed.text)
+            } else {
+                packed.text.clone()
+            };
 
             let hits_json: Vec<JsonVal> = packed
                 .hits
@@ -547,18 +644,37 @@ fn dispatch_tool<T: Tokenizer>(
                 })
                 .collect();
 
-            Ok(obj(vec![
-                ("pack_text", JsonVal::Str(packed.text)),
+            let mut fields = vec![
+                ("pack_text", JsonVal::Str(final_pack_text)),
                 ("total_tokens", JsonVal::Num(packed.total_tokens as f64)),
                 ("base_hits", JsonVal::Num(packed.base_hits as f64)),
                 ("delta_hits", JsonVal::Num(packed.delta_hits as f64)),
+                ("dedup", JsonVal::Bool(dedup)),
+                ("confidence", JsonVal::Str(conf.level.as_str().to_string())),
+                (
+                    "query_coverage",
+                    JsonVal::Num((conf.query_coverage * 1000.0).round() / 1000.0),
+                ),
+                ("gated", JsonVal::Bool(is_gated)),
                 ("elapsed_us", JsonVal::Num(packed.stats.elapsed_us as f64)),
                 (
                     "blocks_skipped",
                     JsonVal::Num(packed.stats.base_stats.blocks_skipped as f64),
                 ),
                 ("hits", JsonVal::Arr(hits_json)),
-            ]))
+            ];
+            if emit_slots {
+                let slot_vals: Vec<JsonVal> = if is_gated {
+                    Vec::new()
+                } else {
+                    split_pack_tokens_into_slots(tokenizer, &packed.tokens)
+                        .into_iter()
+                        .map(JsonVal::Str)
+                        .collect()
+                };
+                fields.push(("slots", JsonVal::Arr(slot_vals)));
+            }
+            Ok(obj(fields))
         }
         "babelea_repack" | "babelea/repack" => {
             let original_request = args
@@ -738,15 +854,33 @@ fn dispatch_tool<T: Tokenizer>(
                 .and_then(JsonVal::as_str)
                 .and_then(|f| engine.facet_mask_for_pack(f));
             let anchors = str_list(args.get("anchors"));
-            let hp = engine.hybrid_pack(
-                tokenizer,
-                query,
-                query_day,
-                &anchors,
-                facet_mask,
-                budget,
-                memory_ratio,
-            );
+            let dedup = args.get("dedup").and_then(JsonVal::as_bool).unwrap_or(false);
+            let dedup_threshold = args
+                .get("dedup_threshold")
+                .and_then(JsonVal::as_f64)
+                .unwrap_or(DEFAULT_DEDUP_THRESHOLD);
+            let hp = if dedup {
+                engine.hybrid_pack_dedup(
+                    tokenizer,
+                    query,
+                    query_day,
+                    &anchors,
+                    facet_mask,
+                    budget,
+                    memory_ratio,
+                    dedup_threshold,
+                )
+            } else {
+                engine.hybrid_pack(
+                    tokenizer,
+                    query,
+                    query_day,
+                    &anchors,
+                    facet_mask,
+                    budget,
+                    memory_ratio,
+                )
+            };
             Ok(obj(vec![
                 ("pack_text", JsonVal::Str(hp.text)),
                 ("total_tokens", JsonVal::Num(hp.total_tokens as f64)),
@@ -754,6 +888,142 @@ fn dispatch_tool<T: Tokenizer>(
                 ("memory_tokens", JsonVal::Num(hp.memory_pack.total_tokens as f64)),
                 ("knowledge_hits", JsonVal::Num(hp.knowledge_pack.hits.len() as f64)),
                 ("memory_hits", JsonVal::Num(hp.memory_pack.hits.len() as f64)),
+                ("dedup", JsonVal::Bool(dedup)),
+            ]))
+        }
+        "babelea_neveremem_ingest"
+        | "babelea/neveremem_ingest"
+        | "babelea_mem_ingest"
+        | "babelea/mem_ingest" => {
+            let text = args
+                .get("text")
+                .and_then(JsonVal::as_str)
+                .ok_or_else(|| "missing required string 'text'".to_string())?;
+            let repo_path = resolve_mem_repo_arg(engine, args)?;
+            let today_iso = args
+                .get("today")
+                .and_then(JsonVal::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(current_utc_iso);
+            let opts = IngestOptions {
+                today_iso,
+                subject_override: args
+                    .get("subject")
+                    .and_then(JsonVal::as_str)
+                    .map(str::to_string),
+                salience_override: args
+                    .get("salience")
+                    .and_then(JsonVal::as_u64)
+                    .map(|v| v as i32),
+                audience: args
+                    .get("audience")
+                    .and_then(JsonVal::as_str)
+                    .map(str::to_string),
+                force_core: args
+                    .get("force_core")
+                    .and_then(JsonVal::as_bool)
+                    .unwrap_or(false),
+                pin: args.get("pin").and_then(JsonVal::as_bool).unwrap_or(false),
+            };
+            let rep = ingest_raw_text_to_repo(&repo_path, text, &opts)?;
+            Ok(obj(vec![
+                (
+                    "repo_dir",
+                    JsonVal::Str(repo_path.to_string_lossy().into_owned()),
+                ),
+                (
+                    "created_ids",
+                    JsonVal::Arr(rep.created_ids.into_iter().map(JsonVal::Str).collect()),
+                ),
+                (
+                    "updated_ids",
+                    JsonVal::Arr(rep.updated_ids.into_iter().map(JsonVal::Str).collect()),
+                ),
+                (
+                    "superseded_ids",
+                    JsonVal::Arr(rep.superseded_ids.into_iter().map(JsonVal::Str).collect()),
+                ),
+                ("total_active", JsonVal::Num(rep.total_active as f64)),
+            ]))
+        }
+        "babelea_neveremem_inject"
+        | "babelea/neveremem_inject"
+        | "babelea_mem_inject"
+        | "babelea/mem_inject" => {
+            let query = args
+                .get("query")
+                .and_then(JsonVal::as_str)
+                .ok_or_else(|| "missing required string 'query'".to_string())?;
+            let repo_path = resolve_mem_repo_arg(engine, args)?;
+            let budget = args
+                .get("budget_tokens")
+                .and_then(JsonVal::as_usize)
+                .unwrap_or(DEFAULT_NEVEREMEM_BUDGET);
+            let today_opt = args.get("today").and_then(JsonVal::as_str);
+            let audience_opt = args.get("audience").and_then(JsonVal::as_str);
+            let max_slots = args
+                .get("max_slots")
+                .and_then(JsonVal::as_usize)
+                .unwrap_or(8);
+
+            let entries = if repo_path.exists() {
+                load_memory_repo(&repo_path)?
+            } else {
+                Vec::new()
+            };
+            let inj = inject_within_budget_with_tokenizer(
+                tokenizer,
+                &entries,
+                query,
+                budget,
+                today_opt,
+                audience_opt,
+            );
+            let pack_text = inj.to_unlabeled_prose();
+            let slots = inj.to_non_shared_slots(max_slots);
+            Ok(obj(vec![
+                ("pack_text", JsonVal::Str(pack_text)),
+                ("core_fused", JsonVal::Str(inj.core_fused)),
+                (
+                    "items",
+                    JsonVal::Arr(inj.items.into_iter().map(JsonVal::Str).collect()),
+                ),
+                (
+                    "slots",
+                    JsonVal::Arr(slots.into_iter().map(JsonVal::Str).collect()),
+                ),
+                (
+                    "settled_flags",
+                    JsonVal::Arr(inj.settled_flags.into_iter().map(JsonVal::Bool).collect()),
+                ),
+                ("used_tokens", JsonVal::Num(inj.used_tokens as f64)),
+                (
+                    "selected_ids",
+                    JsonVal::Arr(inj.selected_ids.into_iter().map(JsonVal::Str).collect()),
+                ),
+            ]))
+        }
+        "babelea_neveremem_decay"
+        | "babelea/neveremem_decay"
+        | "babelea_mem_decay"
+        | "babelea/mem_decay" => {
+            let repo_path = resolve_mem_repo_arg(engine, args)?;
+            let today_iso = args
+                .get("today")
+                .and_then(JsonVal::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(current_utc_iso);
+            let (updated_count, archived_count) =
+                apply_deterministic_decay(&repo_path, &today_iso)?;
+            let total_active = build_repository_index(&repo_path)?;
+            Ok(obj(vec![
+                (
+                    "repo_dir",
+                    JsonVal::Str(repo_path.to_string_lossy().into_owned()),
+                ),
+                ("updated_count", JsonVal::Num(updated_count as f64)),
+                ("archived_count", JsonVal::Num(archived_count as f64)),
+                ("total_active", JsonVal::Num(total_active as f64)),
             ]))
         }
         "babelea_stats" | "babelea/stats" => {
@@ -769,6 +1039,30 @@ fn dispatch_tool<T: Tokenizer>(
         }
         other => Err(format!("unknown tool '{other}'")),
     }
+}
+
+fn resolve_mem_repo_arg(
+    engine: &OverlayEngine,
+    args: &JsonVal,
+) -> Result<std::path::PathBuf, String> {
+    if let Some(p) = args.get("repo_dir").and_then(JsonVal::as_str) {
+        if !p.trim().is_empty() {
+            return Ok(std::path::PathBuf::from(p.trim()));
+        }
+    }
+    if let Some(default_p) = engine.mem_repo() {
+        return Ok(default_p.to_path_buf());
+    }
+    Err("missing 'repo_dir' argument (pass 'repo_dir' or start server with --mem-repo <DIR>)".to_string())
+}
+
+fn current_utc_iso() -> String {
+    let day = (std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+        / 86_400) as i64;
+    canonical_iso_date(day)
 }
 
 /// Handle one newline-delimited JSON-RPC 2.0 request. Returns `None` for

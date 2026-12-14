@@ -95,6 +95,7 @@ pub struct OverlayEngine {
     tombstone_path: Option<PathBuf>,
     wal_path: Option<PathBuf>,
     auto_compact: Option<(usize, PathBuf)>,
+    mem_repo_path: Option<PathBuf>,
     delta_store: Store,
     delta_index: Index,
     delta_facets: HashMap<FactId, u64>,
@@ -133,6 +134,7 @@ impl OverlayEngine {
             tombstone_path: tombstone_path.map(Path::to_path_buf),
             wal_path: None,
             auto_compact: None,
+            mem_repo_path: None,
             delta_store: Store::new(),
             delta_index: Index::new(),
             delta_facets: HashMap::new(),
@@ -179,6 +181,7 @@ impl OverlayEngine {
             tombstone_path: None,
             wal_path: None,
             auto_compact: None,
+            mem_repo_path: None,
             delta_store: Store::new(),
             delta_index: Index::new(),
             delta_facets: HashMap::new(),
@@ -198,6 +201,16 @@ impl OverlayEngine {
 
     pub fn base(&self) -> &Bpack {
         &self.base
+    }
+
+    /// Attach a default Neveremem structural Markdown repository directory for MCP `babelea serve`.
+    pub fn set_mem_repo(&mut self, path: PathBuf) {
+        self.mem_repo_path = Some(path);
+    }
+
+    /// Returns the attached default Neveremem repository directory, if configured.
+    pub fn mem_repo(&self) -> Option<&Path> {
+        self.mem_repo_path.as_deref()
     }
 
     pub fn tombstone(&self) -> &Tombstone {
@@ -448,6 +461,65 @@ impl OverlayEngine {
         let know_budget = budget_tokens.saturating_sub(memory_pack.total_tokens + delim_cost);
         let (hits, stats) = self.search(tokenizer, query, anchors, facet_filter, 32);
         let knowledge_pack = self.pack_hits(tokenizer, &hits, know_budget, 0.0, stats);
+
+        let mut tokens = Vec::with_capacity(budget_tokens);
+        tokens.extend_from_slice(&knowledge_pack.tokens);
+        if !tokens.is_empty() && !memory_pack.tokens.is_empty() {
+            tokens.push(tokenizer.delimiter());
+        }
+        tokens.extend_from_slice(&memory_pack.tokens);
+        if tokens.len() > budget_tokens {
+            tokens.truncate(budget_tokens);
+        }
+        let text = tokenizer.decode(&tokens);
+        let total_tokens = tokens.len();
+        HybridPack {
+            knowledge_pack,
+            memory_pack,
+            tokens,
+            text,
+            total_tokens,
+        }
+    }
+
+    /// Unified semantic + episodic pack with conflict-safe [`crate::text_norm::DedupSignature`]
+    /// near-duplicate suppression (preserving digit and negation contrasts).
+    #[allow(clippy::too_many_arguments)]
+    pub fn hybrid_pack_dedup<T: Tokenizer>(
+        &self,
+        tokenizer: &T,
+        query: &str,
+        query_day: Option<Day>,
+        anchors: &[String],
+        facet_filter: Option<u64>,
+        budget_tokens: usize,
+        memory_ratio: f64,
+        dedup_threshold: f64,
+    ) -> HybridPack {
+        let ratio = memory_ratio.clamp(0.0, 1.0);
+        let mem_budget = if self.memory.is_empty() {
+            0
+        } else {
+            ((budget_tokens as f64) * ratio).round() as usize
+        };
+        let mut mem_cfg = MemoryConfig::default();
+        mem_cfg.budget_tokens = mem_budget;
+        let memory_pack = if mem_budget > 0 {
+            self.memory
+                .retrieve_and_pack_at(tokenizer, query, query_day, &mem_cfg)
+        } else {
+            MemoryPack {
+                hits: Vec::new(),
+                tokens: Vec::new(),
+                total_tokens: 0,
+            }
+        };
+
+        let delim_cost = if memory_pack.total_tokens > 0 { 1 } else { 0 };
+        let know_budget = budget_tokens.saturating_sub(memory_pack.total_tokens + delim_cost);
+        let (hits, stats) = self.search(tokenizer, query, anchors, facet_filter, 32);
+        let knowledge_pack =
+            self.pack_hits_dedup(tokenizer, &hits, know_budget, 0.0, dedup_threshold, stats);
 
         let mut tokens = Vec::with_capacity(budget_tokens);
         tokens.extend_from_slice(&knowledge_pack.tokens);

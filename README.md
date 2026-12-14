@@ -15,7 +15,7 @@
   <img src="https://img.shields.io/badge/Neural%20Weights-0-0ea5e9.svg" alt="Zero Neural Weights" />
   <img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-8b5cf6.svg" alt="MCP JSON-RPC 2.0" />
   <img src="https://img.shields.io/badge/Tokenizer-o200k__base%20%2B%20Pluggable%20BPE-f59e0b.svg" alt="Tokenizer: o200k_base + Pluggable BPE" />
-  <img src="https://img.shields.io/badge/Tests-160%20Passing-16a34a.svg" alt="Tests: 125+ Passing" />
+  <img src="https://img.shields.io/badge/Tests-161%20Passing-16a34a.svg" alt="Tests: 125+ Passing" />
 </p>
 
 ---
@@ -41,7 +41,7 @@ At query time, Babelea selects and packs atomic facts (and conversational memory
 - **Token-Space Storage & KV-Cache Serialization (`tokenizer`, `serialize`)**
   - Exact `o200k_base` accounting via `tiktoken-rs` plus `PluggableBpeTokenizer` (`.tiktoken` loader & `cl100k_base`), and two-tier canonical serialization (`serialize_two_tier`) to keep stable anchor prefixes identical across turns.
 - **Persistent Zero-Dependency MCP / JSON-RPC 2.0 Server (`serve`)**
-  - Sub-millisecond stdio daemon (`babelea serve`) exposing 9 tools: `babelea_query`, `babelea_repack`, `babelea_upsert`, `babelea_tombstone`, `babelea_compact`, `babelea_memory_append`, `babelea_memory_pack`, `babelea_hybrid_pack`, and `babelea_stats`.
+  - Sub-millisecond stdio daemon (`babelea serve`) exposing 12 tools: `babelea_query` (with conflict-safe `dedup`, attribute-aware `U4` `gate`, and `emit_slots`), `babelea_repack`, `babelea_upsert`, `babelea_tombstone`, `babelea_compact`, `babelea_memory_append`, `babelea_memory_pack`, `babelea_hybrid_pack` (with `dedup`), `babelea_neveremem_ingest`, `babelea_neveremem_inject`, `babelea_neveremem_decay`, and `babelea_stats`.
 
 ## Conversational Memory Retrieval (Pure-IR, Exact 500-Token Budget)
 
@@ -92,7 +92,8 @@ babelea mem-decay ./mem_repo --today 2027-01-20
 babelea serve knowledge.bpack \
   --tombstone knowledge.btomb \
   --wal knowledge.bwal \
-  --auto-compact 4096
+  --auto-compact 4096 \
+  --mem-repo ./mem_repo
 ```
 
 ### Rust Library Example

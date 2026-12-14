@@ -200,7 +200,7 @@ fn mcp_jsonrpc_serve_stdio_end_to_end() {
         .and_then(|r| r.get("tools"))
         .and_then(|t| t.as_arr())
         .unwrap();
-    assert_eq!(tools.len(), 9);
+    assert_eq!(tools.len(), 12);
 
     let r3 = parse_json(lines[2]).unwrap();
     let q_text = r3
@@ -338,4 +338,81 @@ fn overlay_5000_fact_latency_benchmark() {
     );
 
     let _ = std::fs::remove_file(&bpack_path);
+}
+
+#[test]
+fn mcp_dedup_query_and_neveremem_ingest_inject_decay_end_to_end() {
+    let tok = O200kTokenizer::try_new().expect("o200k tokenizer");
+    let mut store = Store::new();
+    let mut index = Index::new();
+    ingest_raw_facts(
+        &mut store,
+        &mut index,
+        &tok,
+        &[
+            raw("Pro plan subscription costs 8 dollars per month."),
+            raw("Pro plan subscription costs 8 dollars a month."),
+            raw("Starter plan subscription costs 4 dollars per month."),
+        ],
+        "billing",
+        20000,
+    );
+
+    let bpack_path = temp_path("mcp_dedup_nv", "bpack");
+    write_bpack(&bpack_path, &store, &index, &tok, &BuildOptions::default()).unwrap();
+    let mem_repo = temp_path("mcp_nv_repo", "dir");
+    let _ = std::fs::remove_dir_all(&mem_repo);
+
+    let mut engine = OverlayEngine::open(&bpack_path, None).unwrap();
+    engine.set_mem_repo(mem_repo.clone());
+
+    let input = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"babelea_query","arguments":{"query":"subscription costs dollars month","dedup":true,"emit_slots":true,"top_k":8,"budget_tokens":128}}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"babelea_neveremem_ingest","arguments":{"text":"私は丁寧な日本語で話す。本番環境は大阪リージョンで稼働している。","today":"2026-10-01"}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"babelea_neveremem_ingest","arguments":{"text":"昨日、本番環境は東京リージョンへ移行した。","today":"2026-12-14"}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"babelea_neveremem_inject","arguments":{"query":"本番環境はどのリージョンですか？","budget_tokens":64,"today":"2026-12-14"}}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"babelea_neveremem_decay","arguments":{"today":"2027-01-25"}}}"#,
+    ]
+    .join("\n")
+        + "\n";
+
+    let mut out = Vec::new();
+    serve_stdio(&mut engine, &tok, Cursor::new(input.as_bytes()), &mut out).unwrap();
+    let out_str = String::from_utf8(out).unwrap();
+    let lines: Vec<&str> = out_str.lines().collect();
+    assert_eq!(lines.len(), 5, "output:\n{out_str}");
+
+    let r1 = parse_json(lines[0]).unwrap();
+    let sc1 = r1.get("result").and_then(|r| r.get("structuredContent")).unwrap();
+    let slots1 = sc1.get("slots").and_then(|s| s.as_arr()).unwrap();
+    assert_eq!(slots1.len(), 2, "expected 2 conflict-distinct slots, got: {sc1:?}");
+
+    let r3 = parse_json(lines[2]).unwrap();
+    let sup = r3
+        .get("result")
+        .and_then(|r| r.get("structuredContent"))
+        .and_then(|s| s.get("superseded_ids"))
+        .and_then(|a| a.as_arr())
+        .unwrap();
+    assert_eq!(sup.len(), 1);
+
+    let r4 = parse_json(lines[3]).unwrap();
+    let sc4 = r4.get("result").and_then(|r| r.get("structuredContent")).unwrap();
+    let pack4 = sc4.get("pack_text").and_then(|v| v.as_str()).unwrap();
+    let used4 = sc4.get("used_tokens").and_then(|v| v.as_u64()).unwrap();
+    assert!(used4 <= 64);
+    assert!(pack4.contains("丁寧な日本語"));
+    assert!(pack4.contains("東京リージョン"));
+
+    let r5 = parse_json(lines[4]).unwrap();
+    let upd5 = r5
+        .get("result")
+        .and_then(|r| r.get("structuredContent"))
+        .and_then(|s| s.get("updated_count"))
+        .and_then(|v| v.as_u64())
+        .unwrap();
+    assert!(upd5 >= 1);
+
+    let _ = std::fs::remove_file(&bpack_path);
+    let _ = std::fs::remove_dir_all(&mem_repo);
 }

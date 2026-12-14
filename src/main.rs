@@ -5,7 +5,7 @@
 //! - `babelea export <input.bfacts|input.txt> <out.bpack> [--pack NAME]`
 //! - `babelea inspect <file.bpack>`
 //! - `babelea query-pack <file.bpack> <query> [--top-k N] [--budget N] [--facet NAME] [--tombstone FILE] [--dedup] [--profile FILE] [--show-pack]`
-//! - `babelea serve <file.bpack> [--tombstone FILE] [--wal FILE] [--auto-compact N]`
+//! - `babelea serve <file.bpack> [--tombstone FILE] [--wal FILE] [--auto-compact N] [--mem-repo DIR]`
 //! - `babelea pipe <file.bpack> [--budget N] [--top-k N] [--bsrc FILE] [--gate] [--dedup] [--emit-slots] [--profile FILE]`
 //! - `babelea sync <dir> <file.bpack> [--manifest FILE]`
 //! - `babelea tune <file.bpack> --queries <bench.jsonl> [--budget N] [--rounds R] [-o|--out tuning.json]`
@@ -357,6 +357,7 @@ fn serve_pack<T: Tokenizer>(
     tomb_path: Option<&str>,
     wal_path: Option<&str>,
     auto_compact: Option<usize>,
+    mem_repo: Option<&str>,
 ) {
     let mut engine = OverlayEngine::open_with_wal(
         Path::new(pack_path),
@@ -370,6 +371,9 @@ fn serve_pack<T: Tokenizer>(
     });
     if let Some(threshold) = auto_compact {
         engine.set_auto_compact(threshold, Path::new(pack_path).to_path_buf());
+    }
+    if let Some(mr) = mem_repo {
+        engine.set_mem_repo(Path::new(mr).to_path_buf());
     }
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
@@ -845,7 +849,7 @@ fn usage() -> ! {
          babelea export <input.bfacts|input.txt> <out.bpack> [--pack NAME]\n  \
          babelea inspect <file.bpack>\n  \
          babelea query-pack <file.bpack> <query> [--top-k N] [--budget N] [--facet NAME] [--tombstone FILE] [--dedup] [--profile FILE] [--show-pack]\n  \
-         babelea serve <file.bpack> [--tombstone FILE] [--wal FILE] [--auto-compact N]\n  \
+         babelea serve <file.bpack> [--tombstone FILE] [--wal FILE] [--auto-compact N] [--mem-repo DIR]\n  \
          babelea pipe <file.bpack> [--budget N] [--top-k N] [--bsrc FILE] [--gate] [--dedup] [--emit-slots] [--profile FILE]\n  \
          babelea sync <dir> <file.bpack> [--manifest FILE]\n  \
          babelea tune <file.bpack> --queries <bench.jsonl> [--budget N] [--rounds R] [-o|--out tuning.json]\n  \
@@ -986,6 +990,7 @@ fn main() {
             let mut tomb: Option<String> = None;
             let mut wal: Option<String> = None;
             let mut auto_compact: Option<usize> = None;
+            let mut mem_repo: Option<String> = None;
             let mut i = 2;
             while i < args.len() {
                 if args[i] == "--tombstone" && i + 1 < args.len() {
@@ -997,14 +1002,22 @@ fn main() {
                 } else if args[i] == "--auto-compact" && i + 1 < args.len() {
                     auto_compact = Some(args[i + 1].parse().unwrap_or_else(|_| usage()));
                     i += 2;
+                } else if args[i] == "--mem-repo" && i + 1 < args.len() {
+                    mem_repo = Some(args[i + 1].clone());
+                    i += 2;
                 } else {
                     usage();
                 }
             }
             match O200kTokenizer::try_new() {
-                Some(tok) => {
-                    serve_pack(&tok, &pack_path, tomb.as_deref(), wal.as_deref(), auto_compact)
-                }
+                Some(tok) => serve_pack(
+                    &tok,
+                    &pack_path,
+                    tomb.as_deref(),
+                    wal.as_deref(),
+                    auto_compact,
+                    mem_repo.as_deref(),
+                ),
                 None => {
                     eprintln!("warning: o200k_base failed to load; falling back to NaiveTokenizer");
                     serve_pack(
@@ -1013,6 +1026,7 @@ fn main() {
                         tomb.as_deref(),
                         wal.as_deref(),
                         auto_compact,
+                        mem_repo.as_deref(),
                     );
                 }
             }
