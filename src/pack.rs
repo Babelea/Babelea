@@ -1547,15 +1547,21 @@ pub fn assess_hit_confidence<T: Tokenizer>(
 
     let q_stems: std::collections::HashSet<String> = crate::text_norm::content_stems(query_text)
         .into_iter()
-        .filter(|s| !crate::retrieve::is_function_word(s) && s.chars().count() >= 2)
+        .filter(|s| {
+            !crate::retrieve::is_function_word(s)
+                && (s.chars().count() >= 2
+                    || s.chars().all(|c| c.is_ascii_digit() || crate::text_norm::is_kanji(c)))
+        })
         .collect();
 
     let mut ev_stems: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut decoded_hits: Vec<String> = Vec::with_capacity(hits.len());
     for (_, toks) in hits {
         let decoded = tokenizer.decode(toks);
         for st in crate::text_norm::content_stems(&decoded) {
             ev_stems.insert(st);
         }
+        decoded_hits.push(decoded);
     }
 
     let query_coverage = if q_stems.is_empty() {
@@ -1565,7 +1571,12 @@ pub fn assess_hit_confidence<T: Tokenizer>(
         matched as f64 / q_stems.len() as f64
     };
 
-    let level = if top_score <= 0.0 || (!q_stems.is_empty() && query_coverage < 0.20) {
+    let attr_trap = violates_interrogative_attribute_gate(query_text, &decoded_hits);
+
+    let level = if top_score <= 0.0
+        || attr_trap
+        || (!q_stems.is_empty() && query_coverage < 0.20)
+    {
         PackConfidence::Insufficient
     } else if query_coverage >= 0.50 && (top_score >= 1.5 || hits.len() >= 2) {
         PackConfidence::Grounded
@@ -1601,6 +1612,108 @@ pub fn assess_pack_confidence<T: Tokenizer>(
         })
         .collect();
     assess_hit_confidence(tokenizer, query_text, &hits)
+}
+
+/// Attribute-aware U4 gate (extracted from `Babelea-Minidora v0.4.0`):
+/// blocks entity-shared missing-attribute traps (e.g. price/cost queries against non-monetary
+/// facts, date/when queries against undated facts, phone queries against non-contact facts).
+pub fn violates_interrogative_attribute_gate(query: &str, evidence_texts: &[String]) -> bool {
+    if evidence_texts.is_empty() {
+        return false;
+    }
+    let ql = query.to_ascii_lowercase();
+
+    let asks_price = query.contains("いくら")
+        || query.contains("何円")
+        || query.contains("値段")
+        || query.contains("料金")
+        || query.contains("コスト")
+        || query.contains("費用")
+        || ql.contains("how much")
+        || ql.contains("monthly cost")
+        || ql.contains("monthly price")
+        || ql.contains("price of")
+        || ql.contains("admission fee");
+    if asks_price {
+        let has_money = evidence_texts.iter().any(|s| {
+            let sl = s.to_ascii_lowercase();
+            s.contains('円')
+                || s.contains("ドル")
+                || s.contains("無料")
+                || s.contains("有料")
+                || s.contains("料金")
+                || s.contains("値段")
+                || s.contains("価格")
+                || s.contains("予算")
+                || s.contains("入館料")
+                || s.contains('$')
+                || s.contains('¥')
+                || sl.contains("dollar")
+                || sl.contains("usd")
+                || sl.contains("yen")
+                || sl.contains("jpy")
+                || sl.contains("eur")
+                || sl.contains("cost")
+                || sl.contains("price")
+                || sl.contains("fee")
+                || sl.contains("free")
+        });
+        if !has_money {
+            return true;
+        }
+    }
+
+    let asks_time = query.contains("いつ")
+        || query.contains("何時")
+        || query.contains("何日")
+        || query.contains("何曜日")
+        || query.contains("有効期限")
+        || ql.starts_with("when ")
+        || ql.contains("what time")
+        || ql.contains("expiration date");
+    if asks_time {
+        let has_time = evidence_texts.iter().any(|s| {
+            let sl = s.to_ascii_lowercase();
+            s.chars().any(|c| c.is_ascii_digit())
+                || s.contains("曜日")
+                || s.contains("昨日")
+                || s.contains("明日")
+                || s.contains("今日")
+                || s.contains("深夜")
+                || s.contains("午前")
+                || s.contains("午後")
+                || sl.contains("monday")
+                || sl.contains("tuesday")
+                || sl.contains("wednesday")
+                || sl.contains("thursday")
+                || sl.contains("friday")
+                || sl.contains("saturday")
+                || sl.contains("sunday")
+                || sl.contains("second")
+                || sl.contains("minute")
+                || sl.contains("hour")
+                || sl.contains("day")
+                || sl.contains("month")
+                || sl.contains("year")
+        });
+        if !has_time {
+            return true;
+        }
+    }
+
+    let asks_phone =
+        query.contains("電話番号") || ql.contains("phone number") || ql.contains("telephone");
+    if asks_phone {
+        let has_phone = evidence_texts.iter().any(|s| {
+            let sl = s.to_ascii_lowercase();
+            s.contains("電話") || sl.contains("tel") || sl.contains("phone")
+        });
+        if !has_phone {
+            return true;
+        }
+    }
+
+    false
 }
 
 /// Gate packed text: returns [`INSUFFICIENT_EVIDENCE_SENTINEL`] when confidence
@@ -2494,6 +2607,10 @@ mod tests {
         let rep_bad = assess_hit_confidence(&tok, "What is Alice's quantum algorithm?", &unrelated_hits);
         assert_eq!(rep_bad.level, PackConfidence::Insufficient);
         assert_eq!(gate_pack_text(&rep_bad, "Bananas"), INSUFFICIENT_EVIDENCE_SENTINEL);
+
+        let entity_only = vec![(6.2, tok.encode_text("玄関の傘立てに青い折りたたみ傘を常備しています。"))];
+        let rep_trap = assess_hit_confidence(&tok, "青い折りたたみ傘の値段はいくらですか？", &entity_only);
+        assert_eq!(rep_trap.level, PackConfidence::Insufficient);
     }
 }
 

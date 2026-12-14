@@ -4,24 +4,40 @@
 //! - `babelea run <file> <query> [--budget N] [--show-pack]`
 //! - `babelea export <input.bfacts|input.txt> <out.bpack> [--pack NAME]`
 //! - `babelea inspect <file.bpack>`
-//! - `babelea query-pack <file.bpack> <query> [--top-k N] [--budget N] [--facet NAME] [--tombstone FILE] [--show-pack]`
+//! - `babelea query-pack <file.bpack> <query> [--top-k N] [--budget N] [--facet NAME] [--tombstone FILE] [--dedup] [--profile FILE] [--show-pack]`
 //! - `babelea serve <file.bpack> [--tombstone FILE] [--wal FILE] [--auto-compact N]`
-//! - `babelea pipe <file.bpack> [--budget N] [--top-k N] [--bsrc FILE] [--gate]`
+//! - `babelea pipe <file.bpack> [--budget N] [--top-k N] [--bsrc FILE] [--gate] [--dedup] [--emit-slots] [--profile FILE]`
 //! - `babelea sync <dir> <file.bpack> [--manifest FILE]`
+//! - `babelea tune <file.bpack> --queries <bench.jsonl> [--budget N] [--rounds R] [-o|--out tuning.json]`
+//! - `babelea bench [<file.bpack>...] [--synthetic N] [--queries FILE] [--iters N] [--budget N] [--top-k N] [--profile FILE]`
+//! - `babelea mem-ingest <repo_dir> [<input_file_or_text>] [--today YYYY-MM-DD] [--subject S] [--core] [--pin]`
+//! - `babelea mem-decay <repo_dir> [--today YYYY-MM-DD]`
+//! - `babelea mem-index <repo_dir>`
 
 use babelea::atomize::SentenceAtomizer;
 use babelea::bpack::{write_bpack, Bpack, BsrcStore, BuildOptions, Tombstone};
-use babelea::code::{atomize_source_auto, call_edges_to_raw_facts, extract_call_edges, SyncManifest};
-use babelea::fact::Day;
+use babelea::code::{
+    atomize_source_auto, call_edges_to_raw_facts, extract_call_edges, SyncManifest,
+};
+use babelea::fact::{Day, TokenId};
 use babelea::index::Index;
 use babelea::ingest::{ingest, ingest_raw_facts, RawFact};
+use babelea::neveremem::{
+    apply_deterministic_decay, build_repository_index, ingest_raw_text_to_repo, IngestOptions,
+};
+use babelea::normalize::canonical_iso_date;
 use babelea::overlay::OverlayEngine;
 use babelea::pack::{assess_hit_confidence, gate_pack_text, pack, PackConfig};
-use babelea::serve::{parse_json, serve_stdio};
 use babelea::retrieve::candidates_for_query;
-use babelea::serialize::serialize;
+use babelea::serialize::{serialize, split_pack_tokens_into_slots};
+use babelea::serve::{parse_json, serve_stdio};
 use babelea::store::Store;
+use babelea::text_norm::{DedupSignature, DEFAULT_DEDUP_THRESHOLD};
 use babelea::tokenizer::{NaiveTokenizer, O200kTokenizer, Tokenizer};
+use babelea::tune::{
+    build_synthetic_bpack, load_qa_tune_jsonl, pack_bpack_with_profile, run_bpack_benchmark,
+    tune_bpack_profile, BpackTuningProfile,
+};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -93,7 +109,13 @@ fn run<T: Tokenizer>(tok: &T, path: &str, query: &str, budget: usize, show_pack:
     }
 }
 
-fn export_pack<T: Tokenizer>(tok: &T, input_path: &str, out_path: &str, default_pack: &str, note: &str) {
+fn export_pack<T: Tokenizer>(
+    tok: &T,
+    input_path: &str,
+    out_path: &str,
+    default_pack: &str,
+    note: &str,
+) {
     let t0 = Instant::now();
     let text = std::fs::read_to_string(input_path).unwrap_or_else(|e| {
         eprintln!("cannot read {input_path}: {e}");
@@ -104,7 +126,6 @@ fn export_pack<T: Tokenizer>(tok: &T, input_path: &str, out_path: &str, default_
     let rec_day = today();
 
     if input_path.ends_with(".bfacts") || input_path.ends_with(".tsv") {
-        // Grouped by pack name so each pack gets its own facet_mask bit.
         let mut by_pack: BTreeMap<String, Vec<RawFact>> = BTreeMap::new();
         for (line_no, line) in text.lines().enumerate() {
             if line.trim().is_empty() || line.starts_with('#') {
@@ -112,7 +133,10 @@ fn export_pack<T: Tokenizer>(tok: &T, input_path: &str, out_path: &str, default_
             }
             let cols: Vec<&str> = line.split('\t').collect();
             if cols.len() < 5 {
-                eprintln!("warning: skipping malformed line {} (<5 columns)", line_no + 1);
+                eprintln!(
+                    "warning: skipping malformed line {} (<5 columns)",
+                    line_no + 1
+                );
                 continue;
             }
             let pack_name = if cols[0].is_empty() {
@@ -201,6 +225,41 @@ fn inspect_pack(path: &str) {
     }
 }
 
+fn pack_hits_with_dedup<T: Tokenizer>(
+    pack: &Bpack,
+    tok: &T,
+    hits: &[babelea::bpack::BpackHit],
+    budget: usize,
+) -> (Vec<u32>, Vec<TokenId>) {
+    let delim = tok.delimiter();
+    let mut selected = Vec::new();
+    let mut out_tokens = Vec::new();
+    let mut dedup_pool: Vec<DedupSignature> = Vec::new();
+    for h in hits {
+        let toks = pack.fact_tokens(h.dense_id);
+        if toks.is_empty() {
+            continue;
+        }
+        let delim_cost = if selected.is_empty() { 0 } else { 1 };
+        if out_tokens.len() + delim_cost + toks.len() > budget {
+            continue;
+        }
+        let decoded = tok.decode(&toks);
+        let sig = DedupSignature::from_text(&decoded);
+        if sig.is_near_duplicate_of(&dedup_pool, DEFAULT_DEDUP_THRESHOLD) {
+            continue;
+        }
+        dedup_pool.push(sig);
+        if delim_cost == 1 {
+            out_tokens.push(delim);
+        }
+        out_tokens.extend_from_slice(&toks);
+        selected.push(h.dense_id);
+    }
+    (selected, out_tokens)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn query_pack<T: Tokenizer>(
     tok: &T,
     pack_path: &str,
@@ -209,6 +268,8 @@ fn query_pack<T: Tokenizer>(
     budget: usize,
     facet: Option<&str>,
     tomb_path: Option<&str>,
+    dedup: bool,
+    profile_path: Option<&str>,
     show_pack: bool,
     note: &str,
 ) {
@@ -220,7 +281,10 @@ fn query_pack<T: Tokenizer>(
     let open_us = t_open.elapsed().as_micros();
 
     if !pack.verify_tokenizer(tok) {
-        eprintln!("warning: tokenizer '{}' does not match pack header hash", tok.id());
+        eprintln!(
+            "warning: tokenizer '{}' does not match pack header hash",
+            tok.id()
+        );
     }
 
     let facet_filter = facet.map(|name| {
@@ -235,28 +299,57 @@ fn query_pack<T: Tokenizer>(
             std::process::exit(1);
         })
     });
+    let profile = profile_path.map(|pp| {
+        BpackTuningProfile::load_json(Path::new(pp)).unwrap_or_else(|e| {
+            eprintln!("{e}");
+            std::process::exit(1);
+        })
+    });
 
     let t_q = Instant::now();
-    let q_tokens = tok.encode_text(query);
-    let (hits, stats) = pack.search_block_max_wand(&q_tokens, facet_filter, tomb.as_ref(), top_k);
-    let (selected, packed_tokens) = pack.pack_tokens_within_budget(&hits, tok.delimiter(), budget);
+    let (hits_len, packed_count, packed_tokens, stats_opt) = if let Some(prof) = &profile {
+        let out = pack_bpack_with_profile(
+            &pack,
+            tok,
+            query,
+            budget,
+            facet_filter,
+            tomb.as_ref(),
+            None,
+            prof,
+            false,
+        );
+        let slot_cnt = split_pack_tokens_into_slots(tok, &out.tokens).len();
+        (out.hit_count, slot_cnt, out.tokens, None)
+    } else {
+        let q_tokens = tok.encode_text(query);
+        let (hits, stats) =
+            pack.search_block_max_wand(&q_tokens, facet_filter, tomb.as_ref(), top_k);
+        let (selected, packed_tokens) = if dedup {
+            pack_hits_with_dedup(&pack, tok, &hits, budget)
+        } else {
+            pack.pack_tokens_within_budget(&hits, tok.delimiter(), budget)
+        };
+        (hits.len(), selected.len(), packed_tokens, Some(stats))
+    };
     let query_us = t_q.elapsed().as_micros();
 
     println!("tokenizer: {}{}", tok.id(), note);
     println!("mmap_open_us: {open_us}");
     println!("query_us: {query_us}");
-    println!(
-        "wand_stats: docs_scored={} blocks_skipped={} blocks_decoded={}",
-        stats.docs_scored, stats.blocks_skipped, stats.blocks_decoded
-    );
-    println!("hits: {}, packed: {}", hits.len(), selected.len());
+    if let Some(stats) = stats_opt {
+        println!(
+            "wand_stats: docs_scored={} blocks_skipped={} blocks_decoded={}",
+            stats.docs_scored, stats.blocks_skipped, stats.blocks_decoded
+        );
+    }
+    println!("hits: {}, packed: {}", hits_len, packed_count);
     println!("pack_tokens: {} (budget {})", packed_tokens.len(), budget);
     if show_pack {
         println!("pack text:");
         println!("{}", tok.decode(&packed_tokens));
     }
 }
-
 
 fn serve_pack<T: Tokenizer>(
     tok: &T,
@@ -286,7 +379,6 @@ fn serve_pack<T: Tokenizer>(
     }
 }
 
-
 fn json_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
@@ -305,7 +397,45 @@ fn json_escape(s: &str) -> String {
     out
 }
 
-/// U7: High-throughput single-process JSONL batch stream (`babelea pipe`).
+fn format_pipe_jsonl_record(
+    id_str: &str,
+    query: &str,
+    final_text: &str,
+    token_len: usize,
+    hits_len: usize,
+    confidence: &str,
+    coverage: f64,
+    latency_us: u128,
+    slots: Option<&[String]>,
+) -> String {
+    let mut rec = format!(
+        "{{\"id\":{},\"query\":{},\"pack\":{},\"tokens\":{},\"hits\":{},\"confidence\":{},\"coverage\":{:.3},\"latency_us\":{}",
+        json_escape(id_str),
+        json_escape(query),
+        json_escape(final_text),
+        token_len,
+        hits_len,
+        json_escape(confidence),
+        coverage,
+        latency_us
+    );
+    if let Some(sl) = slots {
+        rec.push_str(",\"slots\":[");
+        for (i, item) in sl.iter().enumerate() {
+            if i > 0 {
+                rec.push(',');
+            }
+            rec.push_str(&json_escape(item));
+        }
+        rec.push(']');
+    }
+    rec.push('}');
+    rec
+}
+
+/// U7 + PR #6 backport: High-throughput single-process JSONL batch stream (`babelea pipe`)
+/// with native `"query"` passthrough, optional `--emit-slots`, `--dedup`, and `--profile`.
+#[allow(clippy::too_many_arguments)]
 fn pipe_pack<T: Tokenizer>(
     tok: &T,
     pack_path: &str,
@@ -313,6 +443,9 @@ fn pipe_pack<T: Tokenizer>(
     default_top_k: usize,
     bsrc_path: Option<&str>,
     gate_insufficient: bool,
+    dedup: bool,
+    emit_slots: bool,
+    profile_path: Option<&str>,
 ) {
     use std::io::{BufRead, Write};
     let pack = Bpack::open(Path::new(pack_path)).unwrap_or_else(|e| {
@@ -322,6 +455,12 @@ fn pipe_pack<T: Tokenizer>(
     let bsrc = bsrc_path.map(|p| {
         BsrcStore::open(Path::new(p)).unwrap_or_else(|e| {
             eprintln!("cannot open .bsrc {p}: {e}");
+            std::process::exit(1);
+        })
+    });
+    let profile = profile_path.map(|pp| {
+        BpackTuningProfile::load_json(Path::new(pp)).unwrap_or_else(|e| {
+            eprintln!("{e}");
             std::process::exit(1);
         })
     });
@@ -341,67 +480,145 @@ fn pipe_pack<T: Tokenizer>(
                 Ok(v) => {
                     let id = v
                         .get("id")
-                        .and_then(|x| x.as_str().map(str::to_string).or_else(|| x.as_u64().map(|n| n.to_string())))
+                        .and_then(|x| {
+                            x.as_str()
+                                .map(str::to_string)
+                                .or_else(|| x.as_u64().map(|n| n.to_string()))
+                        })
                         .unwrap_or_else(|| line_idx.to_string());
-                    let q = v.get("query").and_then(|x| x.as_str()).unwrap_or("").to_string();
-                    let b = v.get("budget").and_then(|x| x.as_usize()).unwrap_or(default_budget);
-                    let k = v.get("top_k").and_then(|x| x.as_usize()).unwrap_or(default_top_k);
+                    let q = v
+                        .get("query")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let b = v
+                        .get("budget")
+                        .and_then(|x| x.as_usize())
+                        .unwrap_or(default_budget);
+                    let k = v
+                        .get("top_k")
+                        .and_then(|x| x.as_usize())
+                        .unwrap_or(default_top_k);
                     let f = v.get("facet").and_then(|x| x.as_str()).map(str::to_string);
                     (id, q, b, k, f)
                 }
-                Err(_) => (line_idx.to_string(), trimmed.to_string(), default_budget, default_top_k, None),
+                Err(_) => (
+                    line_idx.to_string(),
+                    trimmed.to_string(),
+                    default_budget,
+                    default_top_k,
+                    None,
+                ),
             }
         } else {
-            (line_idx.to_string(), trimmed.to_string(), default_budget, default_top_k, None)
+            (
+                line_idx.to_string(),
+                trimmed.to_string(),
+                default_budget,
+                default_top_k,
+                None,
+            )
         };
 
         let t0 = Instant::now();
-        let facet_mask = facet_name.as_deref().and_then(|f| pack.facet_mask_for_pack(f));
-        let q_tokens = tok.encode_text(&query);
-        let (hits, _stats) = pack.search_block_max_wand(&q_tokens, facet_mask, None, top_k);
+        let facet_mask = facet_name
+            .as_deref()
+            .and_then(|f| pack.facet_mask_for_pack(f));
 
-        let packed_tokens = if bsrc.is_some() {
-            pack.pack_with_verbatim_promotion(tok, &hits, budget, bsrc.as_ref(), 1)
-        } else {
-            pack.pack_tokens_within_budget(&hits, tok.delimiter(), budget).1
-        };
+        let (packed_tokens, final_text, hits_len, conf_str, coverage, gated) =
+            if let Some(prof) = &profile {
+                let mut eff_prof = prof.clone();
+                if top_k != default_top_k {
+                    eff_prof.top_k = top_k;
+                }
+                let res = pack_bpack_with_profile(
+                    &pack,
+                    tok,
+                    &query,
+                    budget,
+                    facet_mask,
+                    None,
+                    bsrc.as_ref(),
+                    &eff_prof,
+                    gate_insufficient,
+                );
+                let c_str = res.confidence.level.as_str();
+                let cov = res.confidence.query_coverage;
+                (
+                    res.tokens,
+                    res.text,
+                    res.hit_count,
+                    c_str,
+                    cov,
+                    gate_insufficient && res.gated,
+                )
+            } else {
+                let q_tokens = tok.encode_text(&query);
+                let (hits, _stats) =
+                    pack.search_block_max_wand(&q_tokens, facet_mask, None, top_k);
 
-        let scored_items: Vec<(f64, Vec<u32>)> = hits
-            .iter()
-            .take(8)
-            .map(|h| (h.score, pack.fact_tokens(h.dense_id)))
-            .collect();
-        let conf = assess_hit_confidence(tok, &query, &scored_items);
-        let raw_text = tok.decode(&packed_tokens);
-        let final_text = if gate_insufficient {
-            gate_pack_text(&conf, &raw_text)
-        } else {
-            raw_text
-        };
+                let packed_tokens = if bsrc.is_some() {
+                    pack.pack_with_verbatim_promotion(tok, &hits, budget, bsrc.as_ref(), 1)
+                } else if dedup {
+                    pack_hits_with_dedup(&pack, tok, &hits, budget).1
+                } else {
+                    pack.pack_tokens_within_budget(&hits, tok.delimiter(), budget)
+                        .1
+                };
+
+                let scored_items: Vec<(f64, Vec<u32>)> = hits
+                    .iter()
+                    .take(8)
+                    .map(|h| (h.score, pack.fact_tokens(h.dense_id)))
+                    .collect();
+                let conf = assess_hit_confidence(tok, &query, &scored_items);
+                let raw_text = tok.decode(&packed_tokens);
+                let is_gated =
+                    gate_insufficient && conf.level == babelea::pack::PackConfidence::Insufficient;
+                let final_text = if gate_insufficient {
+                    gate_pack_text(&conf, &raw_text)
+                } else {
+                    raw_text
+                };
+                (
+                    packed_tokens,
+                    final_text,
+                    hits.len(),
+                    conf.level.as_str(),
+                    conf.query_coverage,
+                    is_gated,
+                )
+            };
         let latency_us = t0.elapsed().as_micros();
 
-        let _ = writeln!(
-            out,
-            "{{\"id\":{},\"pack\":{},\"tokens\":{},\"hits\":{},\"confidence\":{},\"coverage\":{:.3},\"latency_us\":{}}}",
-            json_escape(&id_str),
-            json_escape(&final_text),
+        let slot_vec = if emit_slots {
+            if gated {
+                Some(Vec::new())
+            } else {
+                Some(split_pack_tokens_into_slots(tok, &packed_tokens))
+            }
+        } else {
+            None
+        };
+
+        let rec = format_pipe_jsonl_record(
+            &id_str,
+            &query,
+            &final_text,
             packed_tokens.len(),
-            hits.len(),
-            json_escape(conf.level.as_str()),
-            conf.query_coverage,
-            latency_us
+            hits_len,
+            conf_str,
+            coverage,
+            latency_us,
+            slot_vec.as_deref(),
         );
+        let _ = writeln!(out, "{rec}");
         let _ = out.flush();
     }
 }
 
 /// U8: Incremental directory sync with cross-language AST + Call-Graph extraction (`babelea sync`).
-fn sync_dir<T: Tokenizer>(
-    tok: &T,
-    dir_path: &str,
-    pack_path: &str,
-    manifest_path: &str,
-) {
+fn sync_dir<T: Tokenizer>(tok: &T, dir_path: &str, pack_path: &str, manifest_path: &str) {
     let t0 = Instant::now();
     let root = Path::new(dir_path);
     let manifest_p = Path::new(manifest_path);
@@ -420,12 +637,22 @@ fn sync_dir<T: Tokenizer>(
         let known = std::collections::HashSet::new();
         for rel in new_manifest.files.keys() {
             let full = root.join(rel);
-            let Ok(content) = std::fs::read_to_string(&full) else { continue };
+            let Ok(content) = std::fs::read_to_string(&full) else {
+                continue;
+            };
             let mut raws = atomize_source_auto(rel, &content);
             let edges = extract_call_edges(rel, &content, &known);
             raws.extend(call_edges_to_raw_facts(&edges));
             if raws.is_empty() {
-                ingest(&mut store, &mut index, &SentenceAtomizer, tok, &content, rel, rec_day);
+                ingest(
+                    &mut store,
+                    &mut index,
+                    &SentenceAtomizer,
+                    tok,
+                    &content,
+                    rel,
+                    rec_day,
+                );
             } else {
                 ingest_raw_facts(&mut store, &mut index, tok, &raws, rel, rec_day);
             }
@@ -445,7 +672,9 @@ fn sync_dir<T: Tokenizer>(
         }
         for rel in diff.added.iter().chain(diff.modified.iter()) {
             let full = root.join(rel);
-            let Ok(content) = std::fs::read_to_string(&full) else { continue };
+            let Ok(content) = std::fs::read_to_string(&full) else {
+                continue;
+            };
             let mut raws = atomize_source_auto(rel, &content);
             let edges = extract_call_edges(rel, &content, &known);
             raws.extend(call_edges_to_raw_facts(&edges));
@@ -476,16 +705,154 @@ fn sync_dir<T: Tokenizer>(
     );
 }
 
+fn run_tune_cmd<T: Tokenizer>(
+    tok: &T,
+    pack_path: &str,
+    queries_path: &str,
+    budget: usize,
+    rounds: usize,
+    out_path: Option<&str>,
+) {
+    let t0 = Instant::now();
+    let pack = Bpack::open(Path::new(pack_path)).unwrap_or_else(|e| {
+        eprintln!("cannot open {pack_path}: {e}");
+        std::process::exit(1);
+    });
+    let cases = load_qa_tune_jsonl(Path::new(queries_path)).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(1);
+    });
+    let rep = tune_bpack_profile(
+        &pack,
+        tok,
+        &cases,
+        budget,
+        BpackTuningProfile::default(),
+        rounds,
+    );
+    if let Some(op) = out_path {
+        rep.best_profile
+            .save_json(Path::new(op))
+            .unwrap_or_else(|e| {
+                eprintln!("{e}");
+                std::process::exit(1);
+            });
+        println!("saved_profile: {op}");
+    }
+    println!(
+        "tune_complete: cases={} initial_score={:.4} final_score={:.4} elapsed_ms={:.2}",
+        rep.cases,
+        rep.initial_score,
+        rep.final_score,
+        t0.elapsed().as_secs_f64() * 1000.0
+    );
+    print!("{}", rep.best_profile.to_json_pretty());
+}
+
+fn load_bench_queries(path: &Path) -> Vec<String> {
+    let raw = std::fs::read_to_string(path).unwrap_or_else(|e| {
+        eprintln!("cannot read {}: {e}", path.display());
+        std::process::exit(1);
+    });
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if t.starts_with('{') {
+            if let Ok(v) = parse_json(t) {
+                if let Some(q) = v.get("query").and_then(|x| x.as_str()) {
+                    if !q.trim().is_empty() {
+                        out.push(q.trim().to_string());
+                    }
+                }
+            }
+        } else {
+            out.push(t.to_string());
+        }
+    }
+    out
+}
+
+fn run_bench_cmd<T: Tokenizer + Sync>(
+    tok: &T,
+    pack_paths: &[String],
+    synthetic_facts: Option<usize>,
+    queries_path: Option<&str>,
+    iters: usize,
+    budget: usize,
+    top_k: usize,
+    profile_path: Option<&str>,
+) {
+    let packs: Vec<Bpack> = if !pack_paths.is_empty() {
+        pack_paths
+            .iter()
+            .map(|p| {
+                Bpack::open(Path::new(p)).unwrap_or_else(|e| {
+                    eprintln!("cannot open {p}: {e}");
+                    std::process::exit(1);
+                })
+            })
+            .collect()
+    } else {
+        let n = synthetic_facts.unwrap_or(1_000);
+        vec![build_synthetic_bpack(tok, n)]
+    };
+
+    let queries = queries_path
+        .map(|p| load_bench_queries(Path::new(p)))
+        .unwrap_or_default();
+    let profile = profile_path.map(|pp| {
+        BpackTuningProfile::load_json(Path::new(pp)).unwrap_or_else(|e| {
+            eprintln!("{e}");
+            std::process::exit(1);
+        })
+    });
+
+    let rep = run_bpack_benchmark(
+        packs,
+        tok,
+        &queries,
+        iters,
+        budget,
+        top_k,
+        profile.as_ref(),
+    );
+    println!(
+        "babelea bench: shards={} total_facts={} queries={} budget={} top_k={}",
+        rep.shards, rep.total_facts, rep.queries_executed, rep.budget_tokens, rep.top_k
+    );
+    println!(
+        "throughput: {:.1} queries/sec (elapsed {:.2} ms)",
+        rep.qps, rep.elapsed_ms
+    );
+    println!(
+        "latency_us: mean={:.1} p50={} p95={} p99={}",
+        rep.mean_us, rep.p50_us, rep.p95_us, rep.p99_us
+    );
+    println!(
+        "efficiency: avg_packed_tokens={:.1} wand_block_skip={:.1}%",
+        rep.avg_packed_tokens,
+        rep.wand_skip_ratio * 100.0
+    );
+}
+
 fn usage() -> ! {
     eprintln!(
         "usage:\n  \
          babelea run <file> <query> [--budget N] [--show-pack]\n  \
          babelea export <input.bfacts|input.txt> <out.bpack> [--pack NAME]\n  \
          babelea inspect <file.bpack>\n  \
-         babelea query-pack <file.bpack> <query> [--top-k N] [--budget N] [--facet NAME] [--tombstone FILE] [--show-pack]\n  \
+         babelea query-pack <file.bpack> <query> [--top-k N] [--budget N] [--facet NAME] [--tombstone FILE] [--dedup] [--profile FILE] [--show-pack]\n  \
          babelea serve <file.bpack> [--tombstone FILE] [--wal FILE] [--auto-compact N]\n  \
-         babelea pipe <file.bpack> [--budget N] [--top-k N] [--bsrc FILE] [--gate]\n  \
-         babelea sync <dir> <file.bpack> [--manifest FILE]"
+         babelea pipe <file.bpack> [--budget N] [--top-k N] [--bsrc FILE] [--gate] [--dedup] [--emit-slots] [--profile FILE]\n  \
+         babelea sync <dir> <file.bpack> [--manifest FILE]\n  \
+         babelea tune <file.bpack> --queries <bench.jsonl> [--budget N] [--rounds R] [-o|--out tuning.json]\n  \
+         babelea bench [<file.bpack>...] [--synthetic N] [--queries FILE] [--iters N] [--budget N] [--top-k N] [--profile FILE]\n  \
+         babelea mem-ingest <repo_dir> [<input_file_or_text>] [--today YYYY-MM-DD] [--subject S] [--core] [--pin]\n  \
+         babelea mem-decay <repo_dir> [--today YYYY-MM-DD]\n  \
+         babelea mem-index <repo_dir>"
     );
     std::process::exit(2);
 }
@@ -542,6 +909,8 @@ fn main() {
             let mut budget = 500usize;
             let mut facet: Option<String> = None;
             let mut tomb: Option<String> = None;
+            let mut dedup = false;
+            let mut profile: Option<String> = None;
             let mut show_pack = false;
             let mut i = 3;
             while i < args.len() {
@@ -562,6 +931,14 @@ fn main() {
                         tomb = Some(args[i + 1].clone());
                         i += 2;
                     }
+                    "--dedup" => {
+                        dedup = true;
+                        i += 1;
+                    }
+                    "--profile" if i + 1 < args.len() => {
+                        profile = Some(args[i + 1].clone());
+                        i += 2;
+                    }
                     "--show-pack" => {
                         show_pack = true;
                         i += 1;
@@ -578,6 +955,8 @@ fn main() {
                     budget,
                     facet.as_deref(),
                     tomb.as_deref(),
+                    dedup,
+                    profile.as_deref(),
                     show_pack,
                     "",
                 ),
@@ -591,6 +970,8 @@ fn main() {
                         budget,
                         facet.as_deref(),
                         tomb.as_deref(),
+                        dedup,
+                        profile.as_deref(),
                         show_pack,
                         " (fallback)",
                     );
@@ -621,10 +1002,18 @@ fn main() {
                 }
             }
             match O200kTokenizer::try_new() {
-                Some(tok) => serve_pack(&tok, &pack_path, tomb.as_deref(), wal.as_deref(), auto_compact),
+                Some(tok) => {
+                    serve_pack(&tok, &pack_path, tomb.as_deref(), wal.as_deref(), auto_compact)
+                }
                 None => {
                     eprintln!("warning: o200k_base failed to load; falling back to NaiveTokenizer");
-                    serve_pack(&NaiveTokenizer, &pack_path, tomb.as_deref(), wal.as_deref(), auto_compact);
+                    serve_pack(
+                        &NaiveTokenizer,
+                        &pack_path,
+                        tomb.as_deref(),
+                        wal.as_deref(),
+                        auto_compact,
+                    );
                 }
             }
         }
@@ -637,6 +1026,9 @@ fn main() {
             let mut top_k = 32usize;
             let mut bsrc: Option<String> = None;
             let mut gate = false;
+            let mut dedup = false;
+            let mut emit_slots = false;
+            let mut profile: Option<String> = None;
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
@@ -656,12 +1048,44 @@ fn main() {
                         gate = true;
                         i += 1;
                     }
+                    "--dedup" => {
+                        dedup = true;
+                        i += 1;
+                    }
+                    "--emit-slots" => {
+                        emit_slots = true;
+                        i += 1;
+                    }
+                    "--profile" if i + 1 < args.len() => {
+                        profile = Some(args[i + 1].clone());
+                        i += 2;
+                    }
                     _ => usage(),
                 }
             }
             match O200kTokenizer::try_new() {
-                Some(tok) => pipe_pack(&tok, &pack_path, budget, top_k, bsrc.as_deref(), gate),
-                None => pipe_pack(&NaiveTokenizer, &pack_path, budget, top_k, bsrc.as_deref(), gate),
+                Some(tok) => pipe_pack(
+                    &tok,
+                    &pack_path,
+                    budget,
+                    top_k,
+                    bsrc.as_deref(),
+                    gate,
+                    dedup,
+                    emit_slots,
+                    profile.as_deref(),
+                ),
+                None => pipe_pack(
+                    &NaiveTokenizer,
+                    &pack_path,
+                    budget,
+                    top_k,
+                    bsrc.as_deref(),
+                    gate,
+                    dedup,
+                    emit_slots,
+                    profile.as_deref(),
+                ),
             }
         }
         "sync" => {
@@ -684,6 +1108,218 @@ fn main() {
                 Some(tok) => sync_dir(&tok, &dir_path, &pack_path, &manifest),
                 None => sync_dir(&NaiveTokenizer, &dir_path, &pack_path, &manifest),
             }
+        }
+        "tune" => {
+            if args.len() < 4 {
+                usage();
+            }
+            let pack_path = args[1].clone();
+            let mut queries_path: Option<String> = None;
+            let mut budget = 500usize;
+            let mut rounds = 3usize;
+            let mut out_path: Option<String> = None;
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--queries" | "--qa" if i + 1 < args.len() => {
+                        queries_path = Some(args[i + 1].clone());
+                        i += 2;
+                    }
+                    "--budget" if i + 1 < args.len() => {
+                        budget = args[i + 1].parse().unwrap_or_else(|_| usage());
+                        i += 2;
+                    }
+                    "--rounds" if i + 1 < args.len() => {
+                        rounds = args[i + 1].parse().unwrap_or_else(|_| usage());
+                        i += 2;
+                    }
+                    "-o" | "--out" if i + 1 < args.len() => {
+                        out_path = Some(args[i + 1].clone());
+                        i += 2;
+                    }
+                    _ => usage(),
+                }
+            }
+            let Some(qp) = queries_path else {
+                usage();
+            };
+            match O200kTokenizer::try_new() {
+                Some(tok) => {
+                    run_tune_cmd(&tok, &pack_path, &qp, budget, rounds, out_path.as_deref())
+                }
+                None => run_tune_cmd(
+                    &NaiveTokenizer,
+                    &pack_path,
+                    &qp,
+                    budget,
+                    rounds,
+                    out_path.as_deref(),
+                ),
+            }
+        }
+        "bench" => {
+            let mut pack_paths: Vec<String> = Vec::new();
+            let mut synthetic_facts: Option<usize> = None;
+            let mut queries_path: Option<String> = None;
+            let mut iters = 200usize;
+            let mut budget = 500usize;
+            let mut top_k = 32usize;
+            let mut profile: Option<String> = None;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--synthetic" if i + 1 < args.len() => {
+                        synthetic_facts = Some(args[i + 1].parse().unwrap_or_else(|_| usage()));
+                        i += 2;
+                    }
+                    "--queries" if i + 1 < args.len() => {
+                        queries_path = Some(args[i + 1].clone());
+                        i += 2;
+                    }
+                    "--iters" if i + 1 < args.len() => {
+                        iters = args[i + 1].parse().unwrap_or_else(|_| usage());
+                        i += 2;
+                    }
+                    "--budget" if i + 1 < args.len() => {
+                        budget = args[i + 1].parse().unwrap_or_else(|_| usage());
+                        i += 2;
+                    }
+                    "--top-k" if i + 1 < args.len() => {
+                        top_k = args[i + 1].parse().unwrap_or_else(|_| usage());
+                        i += 2;
+                    }
+                    "--profile" if i + 1 < args.len() => {
+                        profile = Some(args[i + 1].clone());
+                        i += 2;
+                    }
+                    arg if !arg.starts_with('-') => {
+                        pack_paths.push(arg.to_string());
+                        i += 1;
+                    }
+                    _ => usage(),
+                }
+            }
+            match O200kTokenizer::try_new() {
+                Some(tok) => run_bench_cmd(
+                    &tok,
+                    &pack_paths,
+                    synthetic_facts,
+                    queries_path.as_deref(),
+                    iters,
+                    budget,
+                    top_k,
+                    profile.as_deref(),
+                ),
+                None => run_bench_cmd(
+                    &NaiveTokenizer,
+                    &pack_paths,
+                    synthetic_facts,
+                    queries_path.as_deref(),
+                    iters,
+                    budget,
+                    top_k,
+                    profile.as_deref(),
+                ),
+            }
+        }
+        "mem-ingest" => {
+            if args.len() < 2 {
+                usage();
+            }
+            let repo_dir = args[1].clone();
+            let mut raw_arg: Option<String> = None;
+            let mut opts = IngestOptions {
+                today_iso: canonical_iso_date(today()),
+                ..IngestOptions::default()
+            };
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--today" if i + 1 < args.len() => {
+                        opts.today_iso = args[i + 1].clone();
+                        i += 2;
+                    }
+                    "--subject" if i + 1 < args.len() => {
+                        opts.subject_override = Some(args[i + 1].clone());
+                        i += 2;
+                    }
+                    "--core" => {
+                        opts.force_core = true;
+                        i += 1;
+                    }
+                    "--pin" => {
+                        opts.pin = true;
+                        i += 1;
+                    }
+                    arg if !arg.starts_with('-') && raw_arg.is_none() => {
+                        raw_arg = Some(arg.to_string());
+                        i += 1;
+                    }
+                    _ => usage(),
+                }
+            }
+            let raw_text = match raw_arg {
+                Some(a) if Path::new(&a).is_file() => {
+                    std::fs::read_to_string(&a).unwrap_or_else(|e| {
+                        eprintln!("cannot read {a}: {e}");
+                        std::process::exit(1);
+                    })
+                }
+                Some(a) => a,
+                None => {
+                    use std::io::Read;
+                    let mut buf = String::new();
+                    std::io::stdin().read_to_string(&mut buf).unwrap_or_default();
+                    buf
+                }
+            };
+            let rep = ingest_raw_text_to_repo(Path::new(&repo_dir), &raw_text, &opts)
+                .unwrap_or_else(|e| {
+                    eprintln!("mem-ingest error: {e}");
+                    std::process::exit(1);
+                });
+            println!(
+                "mem-ingest complete: created={} updated={} superseded={} total_active={}",
+                rep.created_ids.len(),
+                rep.updated_ids.len(),
+                rep.superseded_ids.len(),
+                rep.total_active
+            );
+        }
+        "mem-decay" => {
+            if args.len() < 2 {
+                usage();
+            }
+            let repo_dir = args[1].clone();
+            let mut today_iso = canonical_iso_date(today());
+            let mut i = 2;
+            while i < args.len() {
+                if args[i] == "--today" && i + 1 < args.len() {
+                    today_iso = args[i + 1].clone();
+                    i += 2;
+                } else {
+                    usage();
+                }
+            }
+            let (updated, archived) =
+                apply_deterministic_decay(Path::new(&repo_dir), &today_iso).unwrap_or_else(|e| {
+                    eprintln!("mem-decay error: {e}");
+                    std::process::exit(1);
+                });
+            let active = build_repository_index(Path::new(&repo_dir)).unwrap_or(0);
+            println!(
+                "mem-decay complete: updated={updated} archived={archived} total_active={active}"
+            );
+        }
+        "mem-index" => {
+            if args.len() != 2 {
+                usage();
+            }
+            let count = build_repository_index(Path::new(&args[1])).unwrap_or_else(|e| {
+                eprintln!("mem-index error: {e}");
+                std::process::exit(1);
+            });
+            println!("mem-index complete: active_entries={count}");
         }
         "run" => {
             if args.len() < 3 {
@@ -721,5 +1357,36 @@ fn main() {
             }
         }
         _ => usage(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pipe_jsonl_record_includes_query_and_optional_slots() {
+        let rec = format_pipe_jsonl_record(
+            "q1",
+            "Where is the umbrella?",
+            "Blue umbrella in stand.",
+            6,
+            1,
+            "grounded",
+            0.75,
+            42,
+            Some(&["Blue umbrella in stand.".to_string()]),
+        );
+        let parsed = parse_json(&rec).unwrap();
+        assert_eq!(parsed.get("id").and_then(|v| v.as_str()), Some("q1"));
+        assert_eq!(
+            parsed.get("query").and_then(|v| v.as_str()),
+            Some("Where is the umbrella?")
+        );
+        assert_eq!(
+            parsed.get("pack").and_then(|v| v.as_str()),
+            Some("Blue umbrella in stand.")
+        );
+        assert!(parsed.get("slots").is_some());
     }
 }

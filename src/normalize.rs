@@ -1,27 +1,7 @@
-//! Ingest-boundary text normalization.
-//!
-//! Applied to statement text before tokenization, so that the same fact
-//! always produces the same token block:
-//!
-//! 1. Full-width alphanumerics (and the full-width space) become ASCII.
-//! 2. Every detected date expression is rewritten to the single
-//!    canonical form `YYYY, Mon DD` (e.g. `2026, Dec 9`) — the format
-//!    the design research found most readable for the model, and one
-//!    that tokenizes without fragmenting the digits.
-//! 3. Long digit runs are comma-grouped in threes (e.g. `12345` ->
-//!    `12,345`), forcing the right-to-left 3-digit chunking that
-//!    tokenizers handle best.
-//!
-//! Draft rules (undecided, recorded here rather than silently fixed):
-//! - Digit runs shorter than 5 are left alone, so years (`2026`) and
-//!   small counts are untouched.
-//! - A digit run adjacent to `.` (decimal point) or to an ASCII letter
-//!   (identifier-like token) is not grouped.
-//! - Separator-less digit runs (e.g. `20261209`) are not recognized as
-//!   dates; with 5+ digits they are comma-grouped like any number.
+//! Ingest-boundary text normalization & additive relative-date grounding.
 
 use crate::fact::Day;
-use crate::resolve::{civil_from_days, find_dates, month_abbr};
+use crate::resolve::{civil_from_days, days_from_civil, find_dates, month_abbr};
 
 /// Full-width -> half-width for ASCII letters, digits, and space.
 fn to_halfwidth(text: &str) -> String {
@@ -42,7 +22,127 @@ pub fn canonical_date(day: Day) -> String {
     format!("{y}, {} {d}", month_abbr(m))
 }
 
-/// Comma-group a run of ASCII digits in threes from the right.
+/// Canonical ISO-8601 date string (`YYYY-MM-DD`) for a resolved day.
+pub fn canonical_iso_date(day: Day) -> String {
+    let (y, m, d) = civil_from_days(day);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Parses an ISO-8601 `YYYY-MM-DD` date prefix into [`Day`] (days since 1970-01-01).
+pub fn parse_iso_day(s: &str) -> Option<Day> {
+    let b = s.trim().as_bytes();
+    if b.len() < 10 || b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    let y: i64 = std::str::from_utf8(&b[0..4]).ok()?.parse().ok()?;
+    let m: u32 = std::str::from_utf8(&b[5..7]).ok()?.parse().ok()?;
+    let d: u32 = std::str::from_utf8(&b[8..10]).ok()?.parse().ok()?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    Some(days_from_civil(y, m, d))
+}
+
+fn parse_relative_n_days(line: &str, lower: &str) -> Option<i64> {
+    if let Some(idx) = line.find("日前") {
+        let digits: String = line[..idx]
+            .chars()
+            .rev()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        if let Ok(n) = digits.parse::<i64>() {
+            return Some(-n);
+        }
+    }
+    if let Some(idx) = line.find("日後") {
+        let digits: String = line[..idx]
+            .chars()
+            .rev()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        if let Ok(n) = digits.parse::<i64>() {
+            return Some(n);
+        }
+    }
+    if let Some(idx) = lower.find(" days ago") {
+        let digits: String = lower[..idx]
+            .trim_end()
+            .chars()
+            .rev()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        if let Ok(n) = digits.parse::<i64>() {
+            return Some(-n);
+        }
+    }
+    if let Some(idx) = lower.find("in ") {
+        let rest = &lower[idx + 3..];
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if !digits.is_empty() && rest[digits.len()..].starts_with(" days") {
+            if let Ok(n) = digits.parse::<i64>() {
+                return Some(n);
+            }
+        }
+    }
+    None
+}
+
+/// Non-destructive relative-date grounding (`yesterday` / `昨日` / `翌日` / `3日前` / `in 2 days`):
+/// preserves original phrasing while appending ` [YYYY-MM-DD]` anchored against `base_day`.
+pub fn resolve_relative_date_additive(line: &str, base_day: Day) -> String {
+    let base_iso = canonical_iso_date(base_day);
+    if line.contains(&base_iso) || line.contains('[') {
+        return line.to_string();
+    }
+    let half = to_halfwidth(line);
+    let lower = half.to_ascii_lowercase();
+    let offset = if half.contains("一昨日") {
+        Some(-2)
+    } else if half.contains("明後日") || lower.contains("day after tomorrow") {
+        Some(2)
+    } else if half.contains("昨日") || lower.contains("yesterday") {
+        Some(-1)
+    } else if half.contains("明日") || half.contains("翌日") || lower.contains("tomorrow") {
+        Some(1)
+    } else if half.contains("今日") || half.contains("本日") || lower.contains("today") {
+        Some(0)
+    } else if half.contains("来週") || lower.contains("next week") {
+        Some(7)
+    } else if half.contains("先週") || lower.contains("last week") {
+        Some(-7)
+    } else if half.contains("来月") || lower.contains("next month") {
+        Some(30)
+    } else if half.contains("先月") || lower.contains("last month") {
+        Some(-30)
+    } else if half.contains("来年") || lower.contains("next year") {
+        Some(365)
+    } else if half.contains("去年") || half.contains("昨年") || lower.contains("last year") {
+        Some(-365)
+    } else {
+        parse_relative_n_days(&half, &lower)
+    };
+
+    if let Some(delta) = offset {
+        let iso = canonical_iso_date(base_day + delta);
+        if line.contains(&iso) {
+            line.to_string()
+        } else {
+            format!("{line} [{iso}]")
+        }
+    } else {
+        line.to_string()
+    }
+}
+
 fn group_digits(run: &str) -> String {
     let n = run.len();
     let mut out = String::with_capacity(n + n / 3);
@@ -55,8 +155,6 @@ fn group_digits(run: &str) -> String {
     out
 }
 
-/// Apply comma grouping to eligible digit runs in `text`.
-/// See the module docs for the draft eligibility rules.
 fn group_numbers(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
@@ -85,7 +183,6 @@ fn group_numbers(text: &str) -> String {
                 out.push_str(run);
             }
         } else {
-            // Copy one full char (text may be multi-byte).
             let ch_len = text[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
             out.push_str(&text[i..i + ch_len]);
             i += ch_len;
@@ -94,12 +191,9 @@ fn group_numbers(text: &str) -> String {
     out
 }
 
-/// Normalize statement text for tokenization. `base` is the day
-/// relative date expressions resolve against (normally the ingest day).
+/// Normalize statement text for tokenization.
 pub fn normalize_text(text: &str, base: Day) -> String {
     let half = to_halfwidth(text);
-    // Rewrite every date expression to the canonical form, back to
-    // front so earlier spans stay valid.
     let mut out = half.clone();
     for m in find_dates(&half, base).iter().rev() {
         out.replace_range(m.start..m.end, &canonical_date(m.day));
@@ -122,17 +216,13 @@ mod tests {
     fn long_numbers_are_grouped() {
         assert_eq!(normalize_text("price 12345 yen", 0), "price 12,345 yen");
         assert_eq!(normalize_text("total 1234567", 0), "total 1,234,567");
-        // Full-width digits are converted first, then grouped.
         assert_eq!(normalize_text("１２３４５", 0), "12,345");
     }
 
     #[test]
     fn short_and_special_numbers_untouched() {
-        // Years and short counts stay as they are.
         assert_eq!(normalize_text("in 2026 there were 999", 0), "in 2026 there were 999");
-        // Decimal fractions are not grouped.
         assert_eq!(normalize_text("pi is 3.14159", 0), "pi is 3.14159");
-        // Identifier-like runs are not grouped.
         assert_eq!(normalize_text("id abc12345 end", 0), "id abc12345 end");
     }
 
@@ -161,6 +251,31 @@ mod tests {
         assert_eq!(
             normalize_text("met yesterday", base),
             "met 2026, Dec 8"
+        );
+    }
+
+    #[test]
+    fn additive_relative_dates_preserve_phrasing_and_append_iso() {
+        let base = parse_iso_day("2026-12-14").unwrap();
+        assert_eq!(
+            resolve_relative_date_additive("昨日バグを直した", base),
+            "昨日バグを直した [2026-12-13]"
+        );
+        assert_eq!(
+            resolve_relative_date_additive("明後日にリリース", base),
+            "明後日にリリース [2026-12-16]"
+        );
+        assert_eq!(
+            resolve_relative_date_additive("3日前から動いている", base),
+            "3日前から動いている [2026-12-11]"
+        );
+        assert_eq!(
+            resolve_relative_date_additive("Fixed 5 days ago", base),
+            "Fixed 5 days ago [2026-12-09]"
+        );
+        assert_eq!(
+            resolve_relative_date_additive("Deploy in 2 days", base),
+            "Deploy in 2 days [2026-12-16]"
         );
     }
 }

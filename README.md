@@ -15,7 +15,7 @@
   <img src="https://img.shields.io/badge/Neural%20Weights-0-0ea5e9.svg" alt="Zero Neural Weights" />
   <img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-8b5cf6.svg" alt="MCP JSON-RPC 2.0" />
   <img src="https://img.shields.io/badge/Tokenizer-o200k__base%20%2B%20Pluggable%20BPE-f59e0b.svg" alt="Tokenizer: o200k_base + Pluggable BPE" />
-  <img src="https://img.shields.io/badge/Tests-125%2B%20Passing-16a34a.svg" alt="Tests: 125+ Passing" />
+  <img src="https://img.shields.io/badge/Tests-160%20Passing-16a34a.svg" alt="Tests: 125+ Passing" />
 </p>
 
 ---
@@ -75,6 +75,19 @@ babelea export corpus.bfacts knowledge.bpack --pack wiki
 # Query a .bpack directly with Block-Max WAND
 babelea query-pack knowledge.bpack "Rust memory model" --budget 256 --show-pack
 
+# Auto-tune deterministic packing & attribute-aware U4 gate parameters against a QA JSONL benchmark
+babelea tune knowledge.bpack --queries bench_qa.jsonl --budget 256 -o tuning.json
+
+# Stream batch JSONL queries with self-contained query passthrough, conflict-safe dedup & decoded slots
+babelea pipe knowledge.bpack --budget 256 --gate --dedup --emit-slots --profile tuning.json < queries.jsonl
+
+# Benchmark single-shard or multi-shard FederatedMount throughput & latency percentiles
+babelea bench knowledge.bpack --iters 500 --budget 256 --top-k 32
+
+# Distill raw notes into a 3-layer Neveremem Markdown memory repo with auto-supersession & decay
+babelea mem-ingest ./mem_repo "昨日、本番環境は東京リージョンへ移行した。" --today 2026-12-14
+babelea mem-decay ./mem_repo --today 2027-01-20
+
 # Start the persistent MCP / JSON-RPC 2.0 stdio server with crash-safe WAL & auto-compaction
 babelea serve knowledge.bpack \
   --tombstone knowledge.btomb \
@@ -110,7 +123,9 @@ assert!(pack.total_tokens <= 500);
 | `src/retrieve.rs`, `pack.rs`, `repack.rs`, `serialize.rs` | Surprisal retrieval, bridge expansion, checkpoint repacking, canonical & two-tier KV-cache serialization |
 | `src/code.rs` | Built-in Rust, Python, TypeScript/JS, and Go AST atomizers |
 | `src/tokenizer.rs` | `Tokenizer` trait, `O200kTokenizer`, `PluggableBpeTokenizer` (`.tiktoken` / `cl100k_base`) |
-| `src/serve.rs`, `main.rs` | Zero-dependency MCP / JSON-RPC 2.0 stdio daemon and CLI |
+| `src/neveremem.rs` | 3-layer structural Markdown memory (`core/surface/settled`), zero-LLM write-time `ingest`, supersession & `decay` |
+| `src/tune.rs` | Gradient-free coordinate-descent `BpackTuningProfile` / `MemoryConfig` auto-tuner and `bench` profiler |
+| `src/serve.rs`, `main.rs` | Zero-dependency MCP / JSON-RPC 2.0 stdio daemon and CLI (`pipe`, `sync`, `tune`, `bench`, `mem-*`) |
 
 ## Design Sources
 

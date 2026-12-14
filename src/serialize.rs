@@ -434,6 +434,24 @@ impl SessionPacker {
     }
 }
 
+/// Splits a serialized pack token sequence on `tokenizer.delimiter()` in exact token space
+/// and decodes each fact block independently into non-shared reader slots.
+pub fn split_pack_tokens_into_slots<T: Tokenizer>(
+    tokenizer: &T,
+    packed_tokens: &[TokenId],
+) -> Vec<String> {
+    if packed_tokens.is_empty() {
+        return Vec::new();
+    }
+    let delim = tokenizer.delimiter();
+    packed_tokens
+        .split(|&t| t == delim)
+        .filter(|seg| !seg.is_empty())
+        .map(|seg| tokenizer.decode(seg))
+        .filter(|s| !s.trim().is_empty())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

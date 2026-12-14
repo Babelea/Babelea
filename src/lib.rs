@@ -18,6 +18,7 @@ pub mod federated;
 pub mod index;
 pub mod ingest;
 pub mod memory;
+pub mod neveremem;
 pub mod normalize;
 pub mod overlay;
 pub mod pack;
@@ -30,6 +31,7 @@ pub mod serve;
 pub mod store;
 pub mod text_norm;
 pub mod tokenizer;
+pub mod tune;
 
 use fact::TokenId;
 use index::Index;

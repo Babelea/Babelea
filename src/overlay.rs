@@ -873,6 +873,84 @@ impl OverlayEngine {
         }
     }
 
+    /// Pack hits into an exact token budget while suppressing near-duplicate paraphrases
+    /// via [`crate::text_norm::DedupSignature`] (preserving digit and negation contrasts).
+    pub fn pack_hits_dedup<T: Tokenizer>(
+        &self,
+        tokenizer: &T,
+        hits: &[OverlayHit],
+        budget_tokens: usize,
+        min_score: f64,
+        dedup_threshold: f64,
+        stats: OverlaySearchStats,
+    ) -> OverlayPack {
+        let relevant: Vec<OverlayHit> = hits
+            .iter()
+            .filter(|h| h.anchor_matched || h.score >= min_score)
+            .cloned()
+            .collect();
+
+        if relevant.is_empty() || budget_tokens == 0 {
+            return OverlayPack {
+                hits: Vec::new(),
+                tokens: Vec::new(),
+                text: String::new(),
+                total_tokens: 0,
+                base_hits: 0,
+                delta_hits: 0,
+                gated_empty: true,
+                stats,
+            };
+        }
+
+        let delim = tokenizer.delimiter();
+        let mut selected = Vec::new();
+        let mut out_tokens = Vec::new();
+        let mut base_hits = 0usize;
+        let mut delta_hits = 0usize;
+        let mut seen_tokens: HashSet<Vec<TokenId>> = HashSet::new();
+        let mut dedup_pool: Vec<crate::text_norm::DedupSignature> = Vec::new();
+
+        for hit in relevant {
+            let toks = self.hit_tokens(&hit);
+            if toks.is_empty() || !seen_tokens.insert(toks.clone()) {
+                continue;
+            }
+            let delim_cost = if selected.is_empty() { 0 } else { 1 };
+            if out_tokens.len() + delim_cost + toks.len() > budget_tokens {
+                continue;
+            }
+            let decoded = tokenizer.decode(&toks);
+            let sig = crate::text_norm::DedupSignature::from_text(&decoded);
+            if sig.is_near_duplicate_of(&dedup_pool, dedup_threshold) {
+                continue;
+            }
+            dedup_pool.push(sig);
+            if delim_cost == 1 {
+                out_tokens.push(delim);
+            }
+            out_tokens.extend_from_slice(&toks);
+            match hit.source {
+                OverlaySource::Base { .. } => base_hits += 1,
+                OverlaySource::Delta => delta_hits += 1,
+            }
+            selected.push(hit);
+        }
+
+        let text = tokenizer.decode(&out_tokens);
+        let total_tokens = out_tokens.len();
+        OverlayPack {
+            hits: selected,
+            tokens: out_tokens,
+            text,
+            total_tokens,
+            base_hits,
+            delta_hits,
+            gated_empty: total_tokens == 0,
+            stats,
+        }
+    }
+
     /// Run a deterministic checkpoint repack directly over the 2-layer engine
     /// (`mmap` `.bpack` + live delta + `.btomb`) without rebuilding `Store`.
     pub fn repack<T: Tokenizer>(
