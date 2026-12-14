@@ -310,11 +310,11 @@ impl SessionPacker {
         self
     }
 
-    /// Explicitly pin a fact into the stable KV-cache prefix.
+    /// Explicitly pin a fact into the stable KV-cache prefix (append-only so prior
+    /// cached prefix tokens are never invalidated by mid-prefix insertions).
     pub fn pin_anchor(&mut self, id: crate::fact::FactId) {
         if !self.stable_anchors.contains(&id) && self.stable_anchors.len() < self.max_anchors {
             self.stable_anchors.push(id);
-            self.stable_anchors.sort_unstable();
         }
     }
 
@@ -363,13 +363,16 @@ impl SessionPacker {
             self.stable_anchors.iter().copied().collect();
         let delim = tokenizer.delimiter();
 
-        let mut prefix_ids: Vec<crate::fact::FactId> = packed
-            .facts
+        // Emit pinned/promoted anchors strictly in append-only order so existing
+        // LLM Prefix / KV-Cache entries are never invalidated when new anchors are promoted.
+        let packed_set: std::collections::HashSet<crate::fact::FactId> =
+            packed.facts.iter().copied().collect();
+        let prefix_ids: Vec<crate::fact::FactId> = self
+            .stable_anchors
             .iter()
             .copied()
-            .filter(|id| anchor_set.contains(id))
+            .filter(|id| packed_set.contains(id))
             .collect();
-        prefix_ids.sort_unstable();
 
         let tail_ids: Vec<crate::fact::FactId> = packed
             .facts
@@ -398,7 +401,8 @@ impl SessionPacker {
             }
         }
 
-        let prefix_reused = !prefix_tokens.is_empty() && prefix_tokens == self.last_prefix_tokens;
+        let prefix_reused = !self.last_prefix_tokens.is_empty()
+            && prefix_tokens.starts_with(&self.last_prefix_tokens);
         self.last_prefix_tokens = prefix_tokens.clone();
 
         let mut tokens = Vec::with_capacity(prefix_tokens.len() + tail_tokens.len() + 1);
@@ -417,7 +421,6 @@ impl SessionPacker {
                 && self.stable_anchors.len() < self.max_anchors
             {
                 self.stable_anchors.push(id);
-                self.stable_anchors.sort_unstable();
             }
         }
 

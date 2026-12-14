@@ -144,8 +144,9 @@ impl FederatedMount {
         }
     }
 
-    /// Search across all mounted packs and merge hits with deterministic domain routing.
-    pub fn search<T: Tokenizer>(
+    /// Search across all mounted packs in parallel (via `std::thread::scope` when
+    /// multiple shards are mounted) and merge hits with deterministic domain routing.
+    pub fn search<T: Tokenizer + Sync>(
         &self,
         tokenizer: &T,
         query: &str,
@@ -156,23 +157,58 @@ impl FederatedMount {
             return Vec::new();
         }
         let per_mount_k = top_k.max(16);
-        let mut all_hits: Vec<FederatedHit> = Vec::new();
-
-        for m in &self.mounts {
+        let mut all_hits: Vec<FederatedHit> = if self.mounts.len() <= 1 {
+            let m = &self.mounts[0];
             let mult = Self::domain_multiplier(query, m.domain);
             let (hits, _) = m.engine.search(tokenizer, query, anchors, None, per_mount_k);
-            for h in hits {
-                let toks = m.engine.hit_tokens(&h);
-                let routed_score = h.score * mult;
-                all_hits.push(FederatedHit {
-                    mount_name: m.name.clone(),
-                    domain: m.domain,
-                    hit: h,
-                    routed_score,
-                    tokens: toks,
-                });
-            }
-        }
+            hits.into_iter()
+                .map(|h| {
+                    let toks = m.engine.hit_tokens(&h);
+                    let routed_score = h.score * mult;
+                    FederatedHit {
+                        mount_name: m.name.clone(),
+                        domain: m.domain,
+                        hit: h,
+                        routed_score,
+                        tokens: toks,
+                    }
+                })
+                .collect()
+        } else {
+            std::thread::scope(|s| {
+                let handles: Vec<_> = self
+                    .mounts
+                    .iter()
+                    .map(|m| {
+                        s.spawn(move || {
+                            let mult = Self::domain_multiplier(query, m.domain);
+                            let (hits, _) =
+                                m.engine.search(tokenizer, query, anchors, None, per_mount_k);
+                            hits.into_iter()
+                                .map(|h| {
+                                    let toks = m.engine.hit_tokens(&h);
+                                    let routed_score = h.score * mult;
+                                    FederatedHit {
+                                        mount_name: m.name.clone(),
+                                        domain: m.domain,
+                                        hit: h,
+                                        routed_score,
+                                        tokens: toks,
+                                    }
+                                })
+                                .collect::<Vec<FederatedHit>>()
+                        })
+                    })
+                    .collect();
+                let mut merged = Vec::new();
+                for h in handles {
+                    if let Ok(part) = h.join() {
+                        merged.extend(part);
+                    }
+                }
+                merged
+            })
+        };
 
         all_hits.sort_by(|a, b| {
             b.routed_score
@@ -186,7 +222,7 @@ impl FederatedMount {
     }
 
     /// Search and pack deduplicated hits across all mounted packs within `budget_tokens`.
-    pub fn pack<T: Tokenizer>(
+    pub fn pack<T: Tokenizer + Sync>(
         &self,
         tokenizer: &T,
         query: &str,

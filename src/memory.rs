@@ -1310,7 +1310,8 @@ fn has_temporal_cue(text: &str) -> bool {
 // U1: Zero-Copy Binary Persistence (.bmem) & MappedMemoryPack
 // ============================================================================
 
-const BMEM_MAGIC: [u8; 8] = *b"BMEM\x00\x01\x00\x00";
+const BMEM_MAGIC: [u8; 8] = *b"BMEM\x00\x02\x00\x00";
+const BMEM_HEADER_LEN: usize = 40;
 
 fn bmem_fnv1a(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -1388,8 +1389,10 @@ impl MemoryIndex {
         let mut stems: Vec<&String> = self.postings.keys().collect();
         stems.sort();
         let postings_section_offset = payload.len() as u64;
+        let mut stem_entry_offsets: Vec<u64> = Vec::with_capacity(stems.len());
         put_varint(&mut payload, stems.len() as u64);
         for stem in &stems {
+            stem_entry_offsets.push(payload.len() as u64);
             put_str(&mut payload, stem);
             let list = &self.postings[*stem];
             put_varint(&mut payload, list.len() as u64);
@@ -1416,13 +1419,20 @@ impl MemoryIndex {
             }
         }
 
-        // Assemble 32-byte header + payload
+        // 4. Fixed-width sorted stem offset directory for O(log V) binary search
+        let stem_dir_offset = payload.len() as u64;
+        for off in &stem_entry_offsets {
+            payload.extend_from_slice(&off.to_le_bytes());
+        }
+
+        // Assemble 40-byte header + payload
         let checksum = bmem_fnv1a(&payload);
-        let mut out = Vec::with_capacity(32 + payload.len());
+        let mut out = Vec::with_capacity(BMEM_HEADER_LEN + payload.len());
         out.extend_from_slice(&BMEM_MAGIC);
         out.extend_from_slice(&(self.turns.len() as u32).to_le_bytes());
         out.extend_from_slice(&(stems.len() as u32).to_le_bytes());
         out.extend_from_slice(&postings_section_offset.to_le_bytes());
+        out.extend_from_slice(&stem_dir_offset.to_le_bytes());
         out.extend_from_slice(&checksum.to_le_bytes());
         out.extend_from_slice(&payload);
         out
@@ -1437,14 +1447,14 @@ impl MemoryIndex {
 
     /// Load a `MemoryIndex` from `.bmem` bytes, verifying magic and FNV-1a checksum.
     pub fn from_bytes<T: Tokenizer>(bytes: &[u8], tokenizer: &T) -> std::io::Result<Self> {
-        if bytes.len() < 32 || bytes[..8] != BMEM_MAGIC {
+        if bytes.len() < BMEM_HEADER_LEN || bytes[..8] != BMEM_MAGIC {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "invalid .bmem magic or truncated header",
             ));
         }
-        let expected_crc = u64::from_le_bytes(bytes[24..32].try_into().unwrap());
-        let payload = &bytes[32..];
+        let expected_crc = u64::from_le_bytes(bytes[32..40].try_into().unwrap());
+        let payload = &bytes[BMEM_HEADER_LEN..];
         if bmem_fnv1a(payload) != expected_crc {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -1518,7 +1528,7 @@ pub struct MappedMemoryPack {
     bytes: Vec<u8>,
     num_turns: usize,
     num_stems: usize,
-    postings_offset: usize,
+    stem_dir_offset: usize,
     turn_offsets: Vec<usize>,
 }
 
@@ -1529,7 +1539,7 @@ impl MappedMemoryPack {
     }
 
     pub fn from_bytes(bytes: Vec<u8>) -> std::io::Result<Self> {
-        if bytes.len() < 32 || bytes[..8] != BMEM_MAGIC {
+        if bytes.len() < BMEM_HEADER_LEN || bytes[..8] != BMEM_MAGIC {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "invalid .bmem magic",
@@ -1537,9 +1547,10 @@ impl MappedMemoryPack {
         }
         let num_turns = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
         let num_stems = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
-        let postings_offset = 32 + u64::from_le_bytes(bytes[16..24].try_into().unwrap()) as usize;
-        let expected_crc = u64::from_le_bytes(bytes[24..32].try_into().unwrap());
-        if bmem_fnv1a(&bytes[32..]) != expected_crc {
+        let stem_dir_offset =
+            BMEM_HEADER_LEN + u64::from_le_bytes(bytes[24..32].try_into().unwrap()) as usize;
+        let expected_crc = u64::from_le_bytes(bytes[32..40].try_into().unwrap());
+        if bmem_fnv1a(&bytes[BMEM_HEADER_LEN..]) != expected_crc {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 ".bmem checksum mismatch",
@@ -1547,7 +1558,7 @@ impl MappedMemoryPack {
         }
 
         let mut turn_offsets = Vec::with_capacity(num_turns);
-        let mut pos = 32usize;
+        let mut pos = BMEM_HEADER_LEN;
         let n = get_varint(&bytes, &mut pos)? as usize;
         for _ in 0..n {
             turn_offsets.push(pos);
@@ -1563,9 +1574,35 @@ impl MappedMemoryPack {
             bytes,
             num_turns,
             num_stems,
-            postings_offset,
+            stem_dir_offset,
             turn_offsets,
         })
+    }
+
+    /// O(log V) binary search in the sorted stem offset directory; returns the byte
+    /// offset right after the matched stem string (pointing at `df` varint).
+    fn lookup_stem_postings_offset(&self, target: &str) -> Option<usize> {
+        if self.num_stems == 0 {
+            return None;
+        }
+        let mut lo = 0usize;
+        let mut hi = self.num_stems;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let dir_pos = self.stem_dir_offset + mid * 8;
+            if dir_pos + 8 > self.bytes.len() {
+                return None;
+            }
+            let rel_off = u64::from_le_bytes(self.bytes[dir_pos..dir_pos + 8].try_into().ok()?) as usize;
+            let mut entry_pos = BMEM_HEADER_LEN + rel_off;
+            let stem = get_str(&self.bytes, &mut entry_pos).ok()?;
+            match stem.cmp(target) {
+                std::cmp::Ordering::Equal => return Some(entry_pos),
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+            }
+        }
+        None
     }
 
     pub fn num_turns(&self) -> usize {
@@ -1599,23 +1636,14 @@ impl MappedMemoryPack {
 
         let mut scores: HashMap<usize, f64> = HashMap::new();
         let n_f = self.num_turns as f64;
-        let mut pos = self.postings_offset;
-        let Ok(n_stems) = get_varint(&self.bytes, &mut pos) else {
-            return Vec::new();
-        };
-        for _ in 0..n_stems {
-            let Ok(stem) = get_str(&self.bytes, &mut pos) else {
-                break;
+        for q_stem in &q_stems {
+            let Some(mut pos) = self.lookup_stem_postings_offset(q_stem) else {
+                continue;
             };
             let Ok(df) = get_varint(&self.bytes, &mut pos) else {
-                break;
+                continue;
             };
-            let matched = q_stems.contains(stem);
-            let idf = if matched {
-                ((n_f - df as f64 + 0.5) / (df as f64 + 0.5) + 1.0).ln()
-            } else {
-                0.0
-            };
+            let idf = ((n_f - df as f64 + 0.5) / (df as f64 + 0.5) + 1.0).ln();
             let mut doc = 0usize;
             for _ in 0..df {
                 let Ok(delta) = get_varint(&self.bytes, &mut pos) else {
@@ -1625,10 +1653,8 @@ impl MappedMemoryPack {
                     break;
                 };
                 doc += delta as usize;
-                if matched {
-                    let s = bm25_term_score(tf as f64, 12.0, 12.0, idf, 1.2, 0.5);
-                    *scores.entry(doc).or_insert(0.0) += s;
-                }
+                let s = bm25_term_score(tf as f64, 12.0, 12.0, idf, 1.2, 0.5);
+                *scores.entry(doc).or_insert(0.0) += s;
             }
         }
         let mut ranked: Vec<(usize, f64)> = scores.into_iter().collect();
