@@ -23,6 +23,8 @@
 use crate::fact::{Day, TokenId};
 use crate::normalize::normalize_text;
 use crate::resolve::civil_from_days;
+use crate::text_norm::{bm25_term_score, char_trigrams, is_stopword, light_stem, submodular_marginal_gain};
+pub use crate::text_norm::content_stems;
 use crate::tokenizer::Tokenizer;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -417,8 +419,7 @@ impl MemoryIndex {
                 for &ti in dlist {
                     let tf = *self.turns[ti].stem_tf.get(st).unwrap_or(&0) as f64;
                     let dl = self.turns[ti].stem_len;
-                    base_sc[ti] +=
-                        (*weight) * idf * (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * dl / avgdl));
+                    base_sc[ti] += (*weight) * bm25_term_score(tf, dl, avgdl, idf, k1, b);
                     matched_per_turn.entry(ti).or_default().push(qi);
                 }
             }
@@ -448,7 +449,7 @@ impl MemoryIndex {
                     .map(|&ti| {
                         let tf = *self.turns[ti].stem_tf.get(st).unwrap_or(&0) as f64;
                         let dl = self.turns[ti].stem_len;
-                        let mut fsc = idf * (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * dl / avgdl));
+                        let mut fsc = bm25_term_score(tf, dl, avgdl, idf, k1, b);
                         if single_named_speaker {
                             if self.turns[ti].speaker_stem.as_ref().map(|x| target_speakers.contains(x)).unwrap_or(false) {
                                 fsc *= 1.35;
@@ -958,12 +959,10 @@ impl MemoryIndex {
                     continue;
                 }
 
-                let mut cov = 0.0f64;
-                if let Some(mq) = matched_per_turn.get(&ti) {
-                    for &qi in mq {
-                        cov += term_idfs[qi] * cfg.coverage_gamma.powi(covered[qi] as i32);
-                    }
-                }
+                let cov = matched_per_turn
+                    .get(&ti)
+                    .map(|mq| submodular_marginal_gain(&term_idfs, mq, &covered, cfg.coverage_gamma))
+                    .unwrap_or(0.0);
                 let val = sc + cfg.coverage_weight * cov;
                 if val > best_val {
                     best_val = val;
@@ -1122,15 +1121,6 @@ fn parse_relative_date_window(query: &str, qday: Day) -> Option<(i64, i64, bool)
         return Some((qd - 110, qd, false));
     }
     None
-}
-
-fn char_trigrams(s: &str) -> HashSet<[u8; 3]> {
-    let b = s.as_bytes();
-    let mut out = HashSet::new();
-    for w in b.windows(3) {
-        out.insert([w[0], w[1], w[2]]);
-    }
-    out
 }
 
 fn split_speaker(text: &str) -> (Option<String>, &str) {
@@ -1313,220 +1303,6 @@ fn has_temporal_cue(text: &str) -> bool {
         || low.contains("november")
         || low.contains("december")
         || text.contains("May ")
-}
-
-fn is_stopword(w: &str) -> bool {
-    matches!(
-        w,
-        "a" | "an" | "the" | "is" | "are" | "was" | "were" | "be" | "been" | "being"
-            | "have" | "has" | "had" | "do" | "does" | "did" | "will" | "would" | "could"
-            | "should" | "can" | "may" | "might" | "to" | "of" | "in" | "for" | "on" | "at"
-            | "by" | "with" | "from" | "as" | "into" | "about" | "that" | "this" | "these"
-            | "those" | "it" | "its" | "and" | "or" | "but" | "if" | "so" | "not" | "no"
-            | "yes" | "what" | "when" | "where" | "who" | "whom" | "which" | "why" | "how"
-            | "i" | "you" | "he" | "she" | "we" | "they" | "me" | "him" | "her" | "us"
-            | "them" | "my" | "your" | "his" | "our" | "their" | "there" | "here" | "just"
-            | "very" | "really" | "also" | "too" | "some" | "any" | "all" | "both" | "each"
-            | "get" | "got" | "like" | "know" | "think" | "going" | "went" | "go" | "one"
-            | "two" | "much" | "many" | "more" | "most" | "other" | "out" | "up" | "down"
-            | "over" | "after" | "before" | "then" | "than" | "now" | "well" | "oh" | "hey"
-            | "hi" | "yeah" | "wow" | "thanks" | "thank" | "sure" | "okay" | "ok"
-    )
-}
-
-fn irregular_lemma(w: &str) -> Option<&'static str> {
-    Some(match w {
-        "broke" | "broken" => "break",
-        "bought" => "buy",
-        "ate" | "eaten" => "eat",
-        "saw" | "seen" => "see",
-        "took" | "taken" => "tak",
-        "gave" | "given" => "giv",
-        "made" => "mak",
-        "ran" => "run",
-        "swam" | "swum" => "swim",
-        "wrote" | "written" => "writ",
-        "drove" | "driven" => "driv",
-        "flew" | "flown" => "fly",
-        "found" => "find",
-        "won" => "win",
-        "met" => "meet",
-        "spent" => "spend",
-        "built" => "build",
-        "grew" | "grown" => "grow",
-        "held" => "hold",
-        "kept" => "keep",
-        "left" => "leav",
-        "lost" => "los",
-        "paid" => "pay",
-        "sent" => "send",
-        "sold" => "sell",
-        "taught" => "teach",
-        "wore" | "worn" => "wear",
-        "sang" | "sung" => "sing",
-        "chose" | "chosen" => "choos",
-        "spoke" | "spoken" => "speak",
-        "fell" | "fallen" => "fall",
-        "felt" => "feel",
-        "children" => "child",
-        "mice" => "mous",
-        "teeth" => "tooth",
-        "feet" => "foot",
-        _ => return None,
-    })
-}
-
-fn light_stem(w: &str) -> String {
-    let mut s = w.to_ascii_lowercase();
-    if let Some(lem) = irregular_lemma(&s) {
-        return lem.to_string();
-    }
-    // Pass 1: strip plural -ies/-es/-s so "weddings" -> "wedding" -> "wed".
-    if s.len() >= 5 && s.ends_with("ies") {
-        s.truncate(s.len() - 3);
-        s.push('i');
-    } else if s.len() >= 4 && s.ends_with("es") && !s.ends_with("ss") {
-        s.truncate(s.len() - 2);
-    } else if s.len() >= 4 && s.ends_with('s') && !s.ends_with("ss") && !s.ends_with("us") && !s.ends_with("is") {
-        s.truncate(s.len() - 1);
-    }
-    if let Some(lem) = irregular_lemma(&s) {
-        return lem.to_string();
-    }
-
-    // Pass 2a: inflectional -ied/-ing/-ed first so "volunteering" -> "volunteer" -> "volunte"
-    // matches "volunteer" -> "volunte" cleanly.
-    let mut stripped_doubleable = false;
-    if s.len() >= 5 && s.ends_with("ied") {
-        s.truncate(s.len() - 3);
-        s.push('i');
-    } else if s.len() >= 5 && s.ends_with("ing") {
-        s.truncate(s.len() - 3);
-        stripped_doubleable = true;
-    } else if s.len() >= 4 && s.ends_with("ed") {
-        s.truncate(s.len() - 2);
-        stripped_doubleable = true;
-    }
-
-    // Pass 2b: derivational suffixes.
-    for (suf, rep, min_len, doubleable) in [
-        ("ational", "ate", 9, false),
-        ("tional", "tion", 8, false),
-        ("ization", "ize", 9, false),
-        ("fulness", "ful", 9, false),
-        ("iveness", "ive", 9, false),
-        ("ousness", "ous", 9, false),
-        ("ologist", "olog", 9, false),
-        ("ology", "olog", 7, false),
-        ("grapher", "graph", 9, false),
-        ("graphy", "graph", 8, false),
-        ("ically", "ic", 8, false),
-        ("ement", "", 7, false),
-        ("ation", "", 7, false),
-        ("ition", "", 7, false),
-        ("hood", "", 7, false),
-        ("ship", "", 7, false),
-        ("ment", "", 6, false),
-        ("ness", "", 6, false),
-        ("able", "", 6, false),
-        ("ible", "", 6, false),
-        ("ance", "", 6, false),
-        ("ence", "", 6, false),
-        ("ical", "", 6, false),
-        ("ious", "", 6, false),
-        ("tion", "", 6, false),
-        ("sion", "", 6, false),
-        ("ist", "", 5, false),
-        ("ism", "", 5, false),
-        ("ity", "", 5, false),
-        ("ive", "", 5, false),
-        ("ous", "", 5, false),
-        ("ly", "", 5, false),
-        ("er", "", 5, true),
-        ("or", "", 5, false),
-        ("al", "", 5, false),
-        ("ic", "", 5, false),
-    ] {
-        if s.len() >= min_len && s.ends_with(suf) {
-            s.truncate(s.len() - suf.len());
-            s.push_str(rep);
-            if doubleable {
-                stripped_doubleable = true;
-            }
-            break;
-        }
-    }
-
-    // Pass 3: collapse doubled final consonant after -ing/-ed/-er (jogg -> jog, wedd -> wed, runn -> run).
-    if stripped_doubleable && s.len() >= 4 {
-        let b = s.as_bytes();
-        let last = b[b.len() - 1];
-        if last == b[b.len() - 2]
-            && matches!(last, b'b' | b'd' | b'f' | b'g' | b'm' | b'n' | b'p' | b'r' | b't')
-        {
-            s.pop();
-        }
-    }
-
-    // Pass 4: strip trailing silent -e and normalize trailing -y -> -i (Porter 1c).
-    if s.len() >= 4 && s.ends_with('e') && !s.ends_with("ee") && !s.ends_with("oe") && !s.ends_with("ye") {
-        s.pop();
-    }
-    if s.len() >= 4 && s.ends_with('y') {
-        s.pop();
-        s.push('i');
-    }
-
-    s
-}
-
-pub fn content_stems(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for raw in text.split_whitespace() {
-        let trimmed = raw.trim_matches(|c: char| !c.is_alphanumeric());
-        if trimmed.len() < 2 {
-            continue;
-        }
-        if trimmed.contains('-') {
-            let joined: String = trimmed
-                .chars()
-                .filter(|c| c.is_alphanumeric())
-                .map(|c| c.to_ascii_lowercase())
-                .collect();
-            if joined.len() >= 3 && !is_stopword(&joined) {
-                out.push(light_stem(&joined));
-            }
-        }
-        for tok in trimmed.split(|c: char| !c.is_alphanumeric()) {
-            if tok.is_empty() {
-                continue;
-            }
-            if tok.is_ascii() {
-                if tok.len() < 2 {
-                    continue;
-                }
-                let low = tok.to_ascii_lowercase();
-                if !is_stopword(&low) {
-                    out.push(light_stem(&low));
-                }
-            } else {
-                // Non-ASCII / CJK scripts: emit overlapping character bigrams (and unigram if len==1)
-                // so Japanese/Chinese/Korean logs work without an external segmenter.
-                let chars: Vec<char> = tok.chars().flat_map(|c| c.to_lowercase()).collect();
-                if chars.len() == 1 {
-                    out.push(chars[0].to_string());
-                } else {
-                    for w in chars.windows(2) {
-                        let mut bg = String::with_capacity(8);
-                        bg.push(w[0]);
-                        bg.push(w[1]);
-                        out.push(bg);
-                    }
-                }
-            }
-        }
-    }
-    out
 }
 
 #[cfg(test)]

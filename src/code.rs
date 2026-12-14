@@ -1697,6 +1697,194 @@ pub fn atomize_rust(files: &[(String, String)], opts: CodeFactOptions) -> CodeFa
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// Built-in zero-dependency multi-language AST atomizers (Python, TS/JS, Go)
+// ---------------------------------------------------------------------------
+
+fn make_raw_code_fact(file: &str, statement: String) -> RawFact {
+    let len = statement.len();
+    RawFact {
+        statement,
+        source_span: (0, len),
+        aliases: Vec::new(),
+        title: Some(file.to_string()),
+    }
+}
+
+/// Lightweight zero-dependency Python AST atomizer (classes, defs, async defs, imports).
+pub fn atomize_python(files: &[(String, String)]) -> Vec<RawFact> {
+    let mut facts = Vec::new();
+    for (file, src) in files {
+        let mut current_class: Option<(usize, String)> = None;
+        for line in src.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let indent = line.len() - line.trim_start().len();
+            if let Some((c_indent, _)) = &current_class {
+                if indent <= *c_indent && !trimmed.starts_with('@') {
+                    current_class = None;
+                }
+            }
+            if let Some(rest) = trimmed.strip_prefix("class ") {
+                let name = rest
+                    .split(|c: char| c == '(' || c == ':' || c.is_whitespace())
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                if !name.is_empty() {
+                    let sig = trimmed.trim_end_matches(':');
+                    facts.push(make_raw_code_fact(
+                        file,
+                        format!("{file} defines Python {sig}."),
+                    ));
+                    current_class = Some((indent, name.to_string()));
+                }
+            } else if let Some(rest) = trimmed
+                .strip_prefix("async def ")
+                .or_else(|| trimmed.strip_prefix("def "))
+            {
+                let name = rest
+                    .split(|c: char| c == '(' || c.is_whitespace())
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                if !name.is_empty() {
+                    let sig = trimmed.trim_end_matches(':');
+                    let stmt = match &current_class {
+                        Some((_, cls)) => {
+                            format!("{file} defines method {cls}.{name} ({sig}).")
+                        }
+                        None => format!("{file} defines Python function {name} ({sig})."),
+                    };
+                    facts.push(make_raw_code_fact(file, stmt));
+                }
+            } else if trimmed.starts_with("from ") || trimmed.starts_with("import ") {
+                facts.push(make_raw_code_fact(
+                    file,
+                    format!("{file} imports `{trimmed}`."),
+                ));
+            }
+        }
+    }
+    facts
+}
+
+/// Lightweight zero-dependency TypeScript / JavaScript AST atomizer.
+pub fn atomize_typescript(files: &[(String, String)]) -> Vec<RawFact> {
+    let mut facts = Vec::new();
+    for (file, src) in files {
+        for line in src.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with('*') {
+                continue;
+            }
+            let core = trimmed
+                .strip_prefix("export default ")
+                .or_else(|| trimmed.strip_prefix("export "))
+                .unwrap_or(trimmed);
+            let core = core.strip_prefix("async ").unwrap_or(core);
+            if let Some(rest) = core.strip_prefix("function ") {
+                let name = rest
+                    .split(|c: char| c == '(' || c == '<' || c.is_whitespace())
+                    .next()
+                    .unwrap_or("");
+                if !name.is_empty() {
+                    let sig = trimmed.trim_end_matches('{').trim();
+                    facts.push(make_raw_code_fact(
+                        file,
+                        format!("{file} defines TS/JS function {name} ({sig})."),
+                    ));
+                }
+            } else if let Some(rest) = core
+                .strip_prefix("class ")
+                .or_else(|| core.strip_prefix("interface "))
+                .or_else(|| core.strip_prefix("type "))
+            {
+                let name = rest
+                    .split(|c: char| c == '<' || c == '{' || c == '=' || c.is_whitespace())
+                    .next()
+                    .unwrap_or("");
+                if !name.is_empty() {
+                    let sig = trimmed.trim_end_matches('{').trim();
+                    facts.push(make_raw_code_fact(
+                        file,
+                        format!("{file} defines TS/JS symbol {name} ({sig})."),
+                    ));
+                }
+            } else if trimmed.starts_with("import ") {
+                facts.push(make_raw_code_fact(
+                    file,
+                    format!("{file} imports `{trimmed}`."),
+                ));
+            }
+        }
+    }
+    facts
+}
+
+/// Lightweight zero-dependency Go AST atomizer (structs, interfaces, funcs, methods).
+pub fn atomize_go(files: &[(String, String)]) -> Vec<RawFact> {
+    let mut facts = Vec::new();
+    for (file, src) in files {
+        for line in src.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with("//") {
+                continue;
+            }
+            if let Some(rest) = trimmed.strip_prefix("func ") {
+                let sig = trimmed.trim_end_matches('{').trim();
+                let name = if rest.starts_with('(') {
+                    rest.split(')')
+                        .nth(1)
+                        .unwrap_or("")
+                        .trim()
+                        .split(|c: char| c == '(' || c == '[' || c.is_whitespace())
+                        .next()
+                        .unwrap_or("")
+                } else {
+                    rest.split(|c: char| c == '(' || c == '[' || c.is_whitespace())
+                        .next()
+                        .unwrap_or("")
+                };
+                if !name.is_empty() {
+                    facts.push(make_raw_code_fact(
+                        file,
+                        format!("{file} defines Go func {name} ({sig})."),
+                    ));
+                }
+            } else if let Some(rest) = trimmed.strip_prefix("type ") {
+                let name = rest.split_whitespace().next().unwrap_or("");
+                if !name.is_empty() {
+                    let sig = trimmed.trim_end_matches('{').trim();
+                    facts.push(make_raw_code_fact(
+                        file,
+                        format!("{file} defines Go type {name} ({sig})."),
+                    ));
+                }
+            }
+        }
+    }
+    facts
+}
+
+/// Dispatch source atomization automatically by file extension (`.rs`, `.py`, `.ts`, `.tsx`, `.js`, `.go`).
+pub fn atomize_source_auto(file: &str, src: &str) -> Vec<RawFact> {
+    if file.ends_with(".rs") {
+        atomize_rust(&[(file.to_string(), src.to_string())], CodeFactOptions::default()).raws
+    } else if file.ends_with(".py") {
+        atomize_python(&[(file.to_string(), src.to_string())])
+    } else if file.ends_with(".ts") || file.ends_with(".tsx") || file.ends_with(".js") || file.ends_with(".jsx") {
+        atomize_typescript(&[(file.to_string(), src.to_string())])
+    } else if file.ends_with(".go") {
+        atomize_go(&[(file.to_string(), src.to_string())])
+    } else {
+        Vec::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1876,5 +2064,23 @@ mod tests {
             !stmts.iter().any(|s| s.contains("calls B::new")),
             "{stmts:?}"
         );
+    }
+
+    #[test]
+    fn multilang_ast_atomizers_extract_python_ts_and_go_symbols() {
+        let py = "import os\nclass Cache:\n    def get_item(self, key):\n        return key\nasync def fetch():\n    pass\n";
+        let py_facts = atomize_source_auto("cache.py", py);
+        assert!(py_facts.iter().any(|f| f.statement.contains("Cache.get_item")));
+        assert!(py_facts.iter().any(|f| f.statement.contains("fetch")));
+
+        let ts = "export interface User { id: string }\nexport async function loadUser(id: string) {}\n";
+        let ts_facts = atomize_source_auto("user.ts", ts);
+        assert!(ts_facts.iter().any(|f| f.statement.contains("User")));
+        assert!(ts_facts.iter().any(|f| f.statement.contains("loadUser")));
+
+        let go = "type Router struct {}\nfunc (r *Router) ServeHTTP(w int) {}\n";
+        let go_facts = atomize_source_auto("router.go", go);
+        assert!(go_facts.iter().any(|f| f.statement.contains("Router")));
+        assert!(go_facts.iter().any(|f| f.statement.contains("ServeHTTP")));
     }
 }

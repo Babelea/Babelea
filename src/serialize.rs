@@ -147,3 +147,39 @@ pub fn serialize_with_titles<T: Tokenizer>(
     }
     out
 }
+
+/// Two-tier KV-cache-friendly canonical serialization (E4):
+/// places `stable_anchors` first in deterministic `FactId` ascending order
+/// (maximizing LLM Prefix / KV-cache reuse across turns), followed by the
+/// remaining dynamic query-specific facts in pack order.
+pub fn serialize_two_tier(
+    store: &Store,
+    pack: &Pack,
+    stable_anchors: &std::collections::HashSet<crate::fact::FactId>,
+    delimiter: TokenId,
+) -> Vec<TokenId> {
+    let mut stable: Vec<crate::fact::FactId> = pack
+        .facts
+        .iter()
+        .copied()
+        .filter(|id| stable_anchors.contains(id))
+        .collect();
+    stable.sort_unstable();
+    let dynamic: Vec<crate::fact::FactId> = pack
+        .facts
+        .iter()
+        .copied()
+        .filter(|id| !stable_anchors.contains(id))
+        .collect();
+
+    let mut out = Vec::with_capacity(pack.total_tokens);
+    for id in stable.into_iter().chain(dynamic) {
+        if let Some(fact) = store.get(id) {
+            if !out.is_empty() {
+                out.push(delimiter);
+            }
+            out.extend_from_slice(&fact.block.tokens);
+        }
+    }
+    out
+}

@@ -255,12 +255,26 @@ fn query_pack<T: Tokenizer>(
 }
 
 
-fn serve_pack<T: Tokenizer>(tok: &T, pack_path: &str, tomb_path: Option<&str>) {
-    let mut engine = OverlayEngine::open(Path::new(pack_path), tomb_path.map(Path::new))
-        .unwrap_or_else(|e| {
-            eprintln!("cannot open {pack_path}: {e}");
-            std::process::exit(1);
-        });
+fn serve_pack<T: Tokenizer>(
+    tok: &T,
+    pack_path: &str,
+    tomb_path: Option<&str>,
+    wal_path: Option<&str>,
+    auto_compact: Option<usize>,
+) {
+    let mut engine = OverlayEngine::open_with_wal(
+        Path::new(pack_path),
+        tomb_path.map(Path::new),
+        wal_path.map(Path::new),
+        tok,
+    )
+    .unwrap_or_else(|e| {
+        eprintln!("cannot open {pack_path}: {e}");
+        std::process::exit(1);
+    });
+    if let Some(threshold) = auto_compact {
+        engine.set_auto_compact(threshold, Path::new(pack_path).to_path_buf());
+    }
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     if let Err(e) = serve_stdio(&mut engine, tok, stdin.lock(), stdout.lock()) {
@@ -393,20 +407,28 @@ fn main() {
             }
             let pack_path = args[1].clone();
             let mut tomb: Option<String> = None;
+            let mut wal: Option<String> = None;
+            let mut auto_compact: Option<usize> = None;
             let mut i = 2;
             while i < args.len() {
                 if args[i] == "--tombstone" && i + 1 < args.len() {
                     tomb = Some(args[i + 1].clone());
+                    i += 2;
+                } else if args[i] == "--wal" && i + 1 < args.len() {
+                    wal = Some(args[i + 1].clone());
+                    i += 2;
+                } else if args[i] == "--auto-compact" && i + 1 < args.len() {
+                    auto_compact = Some(args[i + 1].parse().unwrap_or_else(|_| usage()));
                     i += 2;
                 } else {
                     usage();
                 }
             }
             match O200kTokenizer::try_new() {
-                Some(tok) => serve_pack(&tok, &pack_path, tomb.as_deref()),
+                Some(tok) => serve_pack(&tok, &pack_path, tomb.as_deref(), wal.as_deref(), auto_compact),
                 None => {
                     eprintln!("warning: o200k_base failed to load; falling back to NaiveTokenizer");
-                    serve_pack(&NaiveTokenizer, &pack_path, tomb.as_deref());
+                    serve_pack(&NaiveTokenizer, &pack_path, tomb.as_deref(), wal.as_deref(), auto_compact);
                 }
             }
         }

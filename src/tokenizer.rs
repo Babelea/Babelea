@@ -157,6 +157,149 @@ impl Tokenizer for NaiveTokenizer {
     }
 }
 
+
+/// Pluggable BPE tokenizer supporting any `.tiktoken`-format vocabulary file
+/// (e.g., Qwen, Llama-3, cl100k_base, or custom domain BPE tables) with zero
+/// extra crate dependencies (B5).
+pub struct PluggableBpeTokenizer {
+    id_str: String,
+    bpe: tiktoken_rs::CoreBPE,
+    delim: TokenId,
+}
+
+impl PluggableBpeTokenizer {
+    /// Convenience constructor for OpenAI's `cl100k_base` BPE vocabulary.
+    pub fn cl100k_base() -> Result<Self, String> {
+        let bpe = tiktoken_rs::cl100k_base().map_err(|e| e.to_string())?;
+        Ok(Self {
+            id_str: "cl100k_base:tiktoken-rs".to_string(),
+            bpe,
+            delim: 100257, // <|endoftext|>
+        })
+    }
+
+    /// Load a `.tiktoken`-formatted vocabulary string (`<base64_token> <rank>` per line).
+    /// `delimiter_token` is registered as a dedicated special token at `max_rank + 1`.
+    pub fn from_tiktoken_str(
+        id: impl Into<String>,
+        contents: &str,
+        delimiter_token: &str,
+        pattern: &str,
+    ) -> Result<Self, String> {
+        let mut encoder = std::collections::HashMap::new();
+        let mut max_rank: tiktoken_rs::Rank = 0;
+        for (lineno, line) in contents.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let mut parts = trimmed.split_whitespace();
+            let b64 = parts
+                .next()
+                .ok_or_else(|| format!("line {}: missing base64 token", lineno + 1))?;
+            let rank_str = parts
+                .next()
+                .ok_or_else(|| format!("line {}: missing rank", lineno + 1))?;
+            let bytes = decode_base64(b64)
+                .ok_or_else(|| format!("line {}: invalid base64", lineno + 1))?;
+            let rank: tiktoken_rs::Rank = rank_str
+                .parse()
+                .map_err(|_| format!("line {}: invalid rank '{rank_str}'", lineno + 1))?;
+            if rank >= max_rank {
+                max_rank = rank + 1;
+            }
+            encoder.insert(bytes, rank);
+        }
+        if encoder.is_empty() {
+            return Err("empty .tiktoken vocabulary".to_string());
+        }
+        let mut special = std::collections::HashMap::new();
+        special.insert(delimiter_token.to_string(), max_rank);
+        let bpe = tiktoken_rs::CoreBPE::new(encoder.into_iter().collect(), special.into_iter().collect(), pattern)
+            .map_err(|e| format!("CoreBPE::new failed: {e}"))?;
+        Ok(Self {
+            id_str: id.into(),
+            bpe,
+            delim: max_rank as TokenId,
+        })
+    }
+
+    /// Load a `.tiktoken` vocabulary file from disk.
+    pub fn from_tiktoken_file(
+        id: impl Into<String>,
+        path: &std::path::Path,
+        delimiter_token: &str,
+        pattern: &str,
+    ) -> Result<Self, String> {
+        let contents = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        Self::from_tiktoken_str(id, &contents, delimiter_token, pattern)
+    }
+}
+
+impl Tokenizer for PluggableBpeTokenizer {
+    fn id(&self) -> &str {
+        &self.id_str
+    }
+
+    fn encode_fact(&self, text: &str) -> TokenBlock {
+        TokenBlock {
+            tokens: self.encode_text(text),
+        }
+    }
+
+    fn encode_text(&self, text: &str) -> Vec<TokenId> {
+        self.bpe
+            .encode_ordinary(text)
+            .into_iter()
+            .map(|t| t as TokenId)
+            .collect()
+    }
+
+    fn decode(&self, tokens: &[TokenId]) -> String {
+        let ranks: Vec<tiktoken_rs::Rank> = tokens.iter().map(|&t| t as tiktoken_rs::Rank).collect();
+        self.bpe
+            .decode(ranks)
+            .unwrap_or_else(|_| format!("<decode-error:{}>", tokens.len()))
+    }
+
+    fn delimiter(&self) -> TokenId {
+        self.delim
+    }
+}
+
+fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    let mut vals = Vec::with_capacity(input.len());
+    for b in input.bytes() {
+        match b {
+            b'A'..=b'Z' => vals.push(b - b'A'),
+            b'a'..=b'z' => vals.push(b - b'a' + 26),
+            b'0'..=b'9' => vals.push(b - b'0' + 52),
+            b'+' => vals.push(62),
+            b'/' => vals.push(63),
+            b'=' => break,
+            b' ' | b'\t' | b'\r' | b'\n' => continue,
+            _ => return None,
+        }
+    }
+    let mut out = Vec::with_capacity(vals.len() * 3 / 4);
+    let mut i = 0;
+    while i + 1 < vals.len() {
+        let a = vals[i];
+        let b = vals[i + 1];
+        out.push((a << 2) | (b >> 4));
+        if i + 2 < vals.len() {
+            let c = vals[i + 2];
+            out.push((b << 4) | (c >> 2));
+            if i + 3 < vals.len() {
+                let d = vals[i + 3];
+                out.push((c << 6) | d);
+            }
+        }
+        i += 4;
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,5 +365,55 @@ mod tests {
         assert_eq!(tok.delimiter(), 0);
         let block = tok.encode_fact("some fact text here");
         assert!(!block.tokens.contains(&tok.delimiter()));
+    }
+
+    #[test]
+    fn pluggable_bpe_loads_cl100k_and_custom_tiktoken_vocab() {
+        let cl = PluggableBpeTokenizer::cl100k_base().unwrap();
+        let toks = cl.encode_text("Babelea token-space pack");
+        assert!(!toks.is_empty());
+        assert_eq!(cl.decode(&toks), "Babelea token-space pack");
+        assert!(!toks.contains(&cl.delimiter()));
+
+        // Minimal custom .tiktoken vocab (single ASCII bytes 'a'..'z' + space + 'ab' merge).
+        let mut vocab = String::new();
+        let b64_chars = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let b64_enc = |bytes: &[u8]| -> String {
+            let mut s = String::new();
+            let mut i = 0;
+            while i < bytes.len() {
+                let b0 = bytes[i];
+                let b1 = if i + 1 < bytes.len() { bytes[i + 1] } else { 0 };
+                let b2 = if i + 2 < bytes.len() { bytes[i + 2] } else { 0 };
+                s.push(b64_chars[(b0 >> 2) as usize] as char);
+                s.push(b64_chars[(((b0 & 3) << 4) | (b1 >> 4)) as usize] as char);
+                if i + 1 < bytes.len() {
+                    s.push(b64_chars[(((b1 & 0xf) << 2) | (b2 >> 6)) as usize] as char);
+                } else {
+                    s.push('=');
+                }
+                if i + 2 < bytes.len() {
+                    s.push(b64_chars[(b2 & 0x3f) as usize] as char);
+                } else {
+                    s.push('=');
+                }
+                i += 3;
+            }
+            s
+        };
+        for byte in 0u8..=127u8 {
+            vocab.push_str(&format!("{} {}\n", b64_enc(&[byte]), byte));
+        }
+        vocab.push_str(&format!("{} 128\n", b64_enc(b"ab")));
+        let custom = PluggableBpeTokenizer::from_tiktoken_str(
+            "custom-mini:1",
+            &vocab,
+            "<|sep|>",
+            r"\S+|\s+",
+        )
+        .unwrap();
+        let enc = custom.encode_text("ab c");
+        assert_eq!(custom.decode(&enc), "ab c");
+        assert!(enc.contains(&128));
     }
 }

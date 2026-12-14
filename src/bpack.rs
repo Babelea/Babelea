@@ -367,6 +367,13 @@ fn mmap_readonly(path: &Path) -> io::Result<Backing> {
     if ptr == (!0usize as *mut u8) {
         return Err(io::Error::last_os_error());
     }
+    // Advise random access (MADV_RANDOM = 1 on Linux/macOS) for Block-Max WAND jumps.
+    extern "C" {
+        fn madvise(addr: *mut u8, length: usize, advice: i32) -> i32;
+    }
+    unsafe {
+        let _ = madvise(ptr, len, 1);
+    }
     Ok(Backing::Mmap { ptr, len })
 }
 
@@ -1105,6 +1112,43 @@ impl Bpack {
             return None;
         }
         Some(decode_fact_meta(&sec[off..off + 56]))
+    }
+
+    /// Zero-allocation read of a fact's `TokenBlock` into a reusable buffer (B4).
+    pub fn fact_tokens_into(&self, dense_id: u32, out: &mut Vec<TokenId>) {
+        out.clear();
+        let Some(meta) = self.fact_meta(dense_id) else {
+            return;
+        };
+        let arena = self.section_slice(TAG_TOKEN_ARENA);
+        let start = (meta.block_off as usize) * 4;
+        let count = meta.block_len as usize;
+        let end = start + count * 4;
+        if end > arena.len() {
+            return;
+        }
+        out.reserve(count);
+        for chunk in arena[start..end].chunks_exact(4) {
+            out.push(u32::from_le_bytes(chunk.try_into().unwrap()));
+        }
+    }
+
+    /// Return the verbatim byte span `(start, end)` stored in `FactMeta` (E4).
+    pub fn fact_span(&self, dense_id: u32) -> Option<(usize, usize)> {
+        let meta = self.fact_meta(dense_id)?;
+        let s = meta.span_start as usize;
+        let e = meta.span_end as usize;
+        if e > s { Some((s, e)) } else { None }
+    }
+
+    /// Extract the exact verbatim slice from `source_text` using `FactMeta`'s byte span (E4).
+    pub fn verbatim_excerpt<'a>(&self, dense_id: u32, source_text: &'a str) -> Option<&'a str> {
+        let (s, e) = self.fact_span(dense_id)?;
+        if e <= source_text.len() && source_text.is_char_boundary(s) && source_text.is_char_boundary(e) {
+            Some(&source_text[s..e])
+        } else {
+            None
+        }
     }
 
     /// Read a fact's `TokenBlock` directly from `TokenArena`.

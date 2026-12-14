@@ -11,6 +11,7 @@
 //! - Direct RPC shortcuts: `babelea/query`, `babelea/repack`,
 //!   `babelea/upsert`, `babelea/tombstone`, `babelea/compact`, `babelea/stats`
 
+use crate::memory::MemoryConfig;
 use crate::overlay::{OverlayEngine, OverlaySource};
 use crate::repack::{Checkpoint, RepackRequest};
 use crate::tokenizer::Tokenizer;
@@ -460,8 +461,42 @@ fn tools_list_result() -> JsonVal {
                 &["out_path"],
             ),
             tool_schema(
+                "babelea_memory_append",
+                "Append a conversational turn into the resident episodic MemoryIndex (persisted to .bwal if attached).",
+                vec![
+                    ("session_id", "string", "Conversation session identifier."),
+                    ("turn_id", "string", "Unique turn identifier."),
+                    ("day", "integer", "Unix day number (default 0)."),
+                    ("text", "string", "Turn text (optional 'Speaker: body' prefix)."),
+                ],
+                &["session_id", "turn_id", "text"],
+            ),
+            tool_schema(
+                "babelea_memory_pack",
+                "Retrieve and pack conversational memory turns within an exact token budget.",
+                vec![
+                    ("query", "string", "Query text."),
+                    ("query_day", "integer", "Optional Unix day anchor for relative dates."),
+                    ("budget_tokens", "integer", "Exact token budget (default 500)."),
+                    ("max_excerpt_tokens", "integer", "Max tokens per turn excerpt (default 8)."),
+                ],
+                &["query"],
+            ),
+            tool_schema(
+                "babelea_hybrid_pack",
+                "Unified semantic (.bpack + delta) + episodic (MemoryIndex) pack within one exact token budget.",
+                vec![
+                    ("query", "string", "Query text."),
+                    ("query_day", "integer", "Optional Unix day anchor."),
+                    ("budget_tokens", "integer", "Total token budget (default 500)."),
+                    ("memory_ratio", "number", "Fraction of budget allocated to episodic memory (0.0..1.0, default 0.5)."),
+                    ("facet", "string", "Optional pack/facet name filter."),
+                ],
+                &["query"],
+            ),
+            tool_schema(
                 "babelea_stats",
-                "Return base/delta/tombstone fact counts for the resident 2-layer engine.",
+                "Return base/delta/tombstone/memory counts for the resident engine.",
                 vec![],
                 &[],
             ),
@@ -581,13 +616,25 @@ fn dispatch_tool<T: Tokenizer>(
                 .unwrap_or("live");
             let title = args.get("title").and_then(JsonVal::as_str);
             let supersede_id = args.get("supersede_fact_id").and_then(JsonVal::as_u64);
-            let ids = engine
-                .upsert_fact(tokenizer, text, pack, title, Vec::new(), supersede_id)
-                .map_err(|e| e.to_string())?;
+            let auto_super = matches!(args.get("auto_supersede"), Some(JsonVal::Bool(true)));
+            let (ids, auto_superseded) = if auto_super && supersede_id.is_none() {
+                engine
+                    .upsert_fact_auto_supersede(tokenizer, text, pack, title, Vec::new())
+                    .map_err(|e| e.to_string())?
+            } else {
+                let ids = engine
+                    .upsert_fact(tokenizer, text, pack, title, Vec::new(), supersede_id)
+                    .map_err(|e| e.to_string())?;
+                (ids, Vec::new())
+            };
             Ok(obj(vec![
                 (
                     "fact_ids",
-                    JsonVal::Arr(ids.into_iter().map(|id| JsonVal::UInt(id)).collect()),
+                    JsonVal::Arr(ids.into_iter().map(JsonVal::UInt).collect()),
+                ),
+                (
+                    "superseded_ids",
+                    JsonVal::Arr(auto_superseded.into_iter().map(JsonVal::UInt).collect()),
                 ),
                 ("delta_facts", JsonVal::Num(engine.stats().delta_facts as f64)),
             ]))
@@ -621,6 +668,94 @@ fn dispatch_tool<T: Tokenizer>(
                 ("base_dead", JsonVal::Num(st.base_dead as f64)),
             ]))
         }
+        "babelea_memory_append" | "babelea/memory_append" => {
+            let session_id = args
+                .get("session_id")
+                .and_then(JsonVal::as_str)
+                .ok_or_else(|| "missing required string 'session_id'".to_string())?;
+            let turn_id = args
+                .get("turn_id")
+                .and_then(JsonVal::as_str)
+                .ok_or_else(|| "missing required string 'turn_id'".to_string())?;
+            let text = args
+                .get("text")
+                .and_then(JsonVal::as_str)
+                .ok_or_else(|| "missing required string 'text'".to_string())?;
+            let day = args.get("day").and_then(JsonVal::as_u64).unwrap_or(0) as i64;
+            let idx = engine
+                .append_memory_turn(tokenizer, session_id, turn_id, day, text)
+                .map_err(|e| e.to_string())?;
+            Ok(obj(vec![
+                ("turn_index", JsonVal::Num(idx as f64)),
+                ("memory_turns", JsonVal::Num(engine.stats().memory_turns as f64)),
+            ]))
+        }
+        "babelea_memory_pack" | "babelea/memory_pack" => {
+            let query = args
+                .get("query")
+                .and_then(JsonVal::as_str)
+                .ok_or_else(|| "missing required string 'query'".to_string())?;
+            let query_day = args.get("query_day").and_then(JsonVal::as_u64).map(|d| d as i64);
+            let mut cfg = MemoryConfig::default();
+            if let Some(b) = args.get("budget_tokens").and_then(JsonVal::as_usize) {
+                cfg.budget_tokens = b;
+            }
+            if let Some(m) = args.get("max_excerpt_tokens").and_then(JsonVal::as_usize) {
+                cfg.max_excerpt_tokens = m;
+            }
+            let pack = engine.memory_pack(tokenizer, query, query_day, &cfg);
+            let hits_json: Vec<JsonVal> = pack
+                .hits
+                .iter()
+                .map(|h| {
+                    obj(vec![
+                        ("session_id", JsonVal::Str(h.session_id.clone())),
+                        ("turn_id", JsonVal::Str(h.turn_id.clone())),
+                        ("score", JsonVal::Num((h.score * 1000.0).round() / 1000.0)),
+                    ])
+                })
+                .collect();
+            Ok(obj(vec![
+                ("pack_text", JsonVal::Str(tokenizer.decode(&pack.tokens))),
+                ("total_tokens", JsonVal::Num(pack.total_tokens as f64)),
+                ("hits", JsonVal::Arr(hits_json)),
+            ]))
+        }
+        "babelea_hybrid_pack" | "babelea/hybrid_pack" => {
+            let query = args
+                .get("query")
+                .and_then(JsonVal::as_str)
+                .ok_or_else(|| "missing required string 'query'".to_string())?;
+            let query_day = args.get("query_day").and_then(JsonVal::as_u64).map(|d| d as i64);
+            let budget = args.get("budget_tokens").and_then(JsonVal::as_usize).unwrap_or(500);
+            let memory_ratio = match args.get("memory_ratio") {
+                Some(JsonVal::Num(n)) => *n,
+                Some(JsonVal::UInt(u)) => *u as f64,
+                _ => 0.5,
+            };
+            let facet_mask = args
+                .get("facet")
+                .and_then(JsonVal::as_str)
+                .and_then(|f| engine.facet_mask_for_pack(f));
+            let anchors = str_list(args.get("anchors"));
+            let hp = engine.hybrid_pack(
+                tokenizer,
+                query,
+                query_day,
+                &anchors,
+                facet_mask,
+                budget,
+                memory_ratio,
+            );
+            Ok(obj(vec![
+                ("pack_text", JsonVal::Str(hp.text)),
+                ("total_tokens", JsonVal::Num(hp.total_tokens as f64)),
+                ("knowledge_tokens", JsonVal::Num(hp.knowledge_pack.total_tokens as f64)),
+                ("memory_tokens", JsonVal::Num(hp.memory_pack.total_tokens as f64)),
+                ("knowledge_hits", JsonVal::Num(hp.knowledge_pack.hits.len() as f64)),
+                ("memory_hits", JsonVal::Num(hp.memory_pack.hits.len() as f64)),
+            ]))
+        }
         "babelea_stats" | "babelea/stats" => {
             let st = engine.stats();
             Ok(obj(vec![
@@ -629,6 +764,7 @@ fn dispatch_tool<T: Tokenizer>(
                 ("base_live", JsonVal::Num(st.base_live as f64)),
                 ("delta_facts", JsonVal::Num(st.delta_facts as f64)),
                 ("total_live", JsonVal::Num(st.total_live as f64)),
+                ("memory_turns", JsonVal::Num(st.memory_turns as f64)),
             ]))
         }
         other => Err(format!("unknown tool '{other}'")),
