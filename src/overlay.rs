@@ -5240,7 +5240,7 @@ impl OverlayEngine {
                         &crate::reasoning::extract_phonetic_tokens(dec),
                     )
                 };
-                raw_sc * scale_norm * mult + (u_hits as f64) * 2.5 + (p_hits as f64) * 2.5
+                raw_sc * scale_norm * mult + (u_hits as f64) * 2.5 + (p_hits as f64) * 0.75
             };
 
             let mut out = Vec::new();
@@ -5276,7 +5276,16 @@ impl OverlayEngine {
         };
 
         let wave1 = search_all_shards(query, anchors, top_k.max(16));
-        if wave1.is_empty() {
+        let top1_scored: Vec<(f64, Vec<TokenId>)> = wave1
+            .iter()
+            .take(1)
+            .map(|(_, h, toks)| (h.score, toks.clone()))
+            .collect();
+        let top1_conf = crate::pack::assess_hit_confidence(tokenizer, query, &top1_scored);
+        if wave1.is_empty()
+            || top1_conf.top_score < 1.5
+            || top1_conf.query_coverage < 0.20
+        {
             return OverlayStigmergyResult {
                 passthrough: true,
                 waves_fired: 0,
@@ -5347,8 +5356,9 @@ impl OverlayEngine {
                     continue;
                 }
                 seen_keys.insert((sh.clone(), h.fact_id));
-                let cross_bonus = if sh != root_shard { 1.18 } else { 1.00 };
-                h.score = (top_w1 * decay * cross_bonus).max(h.score * 0.80);
+                let cross_bonus = if sh != root_shard { 1.05 } else { 1.00 };
+                let wave_cap = top_w1 * (0.95_f64.powi((wave - 1) as i32));
+                h.score = (top_w1 * decay * cross_bonus).max(h.score * 0.80).min(wave_cap);
                 next_frontier.push((sh, h, toks, dec));
             }
 
@@ -5375,6 +5385,25 @@ impl OverlayEngine {
                 coalition.push((sh, h, toks, dec));
             }
             frontier = nf_pairs;
+        }
+
+        let final_scored: Vec<(f64, Vec<TokenId>)> = coalition
+            .iter()
+            .take(8)
+            .map(|(_, h, toks, _)| (h.score, toks.clone()))
+            .collect();
+        let final_conf = crate::pack::assess_hit_confidence(tokenizer, query, &final_scored);
+        if final_conf.level == crate::pack::PackConfidence::Insufficient {
+            return OverlayStigmergyResult {
+                passthrough: true,
+                waves_fired,
+                activated_shards: Vec::new(),
+                blackboard_symbols: Vec::new(),
+                intrinsic_premise: String::new(),
+                slots: Vec::new(),
+                total_tokens: 0,
+                elapsed_us: t0.elapsed().as_micros(),
+            };
         }
 
         let mut slots = Vec::new();
