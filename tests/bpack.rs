@@ -1406,6 +1406,7 @@ fn phase3_partitioned_l2_compaction_and_manifest_path_confinement_security() {
                 bpack_rel: unsafe_name.to_string(),
                 btomb_rel: String::new(),
             }],
+            ..Default::default()
         };
         assert!(bad_manifest.encode().is_err());
     }
@@ -1420,11 +1421,497 @@ fn phase3_partitioned_l2_compaction_and_manifest_path_confinement_security() {
             bpack_rel: "part.bpack".to_string(),
             btomb_rel: String::new(),
         }],
+        ..Default::default()
     };
     let mut raw_bytes = valid.encode().unwrap();
     raw_bytes[16] ^= 0xFF;
     std::fs::write(&mpath, &raw_bytes).unwrap();
     assert!(OverlayEngine::open(&bp, None).is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+
+#[test]
+fn phase4_bmem_v3_lsm_flush_eliminates_wal_turn_growth_and_tiered_merges_without_touching_l2() {
+    use babelea::memory::MemoryConfig;
+    use babelea::overlay::{bmem_path_for, OverlayEngine};
+    use babelea::tokenizer::O200kTokenizer;
+
+    let tok = O200kTokenizer::new();
+    let dir = std::env::temp_dir().join(format!(
+        "babelea_p4_lsm_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let bp = dir.join("chat.bpack");
+    let tp = dir.join("chat.btomb");
+    let wp = dir.join("chat.bwal");
+    let mp = bmem_path_for(&bp);
+
+    let mut agent_a =
+        OverlayEngine::open_or_create_with_wal(&bp, Some(&tp), Some(&wp), &tok).unwrap();
+    for i in 0..100usize {
+        agent_a
+            .append_memory_turn(
+                &tok,
+                format!("sess_{}", i / 4),
+                format!("base_t{i:03}"),
+                20_000 + (i as i64 % 10),
+                &format!("User: Baseline archive note {i:03} discusses sensor module {i}."),
+            )
+            .unwrap();
+    }
+    // Major compaction writes `chat.bmem` v3 (`L2`, 100 turns) and shrinks `chat.bwal` to 8 bytes!
+    agent_a.compact_to_path(&tok, &bp).unwrap();
+    assert!(mp.exists(), "chat.bmem must be materialized on compaction");
+    assert_eq!(agent_a.num_memory_shards(), 1);
+    assert_eq!(agent_a.memory_shard_levels(), vec![2]);
+    assert_eq!(agent_a.stats().memory_turns, 100);
+    assert_eq!(
+        std::fs::metadata(&wp).unwrap().len(),
+        8,
+        ".bwal must shrink to 8-byte header after .bmem compaction"
+    );
+
+    let bmem_meta_before = std::fs::metadata(&mp).unwrap();
+    #[cfg(unix)]
+    let bmem_ino_before = {
+        use std::os::unix::fs::MetadataExt;
+        bmem_meta_before.ino()
+    };
+    let bmem_len_before = bmem_meta_before.len();
+    let bmem_mtime_before = bmem_meta_before.modified().unwrap();
+
+    let mut agent_b =
+        OverlayEngine::open_with_wal(&bp, Some(&tp), Some(&wp), &tok).unwrap();
+    assert_eq!(agent_b.stats().memory_turns, 100);
+
+    // Auto-flush live L0 memory every 2 turns into immutable L1 `.bmem` v3 shards.
+    agent_a.set_auto_flush_memory(2);
+    for batch in 0..3usize {
+        for sub in 0..2usize {
+            let k = batch * 2 + sub + 1;
+            agent_a
+                .append_memory_turn(
+                    &tok,
+                    "live_sess",
+                    format!("l1_t{k}"),
+                    20_050,
+                    &format!("Alice: Streamed L1 memory turn {k} mentions telescopeprism{k}."),
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            std::fs::metadata(&wp).unwrap().len(),
+            8,
+            ".bwal must stay at 8 bytes after L0 -> L1 .bmem flush"
+        );
+    }
+
+    assert_eq!(agent_a.num_memory_shards(), 4);
+    assert_eq!(agent_a.memory_shard_levels(), vec![2, 1, 1, 1]);
+    assert_eq!(agent_a.stats().memory_turns, 106);
+
+    // Large L2 `chat.bmem` (100 turns) must NOT have been rewritten during L0 -> L1 flushes.
+    let bmem_meta_mid = std::fs::metadata(&mp).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(bmem_meta_mid.ino(), bmem_ino_before);
+    }
+    assert_eq!(bmem_meta_mid.len(), bmem_len_before);
+    assert_eq!(bmem_meta_mid.modified().unwrap(), bmem_mtime_before);
+
+    // Sibling Agent B syncs live `.bmanifest` `.bmem` shards without restarting.
+    assert!(agent_b.sync_external_changes(&tok).unwrap());
+    assert_eq!(agent_b.num_memory_shards(), 4);
+    assert_eq!(agent_b.stats().memory_turns, 106);
+    let hit_b = agent_b.memory_pack(&tok, "telescopeprism6", None, &MemoryConfig::default());
+    assert!(!hit_b.hits.is_empty());
+    assert_eq!(hit_b.hits[0].turn_id, "l1_t6");
+
+    // 4th batch of 2 turns reaches `tier_merge_fanout == 4` (combined L1 turns = 8, L2 = 100 > 8 * 4):
+    // merges the 4 L1 `.bmem` shards into 1 L2 `.bmem` shard while STILL keeping `chat.bmem` untouched!
+    agent_a
+        .append_memory_turn(
+            &tok,
+            "live_sess",
+            "l1_t7",
+            20_051,
+            "Alice: Streamed L1 memory turn 7 mentions telescopeprism7.",
+        )
+        .unwrap();
+    agent_a
+        .append_memory_turn(
+            &tok,
+            "live_sess",
+            "l1_t8",
+            20_051,
+            "Alice: Streamed L1 memory turn 8 mentions telescopeprism8.",
+        )
+        .unwrap();
+
+    assert_eq!(agent_a.num_memory_shards(), 2);
+    assert_eq!(agent_a.memory_shard_levels(), vec![2, 2]);
+    assert_eq!(agent_a.stats().memory_turns, 108);
+    assert_eq!(std::fs::metadata(&wp).unwrap().len(), 8);
+
+    let bmem_meta_after = std::fs::metadata(&mp).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(bmem_meta_after.ino(), bmem_ino_before);
+    }
+    assert_eq!(bmem_meta_after.len(), bmem_len_before);
+    assert_eq!(bmem_meta_after.modified().unwrap(), bmem_mtime_before);
+
+    for retired_msid in 1..=4u32 {
+        let rp = dir.join(format!("chat.m{retired_msid:08x}.bmem"));
+        assert!(!rp.exists(), "retired L1 .bmem shard should be unlinked: {}", rp.display());
+    }
+
+    drop(agent_a);
+    drop(agent_b);
+
+    // Cold reopen maps both L2 `.bmem` shards in O(1) with an 8-byte `.bwal`.
+    let reopened =
+        OverlayEngine::open_with_wal(&bp, Some(&tp), Some(&wp), &tok).unwrap();
+    assert_eq!(reopened.num_memory_shards(), 2);
+    assert_eq!(reopened.stats().memory_turns, 108);
+    let hp = reopened.hybrid_pack(&tok, "telescopeprism8", None, &[], None, 64, 0.5);
+    assert!(!hp.memory_pack.hits.is_empty());
+    assert_eq!(hp.memory_pack.hits[0].turn_id, "l1_t8");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn phase4_bmem_v3_zero_reencode_binary_merge_shard_bloom_pruning_and_cross_script_recall() {
+    use babelea::fact::TokenId;
+    use babelea::memory::{merge_bmem_shards, MappedMemoryPack, MemoryConfig, BMEM_VERSION};
+    use babelea::overlay::OverlayEngine;
+    use babelea::tokenizer::{O200kTokenizer, Tokenizer};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingMemTok {
+        inner: O200kTokenizer,
+        enc: AtomicUsize,
+        dec: AtomicUsize,
+    }
+    impl Tokenizer for CountingMemTok {
+        fn id(&self) -> &str {
+            self.inner.id()
+        }
+        fn encode_fact(&self, text: &str) -> babelea::fact::TokenBlock {
+            self.enc.fetch_add(1, Ordering::Relaxed);
+            self.inner.encode_fact(text)
+        }
+        fn encode_text(&self, text: &str) -> Vec<TokenId> {
+            self.enc.fetch_add(1, Ordering::Relaxed);
+            self.inner.encode_text(text)
+        }
+        fn decode(&self, tokens: &[TokenId]) -> String {
+            self.dec.fetch_add(1, Ordering::Relaxed);
+            self.inner.decode(tokens)
+        }
+        fn delimiter(&self) -> TokenId {
+            self.inner.delimiter()
+        }
+    }
+
+    let ctok = CountingMemTok {
+        inner: O200kTokenizer::new(),
+        enc: AtomicUsize::new(0),
+        dec: AtomicUsize::new(0),
+    };
+    let dir = std::env::temp_dir().join(format!(
+        "babelea_p4_bloom_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let bp = dir.join("mbloom.bpack");
+
+    let mut eng = OverlayEngine::open_or_create_with_wal(&bp, None, None, &ctok).unwrap();
+    let mut lcfg = eng.lsm_config();
+    lcfg.tier_merge_fanout = 10; // Keep all 5 flushed `.bmem` shards distinct.
+    eng.set_lsm_config(lcfg);
+    eng.memory_mut().add_alias("canine", &["beagle"]);
+
+    // Flush 5 distinct `.bmem` v3 shards
+    eng.append_memory_turn(
+        &ctok,
+        "s_pet",
+        "p1",
+        19_980,
+        "Caroline: Did you adopt that rescue beagle from the shelter?",
+    )
+    .unwrap();
+    eng.append_memory_turn(
+        &ctok,
+        "s_pet",
+        "p2",
+        19_980,
+        "Mel: Yes, we named him Copper and bought a leather collar!",
+    )
+    .unwrap();
+    eng.flush_memory_shard(&ctok).unwrap();
+
+    eng.append_memory_turn(
+        &ctok,
+        "s_ops",
+        "o1",
+        19_985,
+        "SRE: Primary database failover completed in 40 milliseconds.",
+    )
+    .unwrap();
+    eng.flush_memory_shard(&ctok).unwrap();
+
+    eng.append_memory_turn(
+        &ctok,
+        "s_date",
+        "d1",
+        19_990,
+        "Alice: I visited the Kyoto botanical conservatory for orchid sketching.",
+    )
+    .unwrap();
+    eng.flush_memory_shard(&ctok).unwrap();
+
+    eng.append_memory_turn(
+        &ctok,
+        "s_chem",
+        "c1",
+        19_992,
+        "Lab: Palladium catalyst yield reached ninety-four percent.",
+    )
+    .unwrap();
+    eng.flush_memory_shard(&ctok).unwrap();
+
+    eng.append_memory_turn(
+        &ctok,
+        "s_astro",
+        "a1",
+        19_995,
+        "Obs: Magnetar flare saturated the X-ray spectrometer.",
+    )
+    .unwrap();
+    eng.flush_memory_shard(&ctok).unwrap();
+
+    assert_eq!(eng.num_memory_shards(), 5);
+    for ms in eng.memory_shards() {
+        assert_eq!(ms.bmem.version(), BMEM_VERSION);
+        assert!(ms.bmem.is_u24_token_arena());
+        assert!(ms.bmem.verify_integrity());
+    }
+
+    // 1) Zero-re-stem / zero-re-encode binary merge of all 5 `.bmem` v3 shards!
+    ctok.enc.store(0, Ordering::Relaxed);
+    ctok.dec.store(0, Ordering::Relaxed);
+    let mrefs: Vec<&MappedMemoryPack> = eng.memory_shards().iter().map(|m| m.bmem.as_ref()).collect();
+    let merged_bytes = merge_bmem_shards(&mrefs, Some(&ctok)).unwrap();
+    assert_eq!(ctok.enc.load(Ordering::Relaxed), 0, "binary .bmem v3 merge must do 0 BPE encodes");
+    assert_eq!(ctok.dec.load(Ordering::Relaxed), 0, "binary .bmem v3 merge must do 0 BPE decodes");
+    let merged_pack = MappedMemoryPack::from_bytes(merged_bytes).unwrap();
+    assert_eq!(merged_pack.num_turns(), 6);
+    assert!(merged_pack.verify_integrity());
+
+    // 2) 64-Kbit Shard Bloom pruning: absent query prunes all 5 `.bmem` shards in O(|Q|).
+    let (empty_p, empty_st) = eng.memory_pack_with_stats(
+        &ctok,
+        "NonexistentQuasarZetaTerm",
+        None,
+        &MemoryConfig::default(),
+    );
+    assert!(empty_p.hits.is_empty());
+    assert_eq!(empty_st.shards_bloom_pruned, 5);
+    assert_eq!(empty_st.shards_evaluated, 0);
+    assert_eq!(empty_st.sparse_turns_scored, 0);
+
+    // 3) Single-topic query prunes >=3 cold shards AND reads pre-encoded u24 tokens directly
+    //    from mmap (`encode_calls == 1` for the query string itself, 0 for candidate turns!).
+    ctok.enc.store(0, Ordering::Relaxed);
+    let (mag_p, mag_st) = eng.memory_pack_with_stats(
+        &ctok,
+        "Magnetar X-ray spectrometer",
+        None,
+        &MemoryConfig::default(),
+    );
+    assert_eq!(mag_p.hits.len(), 1);
+    assert_eq!(mag_p.hits[0].turn_id, "a1");
+    assert!(mag_st.shards_bloom_pruned >= 3, "expected >=3 cold shards pruned, got {mag_st:?}");
+    assert_eq!(
+        ctok.enc.load(Ordering::Relaxed),
+        1,
+        "candidate excerpts must slice pre-encoded u24 TokenArena without re-encoding turns"
+    );
+
+    // 4) Caller lexicon ("canine" -> "beagle") + ±1 same-session neighbor propagation (`p1` -> `p2`).
+    let pet_cfg = MemoryConfig {
+        budget_tokens: 80,
+        max_excerpt_tokens: 16,
+        ..MemoryConfig::default()
+    };
+    let pet_p = eng.memory_pack(&ctok, "What canine did they adopt?", None, &pet_cfg);
+    let pet_ids: Vec<&str> = pet_p.hits.iter().map(|h| h.turn_id.as_str()).collect();
+    assert!(pet_ids.contains(&"p1"), "lexicon expansion must recall p1, got {pet_ids:?}");
+    assert!(pet_ids.contains(&"p2"), "±1 session adjacency must surface p2, got {pet_ids:?}");
+
+    // 5) Cross-script Katakana <-> ASCII phonetic recall ("データベース" <-> "database") across mmap `.bmem` v3!
+    let ph_p = eng.memory_pack(&ctok, "データベースのフェイルオーバー時間", None, &pet_cfg);
+    assert!(!ph_p.hits.is_empty());
+    assert_eq!(ph_p.hits[0].turn_id, "o1");
+
+    // 6) Relative date-window recall (`query_day = 20_000`, `"10 days ago"` -> `19_990` turn `d1`).
+    let dt_p = eng.memory_pack(
+        &ctok,
+        "Where did Alice go 10 days ago?",
+        Some(20_000),
+        &pet_cfg,
+    );
+    assert!(!dt_p.hits.is_empty());
+    assert_eq!(dt_p.hits[0].turn_id, "d1");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn phase4_legacy_bmem_v2_upgrade_and_async_compaction_concurrent_turns() {
+    use babelea::memory::{merge_bmem_shards, MappedMemoryPack, MemoryConfig, BMEM_VERSION};
+    use babelea::overlay::{Bmanifest, BmanifestEntry, BmemManifestEntry, OverlayEngine};
+    use babelea::tokenizer::O200kTokenizer;
+
+    let tok = std::sync::Arc::new(O200kTokenizer::new());
+
+    // 1) Construct a valid legacy `BMEM\x00\x02\x00\x00` payload and verify transparent read + v3 merge upgrade.
+    fn put_v(out: &mut Vec<u8>, mut v: u64) {
+        while v >= 0x80 {
+            out.push(((v as u8) & 0x7f) | 0x80);
+            v >>= 7;
+        }
+        out.push(v as u8);
+    }
+    fn put_s(out: &mut Vec<u8>, s: &str) {
+        put_v(out, s.len() as u64);
+        out.extend_from_slice(s.as_bytes());
+    }
+    let mut v2_payload = Vec::new();
+    put_v(&mut v2_payload, 1); // 1 turn
+    v2_payload.extend_from_slice(&19_700i64.to_le_bytes());
+    put_s(&mut v2_payload, "legacy_s");
+    put_s(&mut v2_payload, "legacy_t1");
+    put_s(&mut v2_payload, "alice: vintage espresso grinder");
+    put_v(&mut v2_payload, 0);
+    v2_payload.push(0);
+
+    let post_off = v2_payload.len() as u64;
+    put_v(&mut v2_payload, 1); // 1 stem
+    let stem_off = v2_payload.len() as u64;
+    put_s(&mut v2_payload, "espresso");
+    put_v(&mut v2_payload, 1); // df = 1
+    put_v(&mut v2_payload, 0); // delta = 0
+    put_v(&mut v2_payload, 1); // tf = 1
+    put_v(&mut v2_payload, 0); // 0 aliases
+    let stem_dir_off = v2_payload.len() as u64;
+    v2_payload.extend_from_slice(&stem_off.to_le_bytes());
+
+    let crc = babelea::fact::fnv1a(&v2_payload);
+    let mut v2_bytes = Vec::with_capacity(40 + v2_payload.len());
+    v2_bytes.extend_from_slice(b"BMEM\x00\x02\x00\x00");
+    v2_bytes.extend_from_slice(&1u32.to_le_bytes());
+    v2_bytes.extend_from_slice(&1u32.to_le_bytes());
+    v2_bytes.extend_from_slice(&post_off.to_le_bytes());
+    v2_bytes.extend_from_slice(&stem_dir_off.to_le_bytes());
+    v2_bytes.extend_from_slice(&crc.to_le_bytes());
+    v2_bytes.extend_from_slice(&v2_payload);
+
+    let mapped_v2 = MappedMemoryPack::from_bytes(v2_bytes).unwrap();
+    assert_eq!(mapped_v2.version(), 2);
+    assert_eq!(mapped_v2.num_turns(), 1);
+    assert!(!mapped_v2.search_bm25("espresso", 2).is_empty());
+
+    let upgraded_bytes = merge_bmem_shards(&[&mapped_v2], Some(tok.as_ref())).unwrap();
+    let upgraded_v3 = MappedMemoryPack::from_bytes(upgraded_bytes).unwrap();
+    assert_eq!(upgraded_v3.version(), BMEM_VERSION);
+    assert!(upgraded_v3.is_u24_token_arena());
+    assert_eq!(upgraded_v3.num_turns(), 1);
+
+    // 2) Async double-buffer compaction preserves concurrent `append_memory_turn` writes while moving frozen turns to `.bmem`.
+    let dir = std::env::temp_dir().join(format!(
+        "babelea_p4_async_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let bp = dir.join("async1.bpack");
+    let bp2 = dir.join("async2.bpack");
+    let wp = dir.join("async.bwal");
+
+    let mut eng = OverlayEngine::open_or_create_with_wal(&bp, None, Some(&wp), tok.as_ref()).unwrap();
+    eng.append_memory_turn(
+        tok.as_ref(),
+        "s1",
+        "frozen_m1",
+        20_000,
+        "Alice: Frozen turn mentions sapphire lantern.",
+    )
+    .unwrap();
+    assert!(eng
+        .start_async_compaction(std::sync::Arc::clone(&tok), bp2.clone())
+        .unwrap());
+
+    // Append concurrent turn while background compaction is running.
+    eng.append_memory_turn(
+        tok.as_ref(),
+        "s1",
+        "concurrent_m2",
+        20_001,
+        "Bob: Concurrent turn mentions titanium compass.",
+    )
+    .unwrap();
+    eng.wait_compaction().unwrap();
+    assert_eq!(eng.num_memory_shards(), 1);
+    assert_eq!(eng.mapped_memory_turns(), 1);
+    assert_eq!(eng.memory().len(), 1);
+    assert_eq!(eng.stats().memory_turns, 2);
+    drop(eng);
+
+    let reopened = OverlayEngine::open_with_wal(&bp2, None, Some(&wp), tok.as_ref()).unwrap();
+    assert_eq!(reopened.stats().memory_turns, 2);
+    let p1 = reopened.memory_pack(tok.as_ref(), "sapphire lantern", None, &MemoryConfig::default());
+    let p2 = reopened.memory_pack(tok.as_ref(), "titanium compass", None, &MemoryConfig::default());
+    assert_eq!(p1.hits[0].turn_id, "frozen_m1");
+    assert_eq!(p2.hits[0].turn_id, "concurrent_m2");
+
+    // 3) Path-confinement security on `.bmem` manifest entries.
+    let bad_mem_manifest = Bmanifest {
+        generation: 1,
+        next_shard_id: 1,
+        entries: vec![BmanifestEntry {
+            shard_id: 0,
+            level: 2,
+            bpack_rel: "async2.bpack".to_string(),
+            btomb_rel: String::new(),
+        }],
+        next_mem_shard_id: 2,
+        mem_entries: vec![BmemManifestEntry {
+            mem_shard_id: 1,
+            level: 1,
+            bmem_rel: "../escape.bmem".to_string(),
+        }],
+    };
+    assert!(bad_mem_manifest.encode().is_err());
 
     let _ = std::fs::remove_dir_all(&dir);
 }

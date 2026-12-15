@@ -207,8 +207,16 @@ impl MemoryIndex {
         day: Day,
         text: &str,
     ) -> usize {
-        let session_id = session_id.into();
-        let turn_id = turn_id.into();
+        self.add_turn_raw(session_id.into(), turn_id.into(), day, text)
+    }
+
+    pub(crate) fn add_turn_raw(
+        &mut self,
+        session_id: String,
+        turn_id: String,
+        day: Day,
+        text: &str,
+    ) -> usize {
         let norm = normalize_text(text, day);
         let has_temp = has_temporal_cue(&norm);
 
@@ -1350,15 +1358,190 @@ fn has_temporal_cue(text: &str) -> bool {
 
 
 // ============================================================================
-// U1: Zero-Copy Binary Persistence (.bmem) & MappedMemoryPack
+// U1 & Phase 4: True `mmap` .bmem v3 Persistence (with v2 Read Compatibility),
+//               64-Kbit Shard Bloom, Zero-Re-Stem K-Way Binary Merge &
+//               Sparse Multi-Shard Conversational Retrieval
 // ============================================================================
 
-const BMEM_MAGIC: [u8; 8] = *b"BMEM\x00\x02\x00\x00";
-const BMEM_HEADER_LEN: usize = 40;
+const BMEM_V2_MAGIC: [u8; 8] = *b"BMEM\x00\x02\x00\x00";
+const BMEM_V2_HEADER_LEN: usize = 40;
+
+const BMEM_V3_MAGIC: [u8; 8] = *b"BMEM\x00\x03\x00\x00";
+const BMEM_V3_HEADER_LEN: usize = 64;
+const BMEM_V3_NUM_SECTIONS: usize = 8;
+const BMEM_V3_DIR_END: usize = BMEM_V3_HEADER_LEN + BMEM_V3_NUM_SECTIONS * 16; // 192 bytes
+const BMEM_TURN_META_BYTES: usize = 48;
+const BMEM_SHARD_BLOOM_BYTES: usize = 8192; // 65,536 bits
+
+pub const BMEM_VERSION: u16 = 3;
+
+const BMEM_FLAG_TOKENS_U24: u32 = 1 << 0;
+const BMEM_FLAG_HEADER_CRC_O1: u32 = 1 << 1;
+const BMEM_FLAG_EXPLICIT_UA: u32 = 1 << 2;
+const BMEM_FLAG_INFERRED_UA: u32 = 1 << 3;
+const BMEM_FLAG_TOKENS_U32: u32 = 1 << 4;
+
+const SEC_MEM_TURN_META: usize = 0;
+const SEC_MEM_STRING_POOL: usize = 1;
+const SEC_MEM_TOKEN_ARENA: usize = 2;
+const SEC_MEM_STEM_POSTINGS: usize = 3;
+const SEC_MEM_STEM_DIR: usize = 4;
+const SEC_MEM_PHONETIC: usize = 5;
+const SEC_MEM_SHARD_BLOOM: usize = 6;
+const SEC_MEM_AUX_META: usize = 7;
+
+const TURN_FLAG_TEMPORAL: u16 = 1 << 12;
+const TURN_FLAG_USER: u16 = 1 << 13;
+const TURN_FLAG_ASSISTANT: u16 = 1 << 14;
+const TURN_TID_LEN_MASK: u16 = 0x0FFF;
+
+enum MemBacking {
+    Owned(Vec<u8>),
+    #[cfg(unix)]
+    Mmap {
+        ptr: *mut u8,
+        len: usize,
+    },
+}
+
+#[cfg(unix)]
+unsafe impl Send for MemBacking {}
+#[cfg(unix)]
+unsafe impl Sync for MemBacking {}
+
+impl MemBacking {
+    #[inline]
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            MemBacking::Owned(v) => v.as_slice(),
+            #[cfg(unix)]
+            MemBacking::Mmap { ptr, len } => unsafe { std::slice::from_raw_parts(*ptr, *len) },
+        }
+    }
+}
+
+impl Drop for MemBacking {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let MemBacking::Mmap { ptr, len } = *self {
+            extern "C" {
+                fn munmap(addr: *mut u8, length: usize) -> i32;
+            }
+            if !ptr.is_null() && len > 0 {
+                unsafe {
+                    let _ = munmap(ptr, len);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn mmap_bmem_readonly(path: &std::path::Path) -> std::io::Result<MemBacking> {
+    use std::os::unix::io::AsRawFd;
+    const PROT_READ: i32 = 1;
+    const MAP_PRIVATE: i32 = 2;
+    const MADV_RANDOM: i32 = 1;
+    extern "C" {
+        fn mmap(
+            addr: *mut u8,
+            length: usize,
+            prot: i32,
+            flags: i32,
+            fd: i32,
+            offset: i64,
+        ) -> *mut u8;
+        fn madvise(addr: *mut u8, length: usize, advice: i32) -> i32;
+    }
+
+    let file = std::fs::File::open(path)?;
+    let len = usize::try_from(file.metadata()?.len()).map_err(|_| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, ".bmem file too large for address space")
+    })?;
+    if len == 0 {
+        return Ok(MemBacking::Owned(Vec::new()));
+    }
+    let raw = unsafe {
+        mmap(
+            std::ptr::null_mut(),
+            len,
+            PROT_READ,
+            MAP_PRIVATE,
+            file.as_raw_fd(),
+            0,
+        )
+    };
+    if raw as isize == -1 || raw.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    unsafe {
+        let _ = madvise(raw, len, MADV_RANDOM);
+    }
+    Ok(MemBacking::Mmap {
+        ptr: raw,
+        len,
+    })
+}
+
+#[cfg(not(unix))]
+fn mmap_bmem_readonly(path: &std::path::Path) -> std::io::Result<MemBacking> {
+    Ok(MemBacking::Owned(std::fs::read(path)?))
+}
 
 fn bmem_fnv1a(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+#[inline]
+fn speaker_hash32(speaker_stem: Option<&str>) -> u32 {
+    match speaker_stem {
+        Some(s) if !s.is_empty() => (bmem_fnv1a(s.as_bytes()) as u32).max(1),
+        _ => 0,
+    }
+}
+
+#[inline]
+fn mem_bloom_insert(bloom: &mut [u8; BMEM_SHARD_BLOOM_BYTES], tag: u8, key: &[u8]) {
+    let mut h1: u64 = 0xcbf2_9ce4_8422_2325 ^ (tag as u64);
+    for &b in key {
+        h1 ^= b as u64;
+        h1 = h1.wrapping_mul(0x0100_0000_01b3);
+    }
+    let h2 = h1.rotate_left(29).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let b1 = (h1 as usize) & 0xFFFF;
+    let b2 = (h2 as usize) & 0xFFFF;
+    bloom[b1 >> 3] |= 1u8 << (b1 & 7);
+    bloom[b2 >> 3] |= 1u8 << (b2 & 7);
+}
+
+#[inline]
+fn mem_bloom_contains(bloom: &[u8], tag: u8, key: &[u8]) -> bool {
+    if bloom.len() < BMEM_SHARD_BLOOM_BYTES {
+        return true;
+    }
+    let mut h1: u64 = 0xcbf2_9ce4_8422_2325 ^ (tag as u64);
+    for &b in key {
+        h1 ^= b as u64;
+        h1 = h1.wrapping_mul(0x0100_0000_01b3);
+    }
+    let h2 = h1.rotate_left(29).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let b1 = (h1 as usize) & 0xFFFF;
+    let b2 = (h2 as usize) & 0xFFFF;
+    ((bloom[b1 >> 3] >> (b1 & 7)) & 1) != 0 && ((bloom[b2 >> 3] >> (b2 & 7)) & 1) != 0
+}
+
+fn compute_bmem_v3_header_crc(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in &bytes[0..48] {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    for &b in &bytes[BMEM_V3_HEADER_LEN..BMEM_V3_DIR_END] {
         h ^= b as u64;
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
@@ -1399,105 +1582,442 @@ fn put_str(out: &mut Vec<u8>, s: &str) {
 }
 
 fn get_str<'a>(buf: &'a [u8], pos: &mut usize) -> std::io::Result<&'a str> {
-    let len = get_varint(buf, pos)? as usize;
-    if *pos + len > buf.len() {
+    let len = usize::try_from(get_varint(buf, pos)?).map_err(|_| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, "overflow in .bmem string length")
+    })?;
+    let Some(end) = pos.checked_add(len) else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "overflow in .bmem string end",
+        ));
+    };
+    if end > buf.len() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "truncated string in .bmem",
         ));
     }
-    let slice = &buf[*pos..*pos + len];
-    *pos += len;
+    let slice = &buf[*pos..end];
+    *pos = end;
     std::str::from_utf8(slice)
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid UTF-8 in .bmem"))
 }
 
+#[derive(Clone, Copy, Debug)]
+struct TurnMetaV3 {
+    day: Day,
+    text_off: u64,
+    text_len: u32,
+    sid_off: u32,
+    sid_len: u16,
+    tid_len_and_flags: u16,
+    tok_off: u64,
+    tok_len: u16,
+    session_ord: u32,
+    pos_in_session: u16,
+    stem_len_x10: u16,
+    speaker_hash32: u32,
+}
+
+impl TurnMetaV3 {
+    fn encode_into(&self, out: &mut Vec<u8>) {
+        let tok_packed = (self.tok_off & 0x0000_FFFF_FFFF_FFFF) | ((self.tok_len as u64) << 48);
+        out.extend_from_slice(&self.day.to_le_bytes());
+        out.extend_from_slice(&self.text_off.to_le_bytes());
+        out.extend_from_slice(&self.text_len.to_le_bytes());
+        out.extend_from_slice(&self.sid_off.to_le_bytes());
+        out.extend_from_slice(&self.sid_len.to_le_bytes());
+        out.extend_from_slice(&self.tid_len_and_flags.to_le_bytes());
+        out.extend_from_slice(&tok_packed.to_le_bytes());
+        out.extend_from_slice(&self.session_ord.to_le_bytes());
+        out.extend_from_slice(&self.pos_in_session.to_le_bytes());
+        out.extend_from_slice(&self.stem_len_x10.to_le_bytes());
+        out.extend_from_slice(&self.speaker_hash32.to_le_bytes());
+    }
+
+    #[inline]
+    fn decode_at(sec: &[u8], idx: usize) -> Option<Self> {
+        let base = idx.checked_mul(BMEM_TURN_META_BYTES)?;
+        let sl = sec.get(base..base + BMEM_TURN_META_BYTES)?;
+        let tok_packed = u64::from_le_bytes(sl[28..36].try_into().ok()?);
+        Some(Self {
+            day: i64::from_le_bytes(sl[0..8].try_into().ok()?),
+            text_off: u64::from_le_bytes(sl[8..16].try_into().ok()?),
+            text_len: u32::from_le_bytes(sl[16..20].try_into().ok()?),
+            sid_off: u32::from_le_bytes(sl[20..24].try_into().ok()?),
+            sid_len: u16::from_le_bytes(sl[24..26].try_into().ok()?),
+            tid_len_and_flags: u16::from_le_bytes(sl[26..28].try_into().ok()?),
+            tok_off: tok_packed & 0x0000_FFFF_FFFF_FFFF,
+            tok_len: (tok_packed >> 48) as u16,
+            session_ord: u32::from_le_bytes(sl[36..40].try_into().ok()?),
+            pos_in_session: u16::from_le_bytes(sl[40..42].try_into().ok()?),
+            stem_len_x10: u16::from_le_bytes(sl[42..44].try_into().ok()?),
+            speaker_hash32: u32::from_le_bytes(sl[44..48].try_into().ok()?),
+        })
+    }
+
+    #[inline]
+    fn tid_len(&self) -> usize {
+        (self.tid_len_and_flags & TURN_TID_LEN_MASK) as usize
+    }
+
+    #[inline]
+    fn has_temporal_cue(&self) -> bool {
+        (self.tid_len_and_flags & TURN_FLAG_TEMPORAL) != 0
+    }
+
+    #[inline]
+    fn is_user_speaker(&self) -> bool {
+        (self.tid_len_and_flags & TURN_FLAG_USER) != 0
+    }
+
+    #[inline]
+    fn is_assistant_speaker(&self) -> bool {
+        (self.tid_len_and_flags & TURN_FLAG_ASSISTANT) != 0
+    }
+
+    #[inline]
+    fn stem_len(&self) -> f64 {
+        (self.stem_len_x10.max(10) as f64) / 10.0
+    }
+}
+
+fn encode_phonetic_sub_map(map: &HashMap<String, Vec<usize>>, bloom: &mut [u8; BMEM_SHARD_BLOOM_BYTES], tag: u8) -> Vec<u8> {
+    let mut keys: Vec<&String> = map.keys().filter(|k| k.len() >= 2).collect();
+    keys.sort();
+    let mut out = Vec::new();
+    put_varint(&mut out, keys.len() as u64);
+    for skel in keys {
+        let kb = skel.as_bytes();
+        mem_bloom_insert(bloom, tag, &kb[0..2]);
+        mem_bloom_insert(bloom, tag, &kb[kb.len() - 2..kb.len()]);
+        put_str(&mut out, skel);
+        let list = &map[skel];
+        put_varint(&mut out, list.len() as u64);
+        let mut prev = 0usize;
+        for &ti in list {
+            put_varint(&mut out, ti.saturating_sub(prev) as u64);
+            prev = ti;
+        }
+    }
+    out
+}
+
+fn assemble_bmem_v3_file(
+    num_turns: u32,
+    num_stems: u32,
+    num_sessions: u32,
+    flags: u32,
+    total_stem_len_x100: u64,
+    sections: [&[u8]; BMEM_V3_NUM_SECTIONS],
+) -> Vec<u8> {
+    let payload_len: usize = sections.iter().map(|s| s.len()).sum();
+    let total_len = BMEM_V3_DIR_END + payload_len;
+    let mut out = vec![0u8; BMEM_V3_DIR_END];
+    out.reserve_exact(payload_len);
+
+    let mut cur_off = BMEM_V3_DIR_END as u64;
+    for (i, sec) in sections.iter().enumerate() {
+        let dbase = BMEM_V3_HEADER_LEN + i * 16;
+        let slen = sec.len() as u64;
+        out[dbase..dbase + 8].copy_from_slice(&cur_off.to_le_bytes());
+        out[dbase + 8..dbase + 16].copy_from_slice(&slen.to_le_bytes());
+        out.extend_from_slice(sec);
+        cur_off += slen;
+    }
+    debug_assert_eq!(out.len(), total_len);
+
+    let payload_crc = bmem_fnv1a(&out[BMEM_V3_DIR_END..]);
+    out[0..8].copy_from_slice(&BMEM_V3_MAGIC);
+    out[8..12].copy_from_slice(&num_turns.to_le_bytes());
+    out[12..16].copy_from_slice(&num_stems.to_le_bytes());
+    out[16..20].copy_from_slice(&num_sessions.to_le_bytes());
+    out[20..24].copy_from_slice(&(flags | BMEM_FLAG_HEADER_CRC_O1).to_le_bytes());
+    out[24..32].copy_from_slice(&total_stem_len_x100.to_le_bytes());
+    out[32..40].copy_from_slice(&0u64.to_le_bytes());
+    out[40..48].copy_from_slice(&(total_len as u64).to_le_bytes());
+    let header_crc = compute_bmem_v3_header_crc(&out);
+    out[48..56].copy_from_slice(&header_crc.to_le_bytes());
+    out[56..64].copy_from_slice(&payload_crc.to_le_bytes());
+    out
+}
+
 impl MemoryIndex {
-    /// Serialize the entire `MemoryIndex` (turns, delta-Varint stem postings,
-    /// session CSR, and optional caller lexicon) into a checksummed binary blob (U1).
+    /// Returns a cloned map of caller-registered lexicon aliases (for preserving across LSM flushes).
+    pub fn lexicon_clone(&self) -> HashMap<String, Vec<String>> {
+        self.lexicon.clone()
+    }
+
+    /// Restores caller-registered lexicon aliases into an empty `MemoryIndex`.
+    pub fn set_lexicon(&mut self, lex: HashMap<String, Vec<String>>) {
+        self.lexicon = lex;
+    }
+
+    pub(crate) fn total_stem_len_value(&self) -> f64 {
+        self.total_stem_len
+    }
+
+    /// Serialize this `MemoryIndex` into `.bmem` v3 (`BMEM\x00\x03\x00\x00`) bytes,
+    /// including pre-encoded `u24`/`u32` BPE `TokenArena` when `tokenizer` is provided.
+    pub fn to_bytes_with_tokenizer<T: Tokenizer>(&self, tokenizer: &T) -> Vec<u8> {
+        let enc = |turn: &MemoryTurn| -> Vec<TokenId> { turn.tokens(tokenizer).to_vec() };
+        self.encode_bmem_v3(Some(&enc))
+    }
+
+    /// Serialize this `MemoryIndex` into `.bmem` v3 (`BMEM\x00\x03\x00\x00`) bytes
+    /// (`O(1)` header CRC, 48-byte `TurnMetaV3`, 64-Kbit `ShardBloom`, sorted stem directory, and phonetic postings).
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut payload = Vec::new();
-        // 1. Turns section
-        put_varint(&mut payload, self.turns.len() as u64);
-        for t in &self.turns {
-            payload.extend_from_slice(&t.day.to_le_bytes());
-            put_str(&mut payload, &t.session_id);
-            put_str(&mut payload, &t.turn_id);
-            put_str(&mut payload, &t.norm_text);
-            put_varint(&mut payload, t.pos_in_session as u64);
-            payload.push(u8::from(t.has_temporal_cue));
+        let cached_enc = |turn: &MemoryTurn| -> Vec<TokenId> {
+            turn.tokens_cache.get().cloned().unwrap_or_default()
+        };
+        let all_cached = !self.turns.is_empty()
+            && self.turns.iter().all(|t| t.tokens_cache.get().is_some());
+        if all_cached {
+            self.encode_bmem_v3(Some(&cached_enc))
+        } else {
+            self.encode_bmem_v3(None)
+        }
+    }
+
+    fn encode_bmem_v3(&self, token_fn: Option<&dyn Fn(&MemoryTurn) -> Vec<TokenId>>) -> Vec<u8> {
+        let mut bloom = [0u8; BMEM_SHARD_BLOOM_BYTES];
+        let mut turn_metas = Vec::with_capacity(self.turns.len() * BMEM_TURN_META_BYTES);
+        let mut string_pool = Vec::with_capacity(self.turns.len() * 64);
+
+        let mut token_vecs: Vec<Vec<TokenId>> = Vec::new();
+        let mut max_tok_id: u32 = 0;
+        let has_tokens = token_fn.is_some();
+        if let Some(f) = token_fn {
+            token_vecs.reserve(self.turns.len());
+            for t in &self.turns {
+                let tv = f(t);
+                for &tid in &tv {
+                    if tid > max_tok_id {
+                        max_tok_id = tid;
+                    }
+                }
+                token_vecs.push(tv);
+            }
+        }
+        let use_u24 = max_tok_id < (1u32 << 24);
+        let mut token_arena = Vec::new();
+        let mut cur_tok_off: u64 = 0;
+
+        let mut session_ord_map: HashMap<&str, u32> = HashMap::new();
+        let mut next_sess_ord: u32 = 0;
+
+        for (i, t) in self.turns.iter().enumerate() {
+            let s_ord = *session_ord_map
+                .entry(t.session_id.as_str())
+                .or_insert_with(|| {
+                    let o = next_sess_ord;
+                    next_sess_ord = next_sess_ord.saturating_add(1);
+                    o
+                });
+
+            let sid_off = u32::try_from(string_pool.len()).unwrap_or(u32::MAX);
+            let sid_bytes = t.session_id.as_bytes();
+            let sid_len = sid_bytes.len().min(u16::MAX as usize);
+            string_pool.extend_from_slice(&sid_bytes[..sid_len]);
+
+            let tid_bytes = t.turn_id.as_bytes();
+            let tid_len = tid_bytes.len().min(TURN_TID_LEN_MASK as usize);
+            string_pool.extend_from_slice(&tid_bytes[..tid_len]);
+
+            let text_off = string_pool.len() as u64;
+            let txt_bytes = t.norm_text.as_bytes();
+            let text_len = u32::try_from(txt_bytes.len()).unwrap_or(u32::MAX);
+            string_pool.extend_from_slice(&txt_bytes[..text_len as usize]);
+
+            let (tok_off, tok_len) = if has_tokens {
+                let tv = &token_vecs[i];
+                let tlen = tv.len().min(u16::MAX as usize);
+                let toff = cur_tok_off;
+                if use_u24 {
+                    for &tok in &tv[..tlen] {
+                        let le = tok.to_le_bytes();
+                        token_arena.extend_from_slice(&[le[0], le[1], le[2]]);
+                    }
+                } else {
+                    for &tok in &tv[..tlen] {
+                        token_arena.extend_from_slice(&tok.to_le_bytes());
+                    }
+                }
+                cur_tok_off += tlen as u64;
+                (toff, tlen as u16)
+            } else {
+                (0, 0)
+            };
+
+            let mut tid_flags = tid_len as u16;
+            if t.has_temporal_cue {
+                tid_flags |= TURN_FLAG_TEMPORAL;
+            }
+            if t.speaker.as_deref() == Some("user") {
+                tid_flags |= TURN_FLAG_USER;
+            } else if t.speaker.as_deref() == Some("assistant") {
+                tid_flags |= TURN_FLAG_ASSISTANT;
+            }
+
+            let meta = TurnMetaV3 {
+                day: t.day,
+                text_off,
+                text_len,
+                sid_off,
+                sid_len: sid_len as u16,
+                tid_len_and_flags: tid_flags,
+                tok_off,
+                tok_len,
+                session_ord: s_ord,
+                pos_in_session: t.pos_in_session.min(u16::MAX as usize) as u16,
+                stem_len_x10: (t.stem_len * 10.0).round().clamp(10.0, 65535.0) as u16,
+                speaker_hash32: speaker_hash32(t.speaker_stem.as_deref()),
+            };
+            meta.encode_into(&mut turn_metas);
         }
 
-        // 2. Sorted stem dictionary + delta-Varint (turn_idx, tf) postings
+        // Stem postings + fixed-width stem directory + Bloom insertion
         let mut stems: Vec<&String> = self.postings.keys().collect();
         stems.sort();
-        let postings_section_offset = payload.len() as u64;
-        let mut stem_entry_offsets: Vec<u64> = Vec::with_capacity(stems.len());
-        put_varint(&mut payload, stems.len() as u64);
+        let mut stem_postings = Vec::with_capacity(stems.len() * 24);
+        let mut stem_dir = Vec::with_capacity(stems.len() * 8);
         for stem in &stems {
-            stem_entry_offsets.push(payload.len() as u64);
-            put_str(&mut payload, stem);
+            mem_bloom_insert(&mut bloom, 1, stem.as_bytes());
+            let entry_off = stem_postings.len() as u64;
+            stem_dir.extend_from_slice(&entry_off.to_le_bytes());
+            put_str(&mut stem_postings, stem);
             let list = &self.postings[*stem];
-            put_varint(&mut payload, list.len() as u64);
+            put_varint(&mut stem_postings, list.len() as u64);
             let mut prev = 0usize;
             for &idx in list {
-                let delta = idx.saturating_sub(prev);
-                put_varint(&mut payload, delta as u64);
+                put_varint(&mut stem_postings, idx.saturating_sub(prev) as u64);
                 let tf = self.turns[idx].stem_tf.get(*stem).copied().unwrap_or(1);
-                put_varint(&mut payload, tf as u64);
+                put_varint(&mut stem_postings, tf as u64);
                 prev = idx;
             }
         }
 
-        // 3. Optional caller-injected lexicon aliases
+        // Phonetic section (katakana + ascii sub-tables)
+        let kata_bytes = encode_phonetic_sub_map(&self.katakana_phon_postings, &mut bloom, 2);
+        let ascii_bytes = encode_phonetic_sub_map(&self.ascii_phon_postings, &mut bloom, 3);
+        let mut phonetic_sec = Vec::with_capacity(16 + kata_bytes.len() + ascii_bytes.len());
+        phonetic_sec.extend_from_slice(&(kata_bytes.len() as u64).to_le_bytes());
+        phonetic_sec.extend_from_slice(&(ascii_bytes.len() as u64).to_le_bytes());
+        phonetic_sec.extend_from_slice(&kata_bytes);
+        phonetic_sec.extend_from_slice(&ascii_bytes);
+
+        // Aux metadata: speaker stems + caller lexicon
+        let mut aux_sec = Vec::new();
+        let mut sp_stems: Vec<&String> = self.speaker_stems.iter().collect();
+        sp_stems.sort();
+        put_varint(&mut aux_sec, sp_stems.len() as u64);
+        for ss in sp_stems {
+            mem_bloom_insert(&mut bloom, 1, ss.as_bytes());
+            put_str(&mut aux_sec, ss);
+        }
         let mut alias_keys: Vec<&String> = self.lexicon.keys().collect();
         alias_keys.sort();
-        put_varint(&mut payload, alias_keys.len() as u64);
+        put_varint(&mut aux_sec, alias_keys.len() as u64);
         for k in alias_keys {
-            put_str(&mut payload, k);
+            put_str(&mut aux_sec, k);
             let exps = &self.lexicon[k];
-            put_varint(&mut payload, exps.len() as u64);
+            put_varint(&mut aux_sec, exps.len() as u64);
             for e in exps {
-                put_str(&mut payload, e);
+                put_str(&mut aux_sec, e);
             }
         }
 
-        // 4. Fixed-width sorted stem offset directory for O(log V) binary search
-        let stem_dir_offset = payload.len() as u64;
-        for off in &stem_entry_offsets {
-            payload.extend_from_slice(&off.to_le_bytes());
+        let explicit_ua = self.speakers.contains("user") && self.speakers.contains("assistant");
+        let inferred_ua = !explicit_ua
+            && self.even_count >= 10
+            && self.odd_count >= 10
+            && (self.odd_stem_len / (self.odd_count as f64))
+                >= 2.2 * (self.even_stem_len / (self.even_count as f64)).max(1.0);
+        let mut flags = BMEM_FLAG_HEADER_CRC_O1;
+        if has_tokens {
+            if use_u24 {
+                flags |= BMEM_FLAG_TOKENS_U24;
+            } else {
+                flags |= BMEM_FLAG_TOKENS_U32;
+            }
         }
+        if explicit_ua {
+            flags |= BMEM_FLAG_EXPLICIT_UA;
+        }
+        if inferred_ua {
+            flags |= BMEM_FLAG_INFERRED_UA;
+        }
+        let total_stem_len_x100 = (self.total_stem_len * 100.0).round().max(0.0) as u64;
 
-        // Assemble 40-byte header + payload
-        let checksum = bmem_fnv1a(&payload);
-        let mut out = Vec::with_capacity(BMEM_HEADER_LEN + payload.len());
-        out.extend_from_slice(&BMEM_MAGIC);
-        out.extend_from_slice(&(self.turns.len() as u32).to_le_bytes());
-        out.extend_from_slice(&(stems.len() as u32).to_le_bytes());
-        out.extend_from_slice(&postings_section_offset.to_le_bytes());
-        out.extend_from_slice(&stem_dir_offset.to_le_bytes());
-        out.extend_from_slice(&checksum.to_le_bytes());
-        out.extend_from_slice(&payload);
-        out
+        assemble_bmem_v3_file(
+            self.turns.len() as u32,
+            stems.len() as u32,
+            next_sess_ord,
+            flags,
+            total_stem_len_x100,
+            [
+                &turn_metas,
+                &string_pool,
+                &token_arena,
+                &stem_postings,
+                &stem_dir,
+                &phonetic_sec,
+                &bloom,
+                &aux_sec,
+            ],
+        )
     }
 
-    /// Save this `MemoryIndex` to a `.bmem` file on disk.
+    /// Save this `MemoryIndex` to a `.bmem` v3 file on disk.
     pub fn save_to_path(&self, path: &std::path::Path) -> std::io::Result<usize> {
         let bytes = self.to_bytes();
         std::fs::write(path, &bytes)?;
         Ok(bytes.len())
     }
 
-    /// Load a `MemoryIndex` from `.bmem` bytes, verifying magic and FNV-1a checksum.
+    /// Save this `MemoryIndex` with pre-encoded BPE tokens to a `.bmem` v3 file on disk.
+    pub fn save_to_path_with_tokenizer<T: Tokenizer>(
+        &self,
+        path: &std::path::Path,
+        tokenizer: &T,
+    ) -> std::io::Result<usize> {
+        let bytes = self.to_bytes_with_tokenizer(tokenizer);
+        std::fs::write(path, &bytes)?;
+        Ok(bytes.len())
+    }
+
+    /// Load a `MemoryIndex` from `.bmem` v2 or v3 bytes, verifying magic and FNV-1a checksum.
     pub fn from_bytes<T: Tokenizer>(bytes: &[u8], tokenizer: &T) -> std::io::Result<Self> {
-        if bytes.len() < BMEM_HEADER_LEN || bytes[..8] != BMEM_MAGIC {
+        if bytes.len() >= BMEM_V3_DIR_END && bytes[..8] == BMEM_V3_MAGIC {
+            let mapped = MappedMemoryPack::from_bytes(bytes.to_vec())?;
+            if !mapped.verify_integrity() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    ".bmem v3 payload checksum mismatch",
+                ));
+            }
+            let mut idx = MemoryIndex::new();
+            for ti in 0..mapped.num_turns() {
+                let (day, sid, tid, txt) = mapped.turn_view(ti).ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, "corrupt turn in .bmem v3")
+                })?;
+                idx.add_turn(tokenizer, sid, tid, day, txt);
+            }
+            for (k, exps) in mapped.lexicon_entries() {
+                let refs: Vec<&str> = exps.iter().map(String::as_str).collect();
+                idx.add_alias(&k, &refs);
+            }
+            return Ok(idx);
+        }
+
+        if bytes.len() < BMEM_V2_HEADER_LEN || bytes[..8] != BMEM_V2_MAGIC {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "invalid .bmem magic or truncated header",
             ));
         }
         let expected_crc = u64::from_le_bytes(bytes[32..40].try_into().unwrap());
-        let payload = &bytes[BMEM_HEADER_LEN..];
+        let payload = &bytes[BMEM_V2_HEADER_LEN..];
         if bmem_fnv1a(payload) != expected_crc {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -1531,7 +2051,6 @@ impl MemoryIndex {
             idx.add_turn(tokenizer, &session_id, &turn_id, day, &norm_text);
         }
 
-        // Skip postings section (rebuilt identically by add_turn) and read lexicon
         let num_stems = get_varint(payload, &mut pos)? as usize;
         for _ in 0..num_stems {
             let _stem = get_str(payload, &mut pos)?;
@@ -1564,117 +2083,253 @@ impl MemoryIndex {
     }
 }
 
-/// Lightweight zero-copy reader over a `.bmem` file that inspects turns and runs
-/// BM25 stem search directly over the delta-Varint postings section without
-/// reconstructing the full in-memory `MemoryIndex` (U1).
+/// Zero-copy `mmap`-backed conversational memory shard (`.bmem` v3 with $O(1)$ open & 64-Kbit
+/// Shard Bloom, plus transparent `.bmem` v2 read compatibility).
 pub struct MappedMemoryPack {
-    bytes: Vec<u8>,
+    backing: MemBacking,
+    version: u16,
+    flags: u32,
     num_turns: usize,
     num_stems: usize,
-    stem_dir_offset: usize,
-    turn_offsets: Vec<usize>,
+    num_sessions: usize,
+    total_stem_len: f64,
+    sections: [(usize, usize); BMEM_V3_NUM_SECTIONS],
+    speaker_stems_cache: Vec<String>,
+    lexicon_cache: Vec<(String, Vec<String>)>,
+    // Legacy v2 fields (empty on v3, so v3 open does zero O(N) turn scanning!)
+    v2_stem_dir_offset: usize,
+    v2_turn_offsets: Vec<usize>,
 }
 
 impl MappedMemoryPack {
+    /// Open a `.bmem` v3 (or legacy v2) file via zero-copy OS `mmap` (`MADV_RANDOM`).
+    /// On `.bmem` v3, validates the 64-byte header + directory FNV-1a in $O(1)$ without touching payload pages.
     pub fn open(path: &std::path::Path) -> std::io::Result<Self> {
-        let bytes = std::fs::read(path)?;
-        Self::from_bytes(bytes)
+        let backing = mmap_bmem_readonly(path)?;
+        Self::from_backing(backing)
     }
 
     pub fn from_bytes(bytes: Vec<u8>) -> std::io::Result<Self> {
-        if bytes.len() < BMEM_HEADER_LEN || bytes[..8] != BMEM_MAGIC {
+        Self::from_backing(MemBacking::Owned(bytes))
+    }
+
+    fn from_backing(backing: MemBacking) -> std::io::Result<Self> {
+        let slice = backing.as_slice();
+        if slice.len() >= 8 && slice[..8] == BMEM_V3_MAGIC {
+            return Self::from_backing_v3(backing);
+        }
+        if slice.len() >= 8 && slice[..8] == BMEM_V2_MAGIC {
+            return Self::from_backing_v2(backing);
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "invalid .bmem magic",
+        ))
+    }
+
+    fn from_backing_v3(backing: MemBacking) -> std::io::Result<Self> {
+        let slice = backing.as_slice();
+        if slice.len() < BMEM_V3_DIR_END {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
-                "invalid .bmem magic",
+                "truncated .bmem v3 header or directory",
             ));
         }
-        let num_turns = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
-        let num_stems = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
-        let raw_stem_off = u64::from_le_bytes(bytes[24..32].try_into().unwrap());
-        let stem_dir_offset = usize::try_from(raw_stem_off)
-            .ok()
-            .and_then(|off| BMEM_HEADER_LEN.checked_add(off))
-            .filter(|&end| end <= bytes.len())
-            .ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "out-of-bounds stem directory offset in .bmem",
-                )
-            })?;
-        let expected_crc = u64::from_le_bytes(bytes[32..40].try_into().unwrap());
-        if bmem_fnv1a(&bytes[BMEM_HEADER_LEN..]) != expected_crc {
+        let num_turns = u32::from_le_bytes(slice[8..12].try_into().unwrap()) as usize;
+        let num_stems = u32::from_le_bytes(slice[12..16].try_into().unwrap()) as usize;
+        let num_sessions = u32::from_le_bytes(slice[16..20].try_into().unwrap()) as usize;
+        let flags = u32::from_le_bytes(slice[20..24].try_into().unwrap());
+        let total_stem_len_x100 = u64::from_le_bytes(slice[24..32].try_into().unwrap());
+        let expected_file_len = u64::from_le_bytes(slice[40..48].try_into().unwrap());
+        let expected_hdr_crc = u64::from_le_bytes(slice[48..56].try_into().unwrap());
+
+        if expected_file_len != slice.len() as u64 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
-                ".bmem checksum mismatch",
+                ".bmem v3 file size mismatch",
+            ));
+        }
+        if compute_bmem_v3_header_crc(slice) != expected_hdr_crc {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                ".bmem v3 header checksum mismatch",
             ));
         }
 
-        let n_hint = num_turns.min(bytes.len() / 12);
-        let mut turn_offsets = Vec::with_capacity(n_hint);
-        let mut pos = BMEM_HEADER_LEN;
-        let n = get_varint(&bytes, &mut pos)? as usize;
-        for _ in 0..n {
-            let Some(after_day) = pos.checked_add(8) else {
+        let mut sections = [(0usize, 0usize); BMEM_V3_NUM_SECTIONS];
+        for (i, slot) in sections.iter_mut().enumerate() {
+            let dbase = BMEM_V3_HEADER_LEN + i * 16;
+            let raw_off = u64::from_le_bytes(slice[dbase..dbase + 8].try_into().unwrap());
+            let raw_len = u64::from_le_bytes(slice[dbase + 8..dbase + 16].try_into().unwrap());
+            let off = usize::try_from(raw_off).ok().ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "overflow in .bmem v3 section offset")
+            })?;
+            let len = usize::try_from(raw_len).ok().ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "overflow in .bmem v3 section length")
+            })?;
+            let end = off.checked_add(len).ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "overflow in .bmem v3 section bounds")
+            })?;
+            if off < BMEM_V3_DIR_END || end > slice.len() {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
-                    "overflow reading turn day in .bmem",
-                ));
-            };
-            if after_day > bytes.len() {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "truncated turn day in .bmem",
-                ));
-            }
-            turn_offsets.push(pos);
-            pos = after_day;
-            let _ = get_str(&bytes, &mut pos)?; // session
-            let _ = get_str(&bytes, &mut pos)?; // turn_id
-            let _ = get_str(&bytes, &mut pos)?; // norm_text
-            let _ = get_varint(&bytes, &mut pos)?; // pos_in_session
-            if pos >= bytes.len() {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "truncated temporal flag in .bmem",
+                    "out-of-bounds .bmem v3 section",
                 ));
             }
-            pos += 1; // has_temporal_cue
+            *slot = (off, len);
         }
+
+        let expected_meta_bytes = num_turns.checked_mul(BMEM_TURN_META_BYTES).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "overflow in .bmem v3 turn_meta length")
+        })?;
+        if sections[SEC_MEM_TURN_META].1 != expected_meta_bytes {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "mismatched .bmem v3 turn_meta length",
+            ));
+        }
+        let expected_dir_bytes = num_stems.checked_mul(8).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "overflow in .bmem v3 stem_dir length")
+        })?;
+        if sections[SEC_MEM_STEM_DIR].1 != expected_dir_bytes {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "mismatched .bmem v3 stem_dir length",
+            ));
+        }
+
+        // Parse small SEC_MEM_AUX_META (distinct speaker stems + optional caller aliases; typically < 1 KiB).
+        let mut speaker_stems_cache = Vec::new();
+        let mut lexicon_cache = Vec::new();
+        {
+            let (aoff, alen) = sections[SEC_MEM_AUX_META];
+            let aux = &slice[aoff..aoff + alen];
+            if !aux.is_empty() {
+                let mut pos = 0usize;
+                let n_sp = (get_varint(aux, &mut pos)? as usize).min(4096);
+                for _ in 0..n_sp {
+                    speaker_stems_cache.push(get_str(aux, &mut pos)?.to_string());
+                }
+                if pos < aux.len() {
+                    let n_al = (get_varint(aux, &mut pos)? as usize).min(4096);
+                    for _ in 0..n_al {
+                        let k = get_str(aux, &mut pos)?.to_string();
+                        let ne = (get_varint(aux, &mut pos)? as usize).min(256);
+                        let mut exps = Vec::with_capacity(ne);
+                        for _ in 0..ne {
+                            exps.push(get_str(aux, &mut pos)?.to_string());
+                        }
+                        lexicon_cache.push((k, exps));
+                    }
+                }
+            }
+        }
+
+        let total_stem_len = if total_stem_len_x100 > 0 {
+            (total_stem_len_x100 as f64) / 100.0
+        } else {
+            (num_turns as f64) * 12.0
+        };
 
         Ok(Self {
-            bytes,
+            backing,
+            version: 3,
+            flags,
             num_turns,
             num_stems,
-            stem_dir_offset,
-            turn_offsets,
+            num_sessions,
+            total_stem_len,
+            sections,
+            speaker_stems_cache,
+            lexicon_cache,
+            v2_stem_dir_offset: 0,
+            v2_turn_offsets: Vec::new(),
         })
     }
 
-    /// O(log V) binary search in the sorted stem offset directory; returns the byte
-    /// offset right after the matched stem string (pointing at `df` varint).
-    fn lookup_stem_postings_offset(&self, target: &str) -> Option<usize> {
-        if self.num_stems == 0 {
-            return None;
-        }
-        let mut lo = 0usize;
-        let mut hi = self.num_stems;
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            let dir_pos = mid.checked_mul(8).and_then(|m| self.stem_dir_offset.checked_add(m))?;
-            if dir_pos.checked_add(8).map_or(true, |e| e > self.bytes.len()) {
-                return None;
+    fn from_backing_v2(backing: MemBacking) -> std::io::Result<Self> {
+        let mut v2_turn_offsets = Vec::new();
+        let (num_turns, num_stems, stem_dir_offset) = {
+            let bytes = backing.as_slice();
+            if bytes.len() < BMEM_V2_HEADER_LEN || bytes[..8] != BMEM_V2_MAGIC {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "invalid .bmem magic",
+                ));
             }
-            let raw_rel = u64::from_le_bytes(self.bytes[dir_pos..dir_pos + 8].try_into().ok()?);
-            let rel_off = usize::try_from(raw_rel).ok()?;
-            let mut entry_pos = BMEM_HEADER_LEN.checked_add(rel_off)?;
-            let stem = get_str(&self.bytes, &mut entry_pos).ok()?;
-            match stem.cmp(target) {
-                std::cmp::Ordering::Equal => return Some(entry_pos),
-                std::cmp::Ordering::Less => lo = mid + 1,
-                std::cmp::Ordering::Greater => hi = mid,
+            let num_turns = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+            let num_stems = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+            let raw_stem_off = u64::from_le_bytes(bytes[24..32].try_into().unwrap());
+            let stem_dir_offset = usize::try_from(raw_stem_off)
+                .ok()
+                .and_then(|off| BMEM_V2_HEADER_LEN.checked_add(off))
+                .filter(|&end| end <= bytes.len())
+                .ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "out-of-bounds stem directory offset in .bmem",
+                    )
+                })?;
+            let expected_crc = u64::from_le_bytes(bytes[32..40].try_into().unwrap());
+            if bmem_fnv1a(&bytes[BMEM_V2_HEADER_LEN..]) != expected_crc {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    ".bmem checksum mismatch",
+                ));
             }
-        }
-        None
+
+            let n_hint = num_turns.min(bytes.len() / 12);
+            v2_turn_offsets.reserve(n_hint);
+            let mut pos = BMEM_V2_HEADER_LEN;
+            let n = get_varint(bytes, &mut pos)? as usize;
+            for _ in 0..n {
+                let Some(after_day) = pos.checked_add(8) else {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "overflow reading turn day in .bmem",
+                    ));
+                };
+                if after_day > bytes.len() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "truncated turn day in .bmem",
+                    ));
+                };
+                v2_turn_offsets.push(pos);
+                pos = after_day;
+                let _ = get_str(bytes, &mut pos)?;
+                let _ = get_str(bytes, &mut pos)?;
+                let _ = get_str(bytes, &mut pos)?;
+                let _ = get_varint(bytes, &mut pos)?;
+                if pos >= bytes.len() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "truncated temporal flag in .bmem",
+                    ));
+                }
+                pos += 1;
+            }
+            (num_turns, num_stems, stem_dir_offset)
+        };
+
+        Ok(Self {
+            backing,
+            version: 2,
+            flags: 0,
+            num_turns,
+            num_stems,
+            num_sessions: num_turns,
+            total_stem_len: (num_turns as f64) * 12.0,
+            sections: [(0, 0); BMEM_V3_NUM_SECTIONS],
+            speaker_stems_cache: Vec::new(),
+            lexicon_cache: Vec::new(),
+            v2_stem_dir_offset: stem_dir_offset,
+            v2_turn_offsets,
+        })
+    }
+
+    pub fn version(&self) -> u16 {
+        self.version
     }
 
     pub fn num_turns(&self) -> usize {
@@ -1685,18 +2340,372 @@ impl MappedMemoryPack {
         self.num_stems
     }
 
-    /// Read `(day, session_id, turn_id, norm_text)` for turn `idx` with zero heap allocation.
+    pub fn num_sessions(&self) -> usize {
+        self.num_sessions
+    }
+
+    pub fn total_stem_len(&self) -> f64 {
+        self.total_stem_len
+    }
+
+    pub fn has_preencoded_tokens(&self) -> bool {
+        (self.flags & (BMEM_FLAG_TOKENS_U24 | BMEM_FLAG_TOKENS_U32)) != 0
+    }
+
+    pub fn is_u24_token_arena(&self) -> bool {
+        (self.flags & BMEM_FLAG_TOKENS_U24) != 0
+    }
+
+    pub fn speaker_stems(&self) -> &[String] {
+        &self.speaker_stems_cache
+    }
+
+    pub fn lexicon_entries(&self) -> &[(String, Vec<String>)] {
+        &self.lexicon_cache
+    }
+
+    /// Full payload FNV-1a integrity verification (`O(file_size)`).
+    pub fn verify_integrity(&self) -> bool {
+        let slice = self.backing.as_slice();
+        if self.version == 3 {
+            if slice.len() < BMEM_V3_DIR_END {
+                return false;
+            }
+            let expected_hdr = u64::from_le_bytes(slice[48..56].try_into().unwrap());
+            let expected_pay = u64::from_le_bytes(slice[56..64].try_into().unwrap());
+            compute_bmem_v3_header_crc(slice) == expected_hdr
+                && bmem_fnv1a(&slice[BMEM_V3_DIR_END..]) == expected_pay
+        } else {
+            if slice.len() < BMEM_V2_HEADER_LEN {
+                return false;
+            }
+            let expected = u64::from_le_bytes(slice[32..40].try_into().unwrap());
+            bmem_fnv1a(&slice[BMEM_V2_HEADER_LEN..]) == expected
+        }
+    }
+
+    #[inline]
+    fn section_slice(&self, sec_id: usize) -> &[u8] {
+        let (off, len) = self.sections[sec_id];
+        &self.backing.as_slice()[off..off + len]
+    }
+
+    /// O(1) 64-Kbit Shard Bloom check for a stemmed lexical term.
+    #[inline]
+    pub fn bloom_contains_stem(&self, stem: &str) -> bool {
+        if self.version < 3 {
+            return true;
+        }
+        mem_bloom_contains(self.section_slice(SEC_MEM_SHARD_BLOOM), 1, stem.as_bytes())
+    }
+
+    /// O(|Q|) 64-Kbit Shard Bloom check for whether ANY stem in `stems` might exist in this shard.
+    pub fn bloom_might_match_stems(&self, stems: &[String]) -> bool {
+        if self.version < 3 {
+            return true;
+        }
+        let bloom = self.section_slice(SEC_MEM_SHARD_BLOOM);
+        stems.iter().any(|s| mem_bloom_contains(bloom, 1, s.as_bytes()))
+    }
+
+    /// O(|Q_phon|) 64-Kbit Shard Bloom check for opposite-script phonetic skeletons.
+    pub fn bloom_might_match_phonetics(&self, q_phon: &[crate::reasoning::PhoneticToken]) -> bool {
+        if self.version < 3 {
+            return true;
+        }
+        let bloom = self.section_slice(SEC_MEM_SHARD_BLOOM);
+        for qt in q_phon {
+            if qt.skeleton.len() < 2 {
+                continue;
+            }
+            // Opposite script tag: Katakana query checks ASCII phonetic tag (3), ASCII query checks Katakana tag (2)
+            let target_tag = if qt.is_katakana { 3u8 } else { 2u8 };
+            let kb = qt.skeleton.as_bytes();
+            if mem_bloom_contains(bloom, target_tag, &kb[0..2])
+                || mem_bloom_contains(bloom, target_tag, &kb[kb.len() - 2..kb.len()])
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[inline]
+    fn turn_meta_v3(&self, idx: usize) -> Option<TurnMetaV3> {
+        if self.version < 3 || idx >= self.num_turns {
+            return None;
+        }
+        TurnMetaV3::decode_at(self.section_slice(SEC_MEM_TURN_META), idx)
+    }
+
+    /// Read `(day, session_id, turn_id, norm_text)` for turn `idx` in $O(1)$ with zero heap allocation.
     pub fn turn_view(&self, idx: usize) -> Option<(Day, &str, &str, &str)> {
-        let mut pos = *self.turn_offsets.get(idx)?;
-        let day = i64::from_le_bytes(self.bytes[pos..pos + 8].try_into().ok()?);
+        if self.version == 3 {
+            let meta = self.turn_meta_v3(idx)?;
+            let pool = self.section_slice(SEC_MEM_STRING_POOL);
+            let sid_s = meta.sid_off as usize;
+            let sid_e = sid_s.checked_add(meta.sid_len as usize)?;
+            let tid_e = sid_e.checked_add(meta.tid_len())?;
+            let txt_s = usize::try_from(meta.text_off).ok()?;
+            let txt_e = txt_s.checked_add(meta.text_len as usize)?;
+            let sid = std::str::from_utf8(pool.get(sid_s..sid_e)?).ok()?;
+            let tid = std::str::from_utf8(pool.get(sid_e..tid_e)?).ok()?;
+            let txt = std::str::from_utf8(pool.get(txt_s..txt_e)?).ok()?;
+            return Some((meta.day, sid, tid, txt));
+        }
+
+        let bytes = self.backing.as_slice();
+        let mut pos = *self.v2_turn_offsets.get(idx)?;
+        let day = i64::from_le_bytes(bytes.get(pos..pos + 8)?.try_into().ok()?);
         pos += 8;
-        let sid = get_str(&self.bytes, &mut pos).ok()?;
-        let tid = get_str(&self.bytes, &mut pos).ok()?;
-        let txt = get_str(&self.bytes, &mut pos).ok()?;
+        let sid = get_str(bytes, &mut pos).ok()?;
+        let tid = get_str(bytes, &mut pos).ok()?;
+        let txt = get_str(bytes, &mut pos).ok()?;
         Some((day, sid, tid, txt))
     }
 
-    /// Run fast BM25 search directly over the Varint-encoded postings section on disk/bytes.
+    /// Decode pre-encoded BPE tokens for turn `idx` directly from `SEC_MEM_TOKEN_ARENA` (`0` BPE `encode_text` calls on v3!).
+    pub fn turn_tokens_or_encode<T: Tokenizer>(&self, idx: usize, tokenizer: &T) -> Vec<TokenId> {
+        if self.version == 3 && self.has_preencoded_tokens() {
+            if let Some(meta) = self.turn_meta_v3(idx) {
+                let count = meta.tok_len as usize;
+                if count > 0 {
+                    let arena = self.section_slice(SEC_MEM_TOKEN_ARENA);
+                    if let Some(off) = usize::try_from(meta.tok_off).ok() {
+                        if self.is_u24_token_arena() {
+                            if let Some(byte_start) = off.checked_mul(3) {
+                                if let Some(byte_end) = count.checked_mul(3).and_then(|n| byte_start.checked_add(n)) {
+                                    if let Some(sl) = arena.get(byte_start..byte_end) {
+                                        let mut out = Vec::with_capacity(count);
+                                        for chunk in sl.chunks_exact(3) {
+                                            out.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], 0]));
+                                        }
+                                        return out;
+                                    }
+                                }
+                            }
+                        } else if let Some(byte_start) = off.checked_mul(4) {
+                            if let Some(byte_end) = count.checked_mul(4).and_then(|n| byte_start.checked_add(n)) {
+                                if let Some(sl) = arena.get(byte_start..byte_end) {
+                                    let mut out = Vec::with_capacity(count);
+                                    for chunk in sl.chunks_exact(4) {
+                                        out.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+                                    }
+                                    return out;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.turn_view(idx)
+            .map(|(_, _, _, txt)| tokenizer.encode_text(txt))
+            .unwrap_or_default()
+    }
+
+    /// O(log V) binary search in the sorted stem directory; returns `(postings_slice, pos_at_df_varint)`.
+    fn lookup_stem_postings_slice(&self, target: &str) -> Option<(&[u8], usize)> {
+        if self.num_stems == 0 || !self.bloom_contains_stem(target) {
+            return None;
+        }
+        if self.version == 3 {
+            let dir = self.section_slice(SEC_MEM_STEM_DIR);
+            let post = self.section_slice(SEC_MEM_STEM_POSTINGS);
+            let mut lo = 0usize;
+            let mut hi = self.num_stems;
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                let dpos = mid * 8;
+                let rel_off = usize::try_from(u64::from_le_bytes(
+                    dir.get(dpos..dpos + 8)?.try_into().ok()?,
+                ))
+                .ok()?;
+                let mut epos = rel_off;
+                let stem = get_str(post, &mut epos).ok()?;
+                match stem.cmp(target) {
+                    std::cmp::Ordering::Equal => return Some((post, epos)),
+                    std::cmp::Ordering::Less => lo = mid + 1,
+                    std::cmp::Ordering::Greater => hi = mid,
+                }
+            }
+            return None;
+        }
+
+        let bytes = self.backing.as_slice();
+        let mut lo = 0usize;
+        let mut hi = self.num_stems;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let dir_pos = mid
+                .checked_mul(8)
+                .and_then(|m| self.v2_stem_dir_offset.checked_add(m))?;
+            if dir_pos.checked_add(8).map_or(true, |e| e > bytes.len()) {
+                return None;
+            }
+            let raw_rel = u64::from_le_bytes(bytes[dir_pos..dir_pos + 8].try_into().ok()?);
+            let rel_off = usize::try_from(raw_rel).ok()?;
+            let mut entry_pos = BMEM_V2_HEADER_LEN.checked_add(rel_off)?;
+            let stem = get_str(bytes, &mut entry_pos).ok()?;
+            match stem.cmp(target) {
+                std::cmp::Ordering::Equal => return Some((bytes, entry_pos)),
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+            }
+        }
+        None
+    }
+
+    /// Return the document frequency (`df`) of `stem` in $O(\log V)$ (guarded by 64-Kbit Bloom).
+    pub fn stem_df(&self, stem: &str) -> usize {
+        let Some((post, mut pos)) = self.lookup_stem_postings_slice(stem) else {
+            return 0;
+        };
+        get_varint(post, &mut pos).map_or(0, |v| v as usize)
+    }
+
+    fn visit_stem_postings(&self, stem: &str, mut f: impl FnMut(usize, usize)) -> usize {
+        let Some((post, mut pos)) = self.lookup_stem_postings_slice(stem) else {
+            return 0;
+        };
+        let Ok(df_u64) = get_varint(post, &mut pos) else {
+            return 0;
+        };
+        let df = df_u64 as usize;
+        let mut doc = 0usize;
+        for _ in 0..df {
+            let Ok(delta) = get_varint(post, &mut pos) else {
+                break;
+            };
+            let Ok(tf) = get_varint(post, &mut pos) else {
+                break;
+            };
+            doc = doc.saturating_add(delta as usize);
+            if doc < self.num_turns {
+                f(doc, tf as usize);
+            }
+        }
+        df
+    }
+
+    fn fuzzy_recover_oov(&self, q_stem: &str) -> Vec<(String, f64)> {
+        if q_stem.len() < 3 || !q_stem.is_ascii() || self.num_stems == 0 {
+            return Vec::new();
+        }
+        let q_tris = char_trigrams(q_stem);
+        let mut best: Vec<(String, f64)> = Vec::new();
+        if self.version == 3 {
+            let dir = self.section_slice(SEC_MEM_STEM_DIR);
+            let post = self.section_slice(SEC_MEM_STEM_POSTINGS);
+            for i in 0..self.num_stems {
+                let dpos = i * 8;
+                let Some(sl) = dir.get(dpos..dpos + 8) else {
+                    break;
+                };
+                let Ok(rel) = usize::try_from(u64::from_le_bytes(sl.try_into().unwrap())) else {
+                    continue;
+                };
+                let mut epos = rel;
+                let Ok(cand) = get_str(post, &mut epos) else {
+                    continue;
+                };
+                if cand.len() < 3 || !cand.is_ascii() {
+                    continue;
+                }
+                let sim = if (cand.starts_with(q_stem) || q_stem.starts_with(cand))
+                    && cand.len().min(q_stem.len()) >= 3
+                    && cand.len().abs_diff(q_stem.len()) <= 5
+                {
+                    0.85
+                } else if q_stem.len() >= 4
+                    && cand.len() >= 4
+                    && cand.len().abs_diff(q_stem.len()) <= 3
+                {
+                    let c_tris = char_trigrams(cand);
+                    let inter = q_tris.iter().filter(|t| c_tris.contains(*t)).count();
+                    let uni = q_tris.len() + c_tris.len() - inter;
+                    if uni == 0 {
+                        0.0
+                    } else {
+                        (inter as f64) / (uni as f64)
+                    }
+                } else {
+                    0.0
+                };
+                if sim >= 0.45 {
+                    best.push((cand.to_string(), sim));
+                }
+            }
+        }
+        best.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        best.truncate(2);
+        best
+    }
+
+    fn visit_phonetic_matches(
+        &self,
+        q_phon: &[crate::reasoning::PhoneticToken],
+        mut on_hit: impl FnMut(usize, usize, bool),
+    ) {
+        if self.version < 3 || q_phon.is_empty() || !self.bloom_might_match_phonetics(q_phon) {
+            return;
+        }
+        let psec = self.section_slice(SEC_MEM_PHONETIC);
+        if psec.len() < 16 {
+            return;
+        }
+        let Ok(kata_len) = usize::try_from(u64::from_le_bytes(psec[0..8].try_into().unwrap())) else {
+            return;
+        };
+        let Ok(ascii_len) = usize::try_from(u64::from_le_bytes(psec[8..16].try_into().unwrap())) else {
+            return;
+        };
+        let Some(kata_end) = 16usize.checked_add(kata_len) else {
+            return;
+        };
+        let Some(ascii_end) = kata_end.checked_add(ascii_len) else {
+            return;
+        };
+        if ascii_end > psec.len() {
+            return;
+        }
+        let kata_sub = &psec[16..kata_end];
+        let ascii_sub = &psec[kata_end..ascii_end];
+
+        for qt in q_phon {
+            let sub = if qt.is_katakana { ascii_sub } else { kata_sub };
+            if sub.is_empty() {
+                continue;
+            }
+            let mut pos = 0usize;
+            let Ok(n_skels) = get_varint(sub, &mut pos) else {
+                continue;
+            };
+            for _ in 0..n_skels {
+                let Ok(skel) = get_str(sub, &mut pos) else {
+                    break;
+                };
+                let Ok(df_u64) = get_varint(sub, &mut pos) else {
+                    break;
+                };
+                let df = df_u64 as usize;
+                let matched = crate::reasoning::phonetic_skeletons_match(&qt.skeleton, skel);
+                let is_exact = matched && skel == qt.skeleton;
+                let mut doc = 0usize;
+                for _ in 0..df {
+                    let Ok(delta) = get_varint(sub, &mut pos) else {
+                        break;
+                    };
+                    doc = doc.saturating_add(delta as usize);
+                    if matched && doc < self.num_turns {
+                        on_hit(doc, df, is_exact);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Run fast BM25 search directly over the `mmap` Varint postings section.
     pub fn search_bm25(&self, query: &str, top_k: usize) -> Vec<(usize, f64)> {
         if self.num_turns == 0 || top_k == 0 {
             return Vec::new();
@@ -1708,32 +2717,1278 @@ impl MappedMemoryPack {
 
         let mut scores: HashMap<usize, f64> = HashMap::new();
         let n_f = self.num_turns as f64;
+        let avgdl = (self.total_stem_len / n_f).max(1.0);
         for q_stem in &q_stems {
-            let Some(mut pos) = self.lookup_stem_postings_offset(q_stem) else {
+            let df = self.stem_df(q_stem);
+            if df == 0 {
                 continue;
-            };
-            let Ok(df) = get_varint(&self.bytes, &mut pos) else {
-                continue;
-            };
-            let idf = ((n_f - df as f64 + 0.5) / (df as f64 + 0.5) + 1.0).ln();
-            let mut doc = 0usize;
-            for _ in 0..df {
-                let Ok(delta) = get_varint(&self.bytes, &mut pos) else {
-                    break;
-                };
-                let Ok(tf) = get_varint(&self.bytes, &mut pos) else {
-                    break;
-                };
-                doc += delta as usize;
-                let s = bm25_term_score(tf as f64, 12.0, 12.0, idf, 1.2, 0.5);
-                *scores.entry(doc).or_insert(0.0) += s;
             }
+            let idf = ((n_f - df as f64 + 0.5) / (df as f64 + 0.5) + 1.0).ln();
+            self.visit_stem_postings(q_stem, |doc, tf| {
+                let dl = self
+                    .turn_meta_v3(doc)
+                    .map_or(avgdl, |m| m.stem_len());
+                let s = bm25_term_score(tf as f64, dl, avgdl, idf, 1.2, 0.5);
+                *scores.entry(doc).or_insert(0.0) += s;
+            });
         }
         let mut ranked: Vec<(usize, f64)> = scores.into_iter().collect();
         ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
         ranked.truncate(top_k);
         ranked
     }
+}
+
+/// Zero-re-stem K-way binary merge of `.bmem` shards (`shards[0]` = oldest .. `shards[K - 1]` = newest)
+/// into consolidated `.bmem` v3 bytes. `.bmem` v3 inputs copy `TurnMetaV3`, `StringPool`, and `u24`
+/// `TokenArena` slices directly in binary space (`0` `normalize_text`, `0` stemmer, and `0` BPE
+/// `encode_text` calls on pre-encoded v3 shards!).
+pub fn merge_bmem_shards<T: Tokenizer>(
+    shards: &[&MappedMemoryPack],
+    tokenizer: Option<&T>,
+) -> std::io::Result<Vec<u8>> {
+    if shards.is_empty() {
+        return Ok(MemoryIndex::new().to_bytes());
+    }
+    // Fallback if any legacy v2 shard is included: upgrade cleanly via MemoryIndex if tokenizer is available.
+    if shards.iter().any(|s| s.version() < 3) {
+        if let Some(tok) = tokenizer {
+            let mut combined = MemoryIndex::new();
+            let mut seen_turns: HashSet<(String, String)> = HashSet::new();
+            let mut staged: Vec<(Day, String, String, String)> = Vec::new();
+            for sh in shards.iter().rev() {
+                let mut local = Vec::new();
+                for ti in 0..sh.num_turns() {
+                    if let Some((day, sid, tid, txt)) = sh.turn_view(ti) {
+                        let key = (sid.to_string(), tid.to_string());
+                        if tid.is_empty() || seen_turns.insert(key) {
+                            local.push((day, sid.to_string(), tid.to_string(), txt.to_string()));
+                        }
+                    }
+                }
+                staged.extend(local.into_iter().rev());
+            }
+            staged.reverse();
+            for (day, sid, tid, txt) in staged {
+                combined.add_turn(tok, sid, tid, day, &txt);
+            }
+            for sh in shards {
+                for (k, exps) in sh.lexicon_entries() {
+                    let refs: Vec<&str> = exps.iter().map(String::as_str).collect();
+                    combined.add_alias(k, &refs);
+                }
+            }
+            return Ok(combined.to_bytes_with_tokenizer(tok));
+        }
+    }
+
+    // Pure `.bmem` v3 binary merge: zero re-stemming, zero `normalize_text`, zero BPE re-tokenization!
+    let mut keep_masks: Vec<Vec<bool>> = shards
+        .iter()
+        .map(|s| vec![false; s.num_turns()])
+        .collect();
+    let mut seen_keys: HashSet<(String, String)> = HashSet::new();
+    for (s_idx, sh) in shards.iter().enumerate().rev() {
+        for ti in (0..sh.num_turns()).rev() {
+            if let Some((_, sid, tid, _)) = sh.turn_view(ti) {
+                if tid.is_empty() || seen_keys.insert((sid.to_string(), tid.to_string())) {
+                    keep_masks[s_idx][ti] = true;
+                }
+            }
+        }
+    }
+
+    let all_have_tokens = shards
+        .iter()
+        .all(|s| s.num_turns() == 0 || s.has_preencoded_tokens());
+    let emit_tokens = all_have_tokens || tokenizer.is_some();
+    let use_u24 = shards
+        .iter()
+        .all(|s| s.num_turns() == 0 || !s.has_preencoded_tokens() || s.is_u24_token_arena());
+
+    let mut bloom = [0u8; BMEM_SHARD_BLOOM_BYTES];
+    let mut turn_remaps: Vec<Vec<u32>> = shards
+        .iter()
+        .map(|s| vec![u32::MAX; s.num_turns()])
+        .collect();
+
+    let mut turn_metas = Vec::new();
+    let mut string_pool = Vec::new();
+    let mut token_arena = Vec::new();
+    let mut cur_tok_off: u64 = 0;
+    let mut new_num_turns: u32 = 0;
+    let mut total_stem_len_sum: f64 = 0.0;
+    let mut merged_flags: u32 = BMEM_FLAG_HEADER_CRC_O1;
+    let mut session_ord_map: HashMap<String, u32> = HashMap::new();
+    let mut next_sess_ord: u32 = 0;
+
+    for (s_idx, sh) in shards.iter().enumerate() {
+        merged_flags |= sh.flags & (BMEM_FLAG_EXPLICIT_UA | BMEM_FLAG_INFERRED_UA);
+        let src_pool = sh.section_slice(SEC_MEM_STRING_POOL);
+        let src_arena = sh.section_slice(SEC_MEM_TOKEN_ARENA);
+        let sh_has_u24 = sh.has_preencoded_tokens() && sh.is_u24_token_arena();
+        let sh_has_u32 = sh.has_preencoded_tokens() && !sh.is_u24_token_arena();
+
+        for ti in 0..sh.num_turns() {
+            if !keep_masks[s_idx][ti] {
+                continue;
+            }
+            let Some(mut meta) = sh.turn_meta_v3(ti) else {
+                continue;
+            };
+            let Some((_, sid, _tid, txt)) = sh.turn_view(ti) else {
+                continue;
+            };
+            let s_ord = *session_ord_map
+                .entry(sid.to_string())
+                .or_insert_with(|| {
+                    let o = next_sess_ord;
+                    next_sess_ord = next_sess_ord.saturating_add(1);
+                    o
+                });
+
+            // Copy sid + tid bytes verbatim from src_pool
+            let new_sid_off = u32::try_from(string_pool.len()).unwrap_or(u32::MAX);
+            let sid_s = meta.sid_off as usize;
+            let sid_tid_end = sid_s + (meta.sid_len as usize) + meta.tid_len();
+            string_pool.extend_from_slice(&src_pool[sid_s..sid_tid_end]);
+
+            // Copy norm_text bytes verbatim from src_pool
+            let new_text_off = string_pool.len() as u64;
+            let txt_s = meta.text_off as usize;
+            let txt_e = txt_s + (meta.text_len as usize);
+            string_pool.extend_from_slice(&src_pool[txt_s..txt_e]);
+
+            // Copy u24 / u32 BPE token slice verbatim without re-tokenizing!
+            let (new_tok_off, new_tok_len) = if emit_tokens {
+                if use_u24 && sh_has_u24 {
+                    let cnt = meta.tok_len as usize;
+                    let bs = (meta.tok_off as usize) * 3;
+                    let be = bs + cnt * 3;
+                    token_arena.extend_from_slice(&src_arena[bs..be]);
+                    let off = cur_tok_off;
+                    cur_tok_off += cnt as u64;
+                    (off, meta.tok_len)
+                } else if !use_u24 && sh_has_u32 {
+                    let cnt = meta.tok_len as usize;
+                    let bs = (meta.tok_off as usize) * 4;
+                    let be = bs + cnt * 4;
+                    token_arena.extend_from_slice(&src_arena[bs..be]);
+                    let off = cur_tok_off;
+                    cur_tok_off += cnt as u64;
+                    (off, meta.tok_len)
+                } else if let Some(tok) = tokenizer {
+                    let tv = sh.turn_tokens_or_encode(ti, tok);
+                    let tlen = tv.len().min(u16::MAX as usize);
+                    let off = cur_tok_off;
+                    if use_u24 {
+                        for &t_id in &tv[..tlen] {
+                            let le = t_id.to_le_bytes();
+                            token_arena.extend_from_slice(&[le[0], le[1], le[2]]);
+                        }
+                    } else {
+                        for &t_id in &tv[..tlen] {
+                            token_arena.extend_from_slice(&t_id.to_le_bytes());
+                        }
+                    }
+                    cur_tok_off += tlen as u64;
+                    (off, tlen as u16)
+                } else {
+                    let _ = txt;
+                    (0, 0)
+                }
+            } else {
+                (0, 0)
+            };
+
+            meta.sid_off = new_sid_off;
+            meta.text_off = new_text_off;
+            meta.tok_off = new_tok_off;
+            meta.tok_len = new_tok_len;
+            meta.session_ord = s_ord;
+            total_stem_len_sum += meta.stem_len();
+            meta.encode_into(&mut turn_metas);
+
+            turn_remaps[s_idx][ti] = new_num_turns;
+            new_num_turns = new_num_turns.saturating_add(1);
+        }
+    }
+
+    if emit_tokens {
+        if use_u24 {
+            merged_flags |= BMEM_FLAG_TOKENS_U24;
+        } else {
+            merged_flags |= BMEM_FLAG_TOKENS_U32;
+        }
+    }
+
+    // K-way merge of already-sorted SEC_MEM_STEM_POSTINGS across shards
+    struct StemCursor<'a> {
+        post: &'a [u8],
+        dir: &'a [u8],
+        num_stems: usize,
+        idx: usize,
+        cur_stem: &'a str,
+        cur_df_pos: usize,
+    }
+    impl<'a> StemCursor<'a> {
+        fn new(sh: &'a MappedMemoryPack) -> Option<Self> {
+            let mut c = Self {
+                post: sh.section_slice(SEC_MEM_STEM_POSTINGS),
+                dir: sh.section_slice(SEC_MEM_STEM_DIR),
+                num_stems: sh.num_stems(),
+                idx: 0,
+                cur_stem: "",
+                cur_df_pos: 0,
+            };
+            if c.load_current() {
+                Some(c)
+            } else {
+                None
+            }
+        }
+        fn load_current(&mut self) -> bool {
+            if self.idx >= self.num_stems {
+                return false;
+            }
+            let dpos = self.idx * 8;
+            let Some(sl) = self.dir.get(dpos..dpos + 8) else {
+                return false;
+            };
+            let Ok(rel) = usize::try_from(u64::from_le_bytes(sl.try_into().unwrap())) else {
+                return false;
+            };
+            let mut epos = rel;
+            let Ok(st) = get_str(self.post, &mut epos) else {
+                return false;
+            };
+            self.cur_stem = st;
+            self.cur_df_pos = epos;
+            true
+        }
+        fn advance(&mut self) -> bool {
+            self.idx += 1;
+            self.load_current()
+        }
+    }
+
+    let mut cursors: Vec<(usize, StemCursor<'_>)> = shards
+        .iter()
+        .enumerate()
+        .filter_map(|(s_idx, sh)| StemCursor::new(sh).map(|c| (s_idx, c)))
+        .collect();
+
+    let mut stem_postings = Vec::new();
+    let mut stem_dir = Vec::new();
+    let mut merged_num_stems: u32 = 0;
+    let mut merged_list: Vec<(u32, u64)> = Vec::new();
+
+    while !cursors.is_empty() {
+        let min_stem: &str = cursors
+            .iter()
+            .map(|(_, c)| c.cur_stem)
+            .min()
+            .unwrap();
+        let target_stem = min_stem.to_string();
+        merged_list.clear();
+
+        let mut i = 0usize;
+        while i < cursors.len() {
+            if cursors[i].1.cur_stem == target_stem {
+                let s_idx = cursors[i].0;
+                let remap = &turn_remaps[s_idx];
+                let post = cursors[i].1.post;
+                let mut pos = cursors[i].1.cur_df_pos;
+                if let Ok(df) = get_varint(post, &mut pos) {
+                    let mut doc = 0usize;
+                    for _ in 0..df {
+                        let (Ok(delta), Ok(tf)) = (get_varint(post, &mut pos), get_varint(post, &mut pos)) else {
+                            break;
+                        };
+                        doc = doc.saturating_add(delta as usize);
+                        if let Some(&new_id) = remap.get(doc) {
+                            if new_id != u32::MAX {
+                                merged_list.push((new_id, tf));
+                            }
+                        }
+                    }
+                }
+                if !cursors[i].1.advance() {
+                    cursors.swap_remove(i);
+                    continue;
+                }
+            }
+            i += 1;
+        }
+
+        if !merged_list.is_empty() {
+            merged_list.sort_unstable_by_key(|x| x.0);
+            mem_bloom_insert(&mut bloom, 1, target_stem.as_bytes());
+            let entry_off = stem_postings.len() as u64;
+            stem_dir.extend_from_slice(&entry_off.to_le_bytes());
+            put_str(&mut stem_postings, &target_stem);
+            put_varint(&mut stem_postings, merged_list.len() as u64);
+            let mut prev = 0u32;
+            for &(tid, tf) in &merged_list {
+                put_varint(&mut stem_postings, (tid - prev) as u64);
+                put_varint(&mut stem_postings, tf);
+                prev = tid;
+            }
+            merged_num_stems = merged_num_stems.saturating_add(1);
+        }
+    }
+
+    // Merge phonetic sub-tables
+    let mut kata_map: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut ascii_map: HashMap<String, Vec<usize>> = HashMap::new();
+    for (s_idx, sh) in shards.iter().enumerate() {
+        let psec = sh.section_slice(SEC_MEM_PHONETIC);
+        if psec.len() < 16 {
+            continue;
+        }
+        let Ok(klen) = usize::try_from(u64::from_le_bytes(psec[0..8].try_into().unwrap())) else {
+            continue;
+        };
+        let Ok(alen) = usize::try_from(u64::from_le_bytes(psec[8..16].try_into().unwrap())) else {
+            continue;
+        };
+        if 16usize.checked_add(klen).and_then(|e| e.checked_add(alen)).map_or(true, |e| e > psec.len()) {
+            continue;
+        }
+        let remap = &turn_remaps[s_idx];
+        for (is_kata, sub) in [(true, &psec[16..16 + klen]), (false, &psec[16 + klen..16 + klen + alen])] {
+            let mut pos = 0usize;
+            let Ok(ns) = get_varint(sub, &mut pos) else {
+                continue;
+            };
+            for _ in 0..ns {
+                let (Ok(skel), Ok(df)) = (get_str(sub, &mut pos), get_varint(sub, &mut pos)) else {
+                    break;
+                };
+                let dst = if is_kata {
+                    kata_map.entry(skel.to_string()).or_default()
+                } else {
+                    ascii_map.entry(skel.to_string()).or_default()
+                };
+                let mut doc = 0usize;
+                for _ in 0..df {
+                    let Ok(delta) = get_varint(sub, &mut pos) else {
+                        break;
+                    };
+                    doc = doc.saturating_add(delta as usize);
+                    if let Some(&new_id) = remap.get(doc) {
+                        if new_id != u32::MAX {
+                            dst.push(new_id as usize);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for list in kata_map.values_mut().chain(ascii_map.values_mut()) {
+        list.sort_unstable();
+        list.dedup();
+    }
+    let kata_bytes = encode_phonetic_sub_map(&kata_map, &mut bloom, 2);
+    let ascii_bytes = encode_phonetic_sub_map(&ascii_map, &mut bloom, 3);
+    let mut phonetic_sec = Vec::with_capacity(16 + kata_bytes.len() + ascii_bytes.len());
+    phonetic_sec.extend_from_slice(&(kata_bytes.len() as u64).to_le_bytes());
+    phonetic_sec.extend_from_slice(&(ascii_bytes.len() as u64).to_le_bytes());
+    phonetic_sec.extend_from_slice(&kata_bytes);
+    phonetic_sec.extend_from_slice(&ascii_bytes);
+
+    // Merge speakers + lexicon
+    let mut all_speakers: HashSet<String> = HashSet::new();
+    let mut all_lex: HashMap<String, Vec<String>> = HashMap::new();
+    for sh in shards {
+        for sp in sh.speaker_stems() {
+            all_speakers.insert(sp.clone());
+        }
+        for (k, exps) in sh.lexicon_entries() {
+            let entry = all_lex.entry(k.clone()).or_default();
+            for e in exps {
+                if !entry.contains(e) {
+                    entry.push(e.clone());
+                }
+            }
+        }
+    }
+    let mut aux_sec = Vec::new();
+    let mut sp_sorted: Vec<&String> = all_speakers.iter().collect();
+    sp_sorted.sort();
+    put_varint(&mut aux_sec, sp_sorted.len() as u64);
+    for ss in sp_sorted {
+        mem_bloom_insert(&mut bloom, 1, ss.as_bytes());
+        put_str(&mut aux_sec, ss);
+    }
+    let mut lex_keys: Vec<&String> = all_lex.keys().collect();
+    lex_keys.sort();
+    put_varint(&mut aux_sec, lex_keys.len() as u64);
+    for k in lex_keys {
+        put_str(&mut aux_sec, k);
+        let exps = &all_lex[k];
+        put_varint(&mut aux_sec, exps.len() as u64);
+        for e in exps {
+            put_str(&mut aux_sec, e);
+        }
+    }
+
+    let total_stem_len_x100 = (total_stem_len_sum * 100.0).round().max(0.0) as u64;
+    Ok(assemble_bmem_v3_file(
+        new_num_turns,
+        merged_num_stems,
+        next_sess_ord,
+        merged_flags,
+        total_stem_len_x100,
+        [
+            &turn_metas,
+            &string_pool,
+            &token_arena,
+            &stem_postings,
+            &stem_dir,
+            &phonetic_sec,
+            &bloom,
+            &aux_sec,
+        ],
+    ))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct MultiTurnRef {
+    shard_ord: u16, // 0..M for MappedMemoryPack shards, M for live MemoryIndex
+    turn_idx: u32,
+}
+
+/// Diagnostic stats for sparse multi-shard conversational memory retrieval.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MultiShardMemoryStats {
+    pub shards_evaluated: usize,
+    pub shards_bloom_pruned: usize,
+    pub sparse_turns_scored: usize,
+}
+
+/// Sparse multi-shard conversational retrieval & exact-budget submodular excerpt packing across
+/// `mmap` `.bmem` v3 shards (`shards[0]` = oldest .. `shards[M - 1]` = newest) + live `L0` `MemoryIndex`.
+///
+/// - When `shards` is empty, delegates directly to `live.retrieve_and_pack_at` (100% bit-exact).
+/// - When `shards` is non-empty, prunes cold shards in $O(|Q|)$ via `TAG_MEM_SHARD_BLOOM`, computes
+///   unified Global IDF & `avgdl`, accumulates scores sparsely without $O(N_{\text{total}})$ allocations,
+///   and slices pre-encoded `u24` token excerpts directly from `mmap` `SEC_MEM_TOKEN_ARENA`.
+pub fn retrieve_and_pack_multi_shard<T: Tokenizer>(
+    shards: &[&MappedMemoryPack],
+    live: &MemoryIndex,
+    tokenizer: &T,
+    query: &str,
+    query_day: Option<Day>,
+    cfg: &MemoryConfig,
+) -> (MemoryPack, MultiShardMemoryStats) {
+    let mut mstats = MultiShardMemoryStats::default();
+    if shards.is_empty() {
+        let pack = live.retrieve_and_pack_at(tokenizer, query, query_day, cfg);
+        mstats.sparse_turns_scored = pack.hits.len();
+        return (pack, mstats);
+    }
+
+    let mapped_turns: usize = shards.iter().map(|s| s.num_turns()).sum();
+    let total_turns = mapped_turns + live.len();
+    if total_turns == 0 || cfg.budget_tokens == 0 {
+        return (
+            MemoryPack {
+                hits: Vec::new(),
+                tokens: Vec::new(),
+                total_tokens: 0,
+            },
+            mstats,
+        );
+    }
+
+    let raw_q_words: Vec<String> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| t.len() >= 2)
+        .map(|t| t.to_ascii_lowercase())
+        .filter(|w| !is_stopword(w))
+        .collect();
+    let raw_q_stems = content_stems(query);
+    let mut q_stems: Vec<String> = Vec::new();
+    let mut q_seen = HashSet::new();
+    for st in &raw_q_stems {
+        if q_seen.insert(st.clone()) {
+            q_stems.push(st.clone());
+        }
+    }
+    if q_stems.is_empty() {
+        return (
+            MemoryPack {
+                hits: Vec::new(),
+                tokens: Vec::new(),
+                total_tokens: 0,
+            },
+            mstats,
+        );
+    }
+
+    // Unified speaker stems & dialog mode across shards + live
+    let mut all_speaker_stems: HashSet<String> = live.speaker_stems.clone();
+    let mut all_lexicon: HashMap<String, Vec<String>> = live.lexicon.clone();
+    let mut any_explicit_ua = live.speakers.contains("user") && live.speakers.contains("assistant");
+    let mut any_inferred_ua = !any_explicit_ua
+        && live.even_count >= 10
+        && live.odd_count >= 10
+        && (live.odd_stem_len / (live.odd_count as f64))
+            >= 2.2 * (live.even_stem_len / (live.even_count as f64)).max(1.0);
+
+    for sh in shards {
+        if (sh.flags & BMEM_FLAG_EXPLICIT_UA) != 0 {
+            any_explicit_ua = true;
+        }
+        if (sh.flags & BMEM_FLAG_INFERRED_UA) != 0 {
+            any_inferred_ua = true;
+        }
+        for sp in sh.speaker_stems() {
+            all_speaker_stems.insert(sp.clone());
+        }
+        for (k, exps) in sh.lexicon_entries() {
+            let entry = all_lexicon.entry(k.clone()).or_default();
+            for e in exps {
+                if !entry.contains(e) {
+                    entry.push(e.clone());
+                }
+            }
+        }
+    }
+
+    let mut target_speakers: HashSet<String> = HashSet::new();
+    let mut target_speaker_hashes: HashSet<u32> = HashSet::new();
+    for st in &q_stems {
+        if st != "user" && st != "assist" && all_speaker_stems.contains(st) {
+            target_speakers.insert(st.clone());
+            target_speaker_hashes.insert(speaker_hash32(Some(st.as_str())));
+        }
+    }
+    let single_named_speaker = target_speakers.len() == 1 && all_speaker_stems.len() >= 2;
+    let is_user_assistant_log = any_explicit_ua || any_inferred_ua;
+    let asks_assistant = is_user_assistant_log && asks_about_assistant(query);
+    let first_person = is_user_assistant_log && has_first_person(query);
+    let date_window = query_day.and_then(|qd| parse_relative_date_window(query, qd));
+
+    let global_df_of = |stem: &str| -> usize {
+        let mut g = live.df.get(stem).copied().unwrap_or(0);
+        for sh in shards {
+            g += sh.stem_df(stem);
+        }
+        g
+    };
+
+    let mut primary_terms: Vec<(String, f64)> = Vec::new();
+    let mut concept_terms: Vec<(String, f64)> = Vec::new();
+    let mut term_seen: HashSet<String> = HashSet::new();
+
+    for st in &q_stems {
+        let w = if target_speakers.contains(st) { 0.20 } else { 1.0 };
+        primary_terms.push((st.clone(), w));
+        term_seen.insert(st.clone());
+
+        if global_df_of(st) == 0 {
+            let mut fz = live.fuzzy_recover_oov(st);
+            for sh in shards {
+                fz.extend(sh.fuzzy_recover_oov(st));
+            }
+            fz.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            for (cand, sim) in fz.into_iter().take(2) {
+                if term_seen.insert(cand.clone()) {
+                    primary_terms.push((cand, 0.75 * sim));
+                }
+            }
+        }
+        for &abbr in expand_abbreviation(st) {
+            let ab = light_stem(abbr);
+            if global_df_of(&ab) > 0 && term_seen.insert(ab.clone()) {
+                primary_terms.push((ab, 0.85));
+            }
+        }
+    }
+    for w in &raw_q_words {
+        for &abbr in expand_abbreviation(w) {
+            let ab = light_stem(abbr);
+            if global_df_of(&ab) > 0 && term_seen.insert(ab.clone()) {
+                primary_terms.push((ab, 0.85));
+            }
+        }
+    }
+
+    let n_docs = total_turns as f64;
+    let total_stem_len: f64 = shards.iter().map(|s| s.total_stem_len()).sum::<f64>()
+        + live.total_stem_len_value();
+    let avgdl = (total_stem_len / n_docs).max(1.0);
+    let k1 = 1.2;
+    let b = 0.5;
+
+    if cfg.concept_weight > 0.0 && !all_lexicon.is_empty() {
+        let max_lex_df = ((n_docs * 0.25).max(8.0)) as usize;
+        for key in &q_stems {
+            if target_speakers.contains(key) {
+                continue;
+            }
+            if let Some(exps) = all_lexicon.get(key) {
+                for es in exps {
+                    let df_v = global_df_of(es);
+                    if df_v > 0 && df_v <= max_lex_df && term_seen.insert(es.clone()) {
+                        concept_terms.push((es.clone(), cfg.concept_weight));
+                    }
+                }
+            }
+        }
+    }
+
+    let q_phon = crate::reasoning::extract_phonetic_tokens(query);
+    let all_query_stems: Vec<String> = primary_terms
+        .iter()
+        .chain(concept_terms.iter())
+        .map(|(s, _)| s.clone())
+        .collect();
+
+    // Per-shard 64-Kbit Bloom pruning decision
+    let mut shard_active = vec![false; shards.len()];
+    let narrow_date_scan = date_window.is_some_and(|(_, _, narrow)| narrow);
+    for (s_idx, sh) in shards.iter().enumerate() {
+        if sh.num_turns() == 0 {
+            continue;
+        }
+        let stem_hit = sh.bloom_might_match_stems(&all_query_stems);
+        let phon_hit = !q_phon.is_empty() && sh.bloom_might_match_phonetics(&q_phon);
+        if stem_hit || phon_hit || narrow_date_scan {
+            shard_active[s_idx] = true;
+            mstats.shards_evaluated += 1;
+        } else {
+            mstats.shards_bloom_pruned += 1;
+        }
+    }
+
+    let live_ord = shards.len() as u16;
+    let mut base_sc: HashMap<MultiTurnRef, f64> = HashMap::new();
+    let mut rrf_sc: HashMap<MultiTurnRef, f64> = HashMap::new();
+    let mut active_facets = 0usize;
+    let mut matched_per_turn: HashMap<MultiTurnRef, Vec<usize>> = HashMap::new();
+    let mut term_idfs = Vec::with_capacity(primary_terms.len() + concept_terms.len());
+
+    let turn_dl = |tref: MultiTurnRef| -> f64 {
+        if tref.shard_ord == live_ord {
+            live.turns
+                .get(tref.turn_idx as usize)
+                .map_or(avgdl, |t| t.stem_len)
+        } else {
+            shards[tref.shard_ord as usize]
+                .turn_meta_v3(tref.turn_idx as usize)
+                .map_or(avgdl, |m| m.stem_len())
+        }
+    };
+    let is_target_speaker_turn = |tref: MultiTurnRef| -> bool {
+        if tref.shard_ord == live_ord {
+            live.turns
+                .get(tref.turn_idx as usize)
+                .and_then(|t| t.speaker_stem.as_ref())
+                .is_some_and(|ss| target_speakers.contains(ss))
+        } else {
+            shards[tref.shard_ord as usize]
+                .turn_meta_v3(tref.turn_idx as usize)
+                .is_some_and(|m| m.speaker_hash32 != 0 && target_speaker_hashes.contains(&m.speaker_hash32))
+        }
+    };
+
+    for (qi, (st, weight)) in primary_terms.iter().enumerate() {
+        let gdf = global_df_of(st);
+        if gdf == 0 {
+            term_idfs.push(0.0);
+            continue;
+        }
+        let df_f = gdf as f64;
+        let idf = ((n_docs - df_f + 0.5) / (df_f + 0.5) + 1.0).ln();
+        let weighted_idf = idf * (*weight);
+        term_idfs.push(weighted_idf);
+
+        let do_rrf = *weight >= 0.5 && !target_speakers.contains(st) && weighted_idf >= 1.5;
+        let mut facet_hits: Vec<(MultiTurnRef, f64)> = Vec::new();
+
+        for (s_idx, sh) in shards.iter().enumerate() {
+            if !shard_active[s_idx] {
+                continue;
+            }
+            let s_ord = s_idx as u16;
+            sh.visit_stem_postings(st, |doc, tf| {
+                let tref = MultiTurnRef {
+                    shard_ord: s_ord,
+                    turn_idx: doc as u32,
+                };
+                let dl = turn_dl(tref);
+                let raw_bm = bm25_term_score(tf as f64, dl, avgdl, idf, k1, b);
+                *base_sc.entry(tref).or_insert(0.0) += (*weight) * raw_bm;
+                matched_per_turn.entry(tref).or_default().push(qi);
+                if do_rrf {
+                    let mut fsc = bm25_term_score(tf as f64, dl, avgdl, weighted_idf, k1, b);
+                    if single_named_speaker && is_target_speaker_turn(tref) {
+                        fsc *= 1.35;
+                    }
+                    facet_hits.push((tref, fsc));
+                }
+            });
+        }
+        if let Some(dlist) = live.postings.get(st) {
+            for &ti in dlist {
+                let tref = MultiTurnRef {
+                    shard_ord: live_ord,
+                    turn_idx: ti as u32,
+                };
+                let tf = *live.turns[ti].stem_tf.get(st).unwrap_or(&1) as f64;
+                let dl = live.turns[ti].stem_len;
+                let raw_bm = bm25_term_score(tf, dl, avgdl, idf, k1, b);
+                *base_sc.entry(tref).or_insert(0.0) += (*weight) * raw_bm;
+                matched_per_turn.entry(tref).or_default().push(qi);
+                if do_rrf {
+                    let mut fsc = bm25_term_score(tf, dl, avgdl, weighted_idf, k1, b);
+                    if single_named_speaker && is_target_speaker_turn(tref) {
+                        fsc *= 1.35;
+                    }
+                    facet_hits.push((tref, fsc));
+                }
+            }
+        }
+
+        if do_rrf && !facet_hits.is_empty() {
+            active_facets += 1;
+            facet_hits.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            for (rank, &(tref, _)) in facet_hits.iter().take(24).enumerate() {
+                *rrf_sc.entry(tref).or_insert(0.0) +=
+                    (weighted_idf.min(5.0) * 1.6) / (12.0 + (rank as f64));
+            }
+        }
+    }
+
+    if active_facets >= 2 {
+        for (tref, add) in rrf_sc {
+            *base_sc.entry(tref).or_insert(0.0) += add;
+        }
+    }
+
+    // Caller-injected lexicon concept terms
+    let primary_count = primary_terms.len();
+    let mut concept_sc: HashMap<MultiTurnRef, f64> = HashMap::new();
+    for (ci, (st, weight)) in concept_terms.iter().enumerate() {
+        let gdf = global_df_of(st);
+        if gdf == 0 {
+            term_idfs.push(0.0);
+            continue;
+        }
+        let df_f = gdf as f64;
+        let idf = ((n_docs - df_f + 0.5) / (df_f + 0.5) + 1.0).ln();
+        term_idfs.push(idf * (*weight) * 0.45);
+        for (s_idx, sh) in shards.iter().enumerate() {
+            if !shard_active[s_idx] {
+                continue;
+            }
+            let s_ord = s_idx as u16;
+            sh.visit_stem_postings(st, |doc, _tf| {
+                let tref = MultiTurnRef {
+                    shard_ord: s_ord,
+                    turn_idx: doc as u32,
+                };
+                let dl = turn_dl(tref);
+                let len_norm = (avgdl / dl.max(avgdl)).sqrt();
+                *concept_sc.entry(tref).or_insert(0.0) += (*weight) * idf * len_norm;
+                matched_per_turn.entry(tref).or_default().push(primary_count + ci);
+            });
+        }
+        if let Some(dlist) = live.postings.get(st) {
+            for &ti in dlist {
+                let tref = MultiTurnRef {
+                    shard_ord: live_ord,
+                    turn_idx: ti as u32,
+                };
+                let dl = live.turns[ti].stem_len;
+                let len_norm = (avgdl / dl.max(avgdl)).sqrt();
+                *concept_sc.entry(tref).or_insert(0.0) += (*weight) * idf * len_norm;
+                matched_per_turn.entry(tref).or_default().push(primary_count + ci);
+            }
+        }
+    }
+    for (tref, csc) in concept_sc {
+        *base_sc.entry(tref).or_insert(0.0) += csc.min(cfg.concept_cap * 0.5);
+    }
+
+    // Cross-script Katakana <-> ASCII phonetic postings across active shards + live
+    if !q_phon.is_empty() {
+        for (s_idx, sh) in shards.iter().enumerate() {
+            if !shard_active[s_idx] {
+                continue;
+            }
+            let s_ord = s_idx as u16;
+            sh.visit_phonetic_matches(&q_phon, |doc, df, is_exact| {
+                let tref = MultiTurnRef {
+                    shard_ord: s_ord,
+                    turn_idx: doc as u32,
+                };
+                let df_f = df.max(1) as f64;
+                let idf = ((n_docs - df_f + 0.5) / (df_f + 0.5) + 1.0).ln().max(1.0);
+                let exact_w = if is_exact { 1.15 } else { 0.90 };
+                let dl = turn_dl(tref);
+                *base_sc.entry(tref).or_insert(0.0) +=
+                    exact_w * bm25_term_score(1.0, dl, avgdl, idf, k1, b);
+            });
+        }
+        let has_q_kata = q_phon.iter().any(|p| p.is_katakana);
+        if has_q_kata || !live.katakana_phon_postings.is_empty() {
+            for qt in &q_phon {
+                let target_map = if qt.is_katakana {
+                    &live.ascii_phon_postings
+                } else {
+                    if live.katakana_phon_postings.is_empty() {
+                        continue;
+                    }
+                    &live.katakana_phon_postings
+                };
+                for (skel, dlist) in target_map {
+                    if crate::reasoning::phonetic_skeletons_match(&qt.skeleton, skel) {
+                        let df_v = dlist.len() as f64;
+                        let idf = ((n_docs - df_v + 0.5) / (df_v + 0.5) + 1.0).ln().max(1.0);
+                        let exact_w = if skel == &qt.skeleton { 1.15 } else { 0.90 };
+                        for &ti in dlist {
+                            let tref = MultiTurnRef {
+                                shard_ord: live_ord,
+                                turn_idx: ti as u32,
+                            };
+                            let dl = live.turns[ti].stem_len;
+                            *base_sc.entry(tref).or_insert(0.0) +=
+                                exact_w * bm25_term_score(1.0, dl, avgdl, idf, k1, b);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Narrow relative date-window seeding ("yesterday", "3 days ago") if lexical matches are sparse
+    if let Some((min_d, max_d, true)) = date_window {
+        if base_sc.len() < 16 {
+            for (s_idx, sh) in shards.iter().enumerate() {
+                let s_ord = s_idx as u16;
+                for ti in 0..sh.num_turns() {
+                    let day_opt = sh
+                        .turn_meta_v3(ti)
+                        .map(|m| m.day)
+                        .or_else(|| sh.turn_view(ti).map(|(d, _, _, _)| d));
+                    if let Some(d) = day_opt {
+                        if d >= min_d && d <= max_d {
+                            base_sc
+                                .entry(MultiTurnRef {
+                                    shard_ord: s_ord,
+                                    turn_idx: ti as u32,
+                                })
+                                .or_insert(0.0);
+                        }
+                    }
+                }
+            }
+            for (ti, t) in live.turns.iter().enumerate() {
+                if t.day >= min_d && t.day <= max_d {
+                    base_sc
+                        .entry(MultiTurnRef {
+                            shard_ord: live_ord,
+                            turn_idx: ti as u32,
+                        })
+                        .or_insert(0.0);
+                }
+            }
+        }
+    }
+
+    // Same-session ±1 / ±2 adjacency propagation + sparse session topical gravity
+    let turn_session_id = |tref: MultiTurnRef| -> Option<String> {
+        if tref.shard_ord == live_ord {
+            live.turns
+                .get(tref.turn_idx as usize)
+                .map(|t| t.session_id.clone())
+        } else {
+            shards[tref.shard_ord as usize]
+                .turn_view(tref.turn_idx as usize)
+                .map(|(_, sid, _, _)| sid.to_string())
+        }
+    };
+
+    let base_keys: Vec<(MultiTurnRef, f64)> =
+        base_sc.iter().map(|(&k, &v)| (k, v)).collect();
+    let mut candidate_set: HashSet<MultiTurnRef> = base_keys.iter().map(|(k, _)| *k).collect();
+    let mut sess_hits: HashMap<String, Vec<f64>> = HashMap::new();
+
+    for &(tref, sc) in &base_keys {
+        if sc <= 0.05 {
+            continue;
+        }
+        let Some(sid) = turn_session_id(tref) else {
+            continue;
+        };
+        if sc > 0.08 {
+            sess_hits.entry(sid.clone()).or_default().push(sc);
+        }
+        let shard_len = if tref.shard_ord == live_ord {
+            live.len()
+        } else {
+            shards[tref.shard_ord as usize].num_turns()
+        };
+        let ti = tref.turn_idx as usize;
+        for delta in [-2isize, -1, 1, 2] {
+            if (delta.abs() == 1 && cfg.neighbor_weight <= 0.0)
+                || (delta.abs() == 2 && cfg.neighbor2_weight <= 0.0)
+            {
+                continue;
+            }
+            let n_ti = ti as isize + delta;
+            if n_ti >= 0 && (n_ti as usize) < shard_len {
+                let nref = MultiTurnRef {
+                    shard_ord: tref.shard_ord,
+                    turn_idx: n_ti as u32,
+                };
+                if turn_session_id(nref).as_deref() == Some(sid.as_str()) {
+                    candidate_set.insert(nref);
+                }
+            }
+        }
+    }
+
+    let mut sess_sc: HashMap<String, f64> = HashMap::new();
+    if cfg.session_weight > 0.0 {
+        for (sid, mut vals) in sess_hits {
+            vals.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+            let tk = vals.len().min(3);
+            let mean = vals.iter().take(tk).sum::<f64>() / (tk as f64);
+            sess_sc.insert(sid, mean);
+        }
+    }
+
+    let q_bigrams: Vec<(String, String)> = raw_q_stems
+        .windows(2)
+        .filter(|w| !target_speakers.contains(&w[0]) && !target_speakers.contains(&w[1]))
+        .map(|w| (w[0].clone(), w[1].clone()))
+        .collect();
+    let is_temp_q = is_temporal_query(query);
+
+    mstats.sparse_turns_scored = candidate_set.len();
+    let mut scored_candidates: Vec<(MultiTurnRef, f64)> = Vec::with_capacity(candidate_set.len());
+
+    for tref in candidate_set {
+        let mut sc = base_sc.get(&tref).copied().unwrap_or(0.0);
+        let Some((day, sid_str, _tid_str, norm_txt, has_temp, is_user_t, is_asst_t)) = (if tref.shard_ord == live_ord {
+            live.turns.get(tref.turn_idx as usize).map(|t| {
+                let iu = if any_explicit_ua {
+                    t.speaker.as_deref() == Some("user")
+                } else {
+                    t.pos_in_session % 2 == 0
+                };
+                let ia = if any_explicit_ua {
+                    t.speaker.as_deref() == Some("assistant")
+                } else {
+                    t.pos_in_session % 2 == 1
+                };
+                (
+                    t.day,
+                    t.session_id.as_str(),
+                    t.turn_id.as_str(),
+                    t.norm_text.as_str(),
+                    t.has_temporal_cue,
+                    iu,
+                    ia,
+                )
+            })
+        } else {
+            let sh = shards[tref.shard_ord as usize];
+            let ti = tref.turn_idx as usize;
+            sh.turn_view(ti).map(|(d, sid, tid, txt)| {
+                let (ht, iu, ia) = if let Some(m) = sh.turn_meta_v3(ti) {
+                    let u = if any_explicit_ua {
+                        m.is_user_speaker()
+                    } else {
+                        m.pos_in_session % 2 == 0
+                    };
+                    let a = if any_explicit_ua {
+                        m.is_assistant_speaker()
+                    } else {
+                        m.pos_in_session % 2 == 1
+                    };
+                    (m.has_temporal_cue(), u, a)
+                } else {
+                    (has_temporal_cue(txt), ti % 2 == 0, ti % 2 == 1)
+                };
+                (d, sid, tid, txt, ht, iu, ia)
+            })
+        }) else {
+            continue;
+        };
+
+        let ti = tref.turn_idx as usize;
+        if cfg.neighbor_weight > 0.0 {
+            if ti > 0 {
+                let prev = MultiTurnRef {
+                    shard_ord: tref.shard_ord,
+                    turn_idx: (ti - 1) as u32,
+                };
+                if let Some(&psc) = base_sc.get(&prev) {
+                    if turn_session_id(prev).as_deref() == Some(sid_str) {
+                        sc += cfg.neighbor_weight * psc;
+                    }
+                }
+            }
+            let next = MultiTurnRef {
+                shard_ord: tref.shard_ord,
+                turn_idx: (ti + 1) as u32,
+            };
+            if let Some(&nsc) = base_sc.get(&next) {
+                if turn_session_id(next).as_deref() == Some(sid_str) {
+                    sc += cfg.neighbor_weight * nsc;
+                }
+            }
+        }
+        if cfg.neighbor2_weight > 0.0 {
+            if ti >= 2 {
+                let prev2 = MultiTurnRef {
+                    shard_ord: tref.shard_ord,
+                    turn_idx: (ti - 2) as u32,
+                };
+                if let Some(&psc) = base_sc.get(&prev2) {
+                    if turn_session_id(prev2).as_deref() == Some(sid_str) {
+                        sc += cfg.neighbor2_weight * psc;
+                    }
+                }
+            }
+            let next2 = MultiTurnRef {
+                shard_ord: tref.shard_ord,
+                turn_idx: (ti + 2) as u32,
+            };
+            if let Some(&nsc) = base_sc.get(&next2) {
+                if turn_session_id(next2).as_deref() == Some(sid_str) {
+                    sc += cfg.neighbor2_weight * nsc;
+                }
+            }
+        }
+
+        if cfg.session_weight > 0.0 {
+            let ss = sess_sc.get(sid_str).copied().unwrap_or(0.0);
+            if sc > 0.05 {
+                sc += cfg.session_weight * ss;
+            } else if ss > 0.0 {
+                sc += (if is_user_assistant_log { 1.0 } else { 0.30 }) * cfg.session_weight * ss;
+            }
+        }
+
+        if cfg.bigram_weight > 0.0 && sc > 0.1 && !q_bigrams.is_empty() {
+            let (_, body) = split_speaker(norm_txt);
+            let t_stems = content_stems(body);
+            let bg_hits = q_bigrams
+                .iter()
+                .filter(|(a, b_st)| t_stems.windows(2).any(|w| &w[0] == a && &w[1] == b_st))
+                .count();
+            sc += cfg.bigram_weight * (bg_hits as f64);
+        }
+        if cfg.temporal_weight > 0.0 && is_temp_q && has_temp && sc > 0.1 {
+            sc += cfg.temporal_weight;
+        }
+        if let Some((min_d, max_d, is_narrow)) = date_window {
+            let d = day as i64;
+            if d >= min_d && d <= max_d {
+                let boost = if is_narrow {
+                    cfg.date_window_weight * 1.4
+                } else {
+                    cfg.date_window_weight * 0.55
+                };
+                if sc > 0.0 || is_narrow {
+                    sc += boost;
+                }
+            } else if is_narrow && d >= min_d - 5 && d <= max_d + 5 && sc > 0.0 {
+                sc += cfg.date_window_weight * 0.65;
+            }
+        }
+
+        let b_raw = base_sc.get(&tref).copied().unwrap_or(0.0);
+        if single_named_speaker && cfg.speaker_boost > 1.0 {
+            if is_target_speaker_turn(tref) {
+                if sc > 0.0 {
+                    sc *= cfg.speaker_boost;
+                } else {
+                    sc = 0.05;
+                }
+            } else if sc > 0.0 {
+                if b_raw > 0.5 {
+                    sc *= 0.90;
+                } else {
+                    sc *= 0.65;
+                }
+            }
+        } else if is_user_assistant_log && sc > 0.0 {
+            if is_user_t {
+                if first_person && !asks_assistant {
+                    sc *= 1.65;
+                }
+            } else if is_asst_t {
+                if asks_assistant {
+                    sc *= 1.20;
+                } else if first_person {
+                    sc *= 0.40;
+                }
+            }
+        }
+
+        if sc > 0.0 {
+            scored_candidates.push((tref, sc));
+        }
+    }
+
+    // Deduplicate `(session_id, turn_id)` newest-shard-first (live_ord > newer shard > older shard)
+    scored_candidates.sort_by(|a, b| {
+        b.0.shard_ord
+            .cmp(&a.0.shard_ord)
+            .then_with(|| b.0.turn_idx.cmp(&a.0.turn_idx))
+    });
+    let mut seen_turn_ids: HashSet<(String, String)> = HashSet::new();
+    scored_candidates.retain(|&(tref, _)| {
+        let pair = if tref.shard_ord == live_ord {
+            live.turns
+                .get(tref.turn_idx as usize)
+                .map(|t| (t.session_id.clone(), t.turn_id.clone()))
+        } else {
+            shards[tref.shard_ord as usize]
+                .turn_view(tref.turn_idx as usize)
+                .map(|(_, s, t, _)| (s.to_string(), t.to_string()))
+        };
+        match pair {
+            Some((s, t)) if !t.is_empty() => seen_turn_ids.insert((s, t)),
+            Some(_) => true,
+            None => false,
+        }
+    });
+
+    scored_candidates.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.0.shard_ord.cmp(&a.0.shard_ord))
+            .then_with(|| a.0.turn_idx.cmp(&b.0.turn_idx))
+    });
+    scored_candidates.truncate(cfg.candidate_pool);
+
+    let q_tok_set: HashSet<TokenId> = tokenizer.encode_text(query).into_iter().collect();
+    let mut covered = vec![0u32; primary_terms.len() + concept_terms.len()];
+    let mut taken = vec![false; scored_candidates.len()];
+    let mut tok_cache: Vec<Option<Vec<TokenId>>> = vec![None; scored_candidates.len()];
+    let mut used_tokens = 0usize;
+    let mut hits: Vec<MemoryPackHit> = Vec::new();
+    let mut out_tokens: Vec<TokenId> = Vec::new();
+    let delim = tokenizer.delimiter();
+
+    let get_cand_tokens = |idx: usize,
+                           tref: MultiTurnRef,
+                           cache: &mut [Option<Vec<TokenId>>]|
+     -> Vec<TokenId> {
+        if let Some(ref c) = cache[idx] {
+            return c.clone();
+        }
+        let toks = if tref.shard_ord == live_ord {
+            live.turns[tref.turn_idx as usize].tokens(tokenizer).to_vec()
+        } else {
+            shards[tref.shard_ord as usize].turn_tokens_or_encode(tref.turn_idx as usize, tokenizer)
+        };
+        cache[idx] = Some(toks.clone());
+        toks
+    };
+
+    loop {
+        let mut best_i: Option<usize> = None;
+        let mut best_val = -1.0f64;
+
+        for (idx, &(tref, sc)) in scored_candidates.iter().enumerate() {
+            if taken[idx] {
+                continue;
+            }
+            let text_byte_len = if tref.shard_ord == live_ord {
+                live.turns[tref.turn_idx as usize].norm_text.len()
+            } else {
+                shards[tref.shard_ord as usize]
+                    .turn_meta_v3(tref.turn_idx as usize)
+                    .map_or(64, |m| m.text_len as usize)
+            };
+            let approx_ex_len = if text_byte_len >= cfg.max_excerpt_tokens * 6 {
+                cfg.max_excerpt_tokens
+            } else {
+                get_cand_tokens(idx, tref, &mut tok_cache)
+                    .len()
+                    .min(cfg.max_excerpt_tokens)
+                    .max(1)
+            };
+            let extra = if hits.is_empty() {
+                approx_ex_len
+            } else {
+                approx_ex_len + 1
+            };
+            if used_tokens + extra > cfg.budget_tokens {
+                continue;
+            }
+
+            let cov = matched_per_turn
+                .get(&tref)
+                .map(|mq| submodular_marginal_gain(&term_idfs, mq, &covered, cfg.coverage_gamma))
+                .unwrap_or(0.0);
+            let val = sc + cfg.coverage_weight * cov;
+            if val > best_val {
+                best_val = val;
+                best_i = Some(idx);
+            }
+        }
+
+        let Some(bi) = best_i else {
+            break;
+        };
+        taken[bi] = true;
+        let (tref, sc) = scored_candidates[bi];
+        let turn_tokens = get_cand_tokens(bi, tref, &mut tok_cache);
+        let excerpt = best_token_window(&turn_tokens, &q_tok_set, cfg.max_excerpt_tokens);
+        let delim_cost = if hits.is_empty() { 0 } else { 1 };
+        if used_tokens + delim_cost + excerpt.len() > cfg.budget_tokens {
+            continue;
+        }
+        if delim_cost == 1 {
+            out_tokens.push(delim);
+        }
+        out_tokens.extend_from_slice(&excerpt);
+        used_tokens = out_tokens.len();
+
+        if let Some(mq) = matched_per_turn.get(&tref) {
+            for &qi in mq {
+                if qi < covered.len() {
+                    covered[qi] += 1;
+                }
+            }
+        }
+
+        let (sid, tid) = if tref.shard_ord == live_ord {
+            let t = &live.turns[tref.turn_idx as usize];
+            (t.session_id.clone(), t.turn_id.clone())
+        } else {
+            let (_, s, t, _) = shards[tref.shard_ord as usize]
+                .turn_view(tref.turn_idx as usize)
+                .unwrap_or((0, "", "", ""));
+            (s.to_string(), t.to_string())
+        };
+        hits.push(MemoryPackHit {
+            session_id: sid,
+            turn_id: tid,
+            score: sc,
+            excerpt_tokens: excerpt,
+        });
+    }
+
+    (
+        MemoryPack {
+            hits,
+            total_tokens: out_tokens.len(),
+            tokens: out_tokens,
+        },
+        mstats,
+    )
 }
 
 #[cfg(test)]

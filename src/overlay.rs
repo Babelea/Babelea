@@ -13,7 +13,10 @@ use crate::entities::extract_entities;
 use crate::fact::{fnv1a, Day, FactId, TokenId};
 use crate::index::Index;
 use crate::ingest::{ingest_raw_facts, RawFact};
-use crate::memory::{content_stems, MemoryConfig, MemoryIndex, MemoryPack};
+use crate::memory::{
+    content_stems, merge_bmem_shards, retrieve_and_pack_multi_shard, MappedMemoryPack,
+    MemoryConfig, MemoryIndex, MemoryPack, MultiShardMemoryStats,
+};
 use crate::repack::RepackRequest;
 use crate::retrieve::candidates_for_query;
 use crate::store::Store;
@@ -29,7 +32,8 @@ const WAL_TAG_UPSERT: u8 = 1;
 const WAL_TAG_TOMBSTONE: u8 = 2;
 const WAL_TAG_MEMORY_TURN: u8 = 3;
 
-const BMAN_MAGIC: [u8; 8] = *b"BMAN\x00\x01\x00\x00";
+const BMAN_V1_MAGIC: [u8; 8] = *b"BMAN\x00\x01\x00\x00";
+const BMAN_V2_MAGIC: [u8; 8] = *b"BMAN\x00\x02\x00\x00";
 const MAX_MANIFEST_SHARDS: usize = 4096;
 
 /// Origin of a hit returned by [`OverlayEngine`].
@@ -105,7 +109,7 @@ impl Default for LsmConfig {
     }
 }
 
-/// One shard record inside a CRC-verified `.bmanifest` directory file.
+/// One `.bpack` shard record inside a CRC-verified `.bmanifest` directory file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BmanifestEntry {
     pub shard_id: u64,
@@ -114,12 +118,22 @@ pub struct BmanifestEntry {
     pub btomb_rel: String,
 }
 
-/// CRC-verified multi-shard LSM manifest (`<stem>.bmanifest`).
+/// One `.bmem` v3 `mmap` conversational shard record inside `.bmanifest` (`BMAN v2`).
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BmemManifestEntry {
+    pub mem_shard_id: u64,
+    pub level: u8,
+    pub bmem_rel: String,
+}
+
+/// CRC-verified multi-shard LSM manifest (`<stem>.bmanifest`, `BMAN v2` with `v1` read compatibility).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Bmanifest {
     pub generation: u64,
     pub next_shard_id: u64,
     pub entries: Vec<BmanifestEntry>,
+    pub next_mem_shard_id: u64,
+    pub mem_entries: Vec<BmemManifestEntry>,
 }
 
 /// Strictly validates that `name` is a single normal basename with zero directory traversal.
@@ -144,6 +158,15 @@ pub fn manifest_path_for(bpack_path: &Path) -> PathBuf {
         bpack_path.with_extension("bmanifest")
     } else {
         PathBuf::from(format!("{}.bmanifest", bpack_path.display()))
+    }
+}
+
+/// Derive the primary `L2` `.bmem` sidecar path corresponding to an anchor `.bpack` path.
+pub fn bmem_path_for(bpack_path: &Path) -> PathBuf {
+    if bpack_path.extension().and_then(|e| e.to_str()) == Some("bpack") {
+        bpack_path.with_extension("bmem")
+    } else {
+        PathBuf::from(format!("{}.bmem", bpack_path.display()))
     }
 }
 
@@ -178,20 +201,29 @@ fn shard_btomb_rel(anchor_path: &Path, shard_id: u64) -> io::Result<String> {
     Ok(format!("{stem}.s{shard_id:08x}.btomb"))
 }
 
+fn mem_shard_rel(anchor_path: &Path, mem_shard_id: u64) -> io::Result<String> {
+    let stem = anchor_stem_prefix(anchor_path)?;
+    Ok(format!("{stem}.m{mem_shard_id:08x}.bmem"))
+}
+
 impl Bmanifest {
     pub fn encode(&self) -> io::Result<Vec<u8>> {
-        if self.entries.is_empty() || self.entries.len() > MAX_MANIFEST_SHARDS {
+        if self.entries.is_empty()
+            || self.entries.len() > MAX_MANIFEST_SHARDS
+            || self.mem_entries.len() > MAX_MANIFEST_SHARDS
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "invalid shard count in .bmanifest",
             ));
         }
-        let mut buf = Vec::with_capacity(64 + self.entries.len() * 64);
-        buf.extend_from_slice(&BMAN_MAGIC);
+        let mut buf =
+            Vec::with_capacity(64 + (self.entries.len() + self.mem_entries.len()) * 64);
+        buf.extend_from_slice(&BMAN_V2_MAGIC);
         buf.extend_from_slice(&self.generation.to_le_bytes());
         buf.extend_from_slice(&self.next_shard_id.to_le_bytes());
         buf.extend_from_slice(&(self.entries.len() as u32).to_le_bytes());
-        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&(self.mem_entries.len() as u32).to_le_bytes());
         for e in &self.entries {
             if !is_safe_manifest_filename(&e.bpack_rel)
                 || (!e.btomb_rel.is_empty() && !is_safe_manifest_filename(&e.btomb_rel))
@@ -206,13 +238,27 @@ impl Bmanifest {
             write_str(&mut buf, &e.bpack_rel);
             write_str(&mut buf, &e.btomb_rel);
         }
+        buf.extend_from_slice(&self.next_mem_shard_id.to_le_bytes());
+        for me in &self.mem_entries {
+            if !is_safe_manifest_filename(&me.bmem_rel) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "unsafe .bmem filename in .bmanifest",
+                ));
+            }
+            buf.extend_from_slice(&me.mem_shard_id.to_le_bytes());
+            buf.push(me.level);
+            write_str(&mut buf, &me.bmem_rel);
+        }
         let crc = fnv1a(&buf);
         buf.extend_from_slice(&crc.to_le_bytes());
         Ok(buf)
     }
 
     pub fn decode(buf: &[u8]) -> io::Result<Self> {
-        if buf.len() < 40 || buf[..8] != BMAN_MAGIC {
+        let is_v1 = buf.len() >= 40 && buf[..8] == BMAN_V1_MAGIC;
+        let is_v2 = buf.len() >= 48 && buf[..8] == BMAN_V2_MAGIC;
+        if !is_v1 && !is_v2 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "invalid .bmanifest magic or truncated header",
@@ -236,10 +282,14 @@ impl Bmanifest {
         let num_shards = read_u32(buf, &mut pos).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidData, "truncated .bmanifest num_shards")
         })? as usize;
-        let _reserved = read_u32(buf, &mut pos).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "truncated .bmanifest reserved")
-        })?;
-        if num_shards == 0 || num_shards > MAX_MANIFEST_SHARDS {
+        let num_mem_or_res = read_u32(buf, &mut pos).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "truncated .bmanifest header field")
+        })? as usize;
+        let num_mem_shards = if is_v2 { num_mem_or_res } else { 0 };
+        if num_shards == 0
+            || num_shards > MAX_MANIFEST_SHARDS
+            || num_mem_shards > MAX_MANIFEST_SHARDS
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "out-of-range shard count in .bmanifest",
@@ -280,6 +330,46 @@ impl Bmanifest {
                 btomb_rel,
             });
         }
+
+        let mut next_mem_shard_id = 1u64;
+        let mut mem_entries = Vec::with_capacity(num_mem_shards);
+        if is_v2 {
+            next_mem_shard_id = read_u64(buf, &mut pos).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "truncated .bmanifest next_mem_shard_id",
+                )
+            })?;
+            for _ in 0..num_mem_shards {
+                let mem_shard_id = read_u64(buf, &mut pos).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "truncated .bmanifest mem_shard_id")
+                })?;
+                let level = read_u8(buf, &mut pos).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "truncated .bmanifest mem level")
+                })?;
+                let bmem_rel = read_str(buf, &mut pos).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "truncated .bmanifest bmem_rel")
+                })?;
+                if pos > payload_end {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "corrupt .bmanifest mem_entry bounds",
+                    ));
+                }
+                if !is_safe_manifest_filename(&bmem_rel) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "unsafe .bmem path in .bmanifest",
+                    ));
+                }
+                mem_entries.push(BmemManifestEntry {
+                    mem_shard_id,
+                    level: level.max(1),
+                    bmem_rel,
+                });
+            }
+        }
+
         if pos != payload_end {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -290,6 +380,8 @@ impl Bmanifest {
             generation,
             next_shard_id,
             entries,
+            next_mem_shard_id,
+            mem_entries,
         })
     }
 
@@ -332,6 +424,21 @@ pub struct OverlayShard {
 impl OverlayShard {
     pub fn live_facts(&self) -> usize {
         (self.bpack.num_facts() as usize).saturating_sub(self.tombstone.dead_count())
+    }
+}
+
+/// One immutable `mmap`-backed `.bmem` v3 conversational memory shard in [`OverlayEngine`].
+pub struct OverlayMemoryShard {
+    pub mem_shard_id: u64,
+    pub level: u8,
+    pub bmem: std::sync::Arc<MappedMemoryPack>,
+    pub bmem_path: Option<PathBuf>,
+    last_bmem_sig: Option<FileSig>,
+}
+
+impl OverlayMemoryShard {
+    pub fn num_turns(&self) -> usize {
+        self.bmem.num_turns()
     }
 }
 
@@ -551,17 +658,21 @@ struct WalUpsertEntry {
 
 pub struct OverlayEngine {
     shards: Vec<OverlayShard>,
+    mem_shards: Vec<OverlayMemoryShard>,
     bpack_path: Option<PathBuf>,
     tombstone_path: Option<PathBuf>,
     manifest_path: Option<PathBuf>,
     last_manifest_sig: Option<FileSig>,
+    last_default_bmem_sig: Option<FileSig>,
     manifest_generation: u64,
     next_shard_id: u64,
+    next_mem_shard_id: u64,
     lsm_config: LsmConfig,
     wal_path: Option<PathBuf>,
     last_wal_ino: u64,
     wal_read_offset: u64,
     auto_compact: Option<(usize, PathBuf)>,
+    auto_flush_memory: Option<usize>,
     mem_repo_path: Option<PathBuf>,
     delta_store: Store,
     delta_index: Index,
@@ -578,16 +689,28 @@ pub struct OverlayEngine {
 struct AsyncCompactionOutput {
     anchor_path: PathBuf,
     extra_shards: Vec<(u64, PathBuf, PathBuf)>,
+    consolidated_bmem_path: Option<PathBuf>,
     manifest_written: bool,
     manifest_generation: u64,
     next_shard_id: u64,
+    next_mem_shard_id: u64,
 }
 
 struct PendingCompaction {
     handle: std::thread::JoinHandle<io::Result<AsyncCompactionOutput>>,
     frozen_delta_ids: HashSet<FactId>,
+    frozen_turn_count: usize,
     concurrent_tombstones: Vec<FactId>,
     retired_shard_files: Vec<PathBuf>,
+}
+
+struct LoadedAnchorState {
+    shards: Vec<OverlayShard>,
+    mem_shards: Vec<OverlayMemoryShard>,
+    manifest_sig: Option<FileSig>,
+    manifest_generation: u64,
+    next_shard_id: u64,
+    next_mem_shard_id: u64,
 }
 
 fn today_day() -> Day {
@@ -623,7 +746,8 @@ fn load_shards_for_anchor(
     bpack_path: &Path,
     primary_tomb_path: Option<&Path>,
     reuse_pool: Option<&[OverlayShard]>,
-) -> io::Result<(Vec<OverlayShard>, Option<FileSig>, u64, u64)> {
+    reuse_mem_pool: Option<&[OverlayMemoryShard]>,
+) -> io::Result<LoadedAnchorState> {
     let mpath = manifest_path_for(bpack_path);
     let try_reuse = |sp: &Path| -> io::Result<(std::sync::Arc<Bpack>, Option<FileSig>)> {
         let sig = file_signature(sp);
@@ -636,6 +760,18 @@ fn load_shards_for_anchor(
         }
         Ok((std::sync::Arc::new(Bpack::open(sp)?), sig))
     };
+    let try_reuse_bmem =
+        |mp: &Path| -> io::Result<(std::sync::Arc<MappedMemoryPack>, Option<FileSig>)> {
+            let sig = file_signature(mp);
+            if let (Some(pool), Some(cur_sig)) = (reuse_mem_pool, sig) {
+                for old in pool {
+                    if old.bmem_path.as_deref() == Some(mp) && old.last_bmem_sig == Some(cur_sig) {
+                        return Ok((std::sync::Arc::clone(&old.bmem), sig));
+                    }
+                }
+            }
+            Ok((std::sync::Arc::new(MappedMemoryPack::open(mp)?), sig))
+        };
 
     if mpath.exists() {
         let manifest = Bmanifest::load_from_path(&mpath)?;
@@ -659,9 +795,11 @@ fn load_shards_for_anchor(
                     .map(Path::to_path_buf)
                     .or_else(|| manifest_tp.clone())
             } else {
-                manifest_tp
-                    .clone()
-                    .or_else(|| shard_btomb_rel(bpack_path, entry.shard_id).ok().map(|r| dir.join(r)))
+                manifest_tp.clone().or_else(|| {
+                    shard_btomb_rel(bpack_path, entry.shard_id)
+                        .ok()
+                        .map(|r| dir.join(r))
+                })
             };
 
             let mut tomb = match effective_tp.as_deref() {
@@ -694,8 +832,51 @@ fn load_shards_for_anchor(
                 phonetic_index: std::sync::OnceLock::new(),
             });
         }
+
+        let mut mem_shards = Vec::with_capacity(manifest.mem_entries.len().max(1));
+        let mut max_msid = 0u64;
+        if !manifest.mem_entries.is_empty() {
+            for me in &manifest.mem_entries {
+                max_msid = max_msid.max(me.mem_shard_id);
+                let mp = dir.join(&me.bmem_rel);
+                if mp.exists() {
+                    let (bmem, bmsig) = try_reuse_bmem(&mp)?;
+                    mem_shards.push(OverlayMemoryShard {
+                        mem_shard_id: me.mem_shard_id,
+                        level: me.level,
+                        bmem,
+                        bmem_path: Some(mp),
+                        last_bmem_sig: bmsig,
+                    });
+                }
+            }
+        } else {
+            let default_bmem = bmem_path_for(bpack_path);
+            if default_bmem.exists() {
+                let (bmem, bmsig) = try_reuse_bmem(&default_bmem)?;
+                mem_shards.push(OverlayMemoryShard {
+                    mem_shard_id: 0,
+                    level: 2,
+                    bmem,
+                    bmem_path: Some(default_bmem),
+                    last_bmem_sig: bmsig,
+                });
+            }
+        }
+
         let next_sid = manifest.next_shard_id.max(max_sid.saturating_add(1));
-        Ok((shards, msig, manifest.generation, next_sid))
+        let next_msid = manifest
+            .next_mem_shard_id
+            .max(max_msid.saturating_add(1))
+            .max(1);
+        Ok(LoadedAnchorState {
+            shards,
+            mem_shards,
+            manifest_sig: msig,
+            manifest_generation: manifest.generation,
+            next_shard_id: next_sid,
+            next_mem_shard_id: next_msid,
+        })
     } else {
         let (bpack, bsig) = try_reuse(bpack_path)?;
         let nfacts = bpack.num_facts();
@@ -714,7 +895,26 @@ fn load_shards_for_anchor(
             last_tomb_sig: primary_tomb_path.and_then(file_signature),
             phonetic_index: std::sync::OnceLock::new(),
         };
-        Ok((vec![shard0], None, 0, 1))
+        let mut mem_shards = Vec::new();
+        let default_bmem = bmem_path_for(bpack_path);
+        if default_bmem.exists() {
+            let (bmem, bmsig) = try_reuse_bmem(&default_bmem)?;
+            mem_shards.push(OverlayMemoryShard {
+                mem_shard_id: 0,
+                level: 2,
+                bmem,
+                bmem_path: Some(default_bmem),
+                last_bmem_sig: bmsig,
+            });
+        }
+        Ok(LoadedAnchorState {
+            shards: vec![shard0],
+            mem_shards,
+            manifest_sig: None,
+            manifest_generation: 0,
+            next_shard_id: 1,
+            next_mem_shard_id: 1,
+        })
     }
 }
 
@@ -743,22 +943,26 @@ impl OverlayEngine {
     /// Open an immutable `.bpack` (and any companion `.bmanifest` LSM shard hierarchy)
     /// via `mmap` and attach an optional `.btomb` sidecar.
     pub fn open(bpack_path: &Path, tombstone_path: Option<&Path>) -> io::Result<Self> {
-        let (shards, last_manifest_sig, manifest_generation, next_shard_id) =
-            load_shards_for_anchor(bpack_path, tombstone_path, None)?;
+        let loaded = load_shards_for_anchor(bpack_path, tombstone_path, None, None)?;
         let mpath = manifest_path_for(bpack_path);
+        let default_bmem_sig = file_signature(&bmem_path_for(bpack_path));
         Ok(Self {
-            shards,
+            shards: loaded.shards,
+            mem_shards: loaded.mem_shards,
             bpack_path: Some(bpack_path.to_path_buf()),
             tombstone_path: tombstone_path.map(Path::to_path_buf),
             manifest_path: Some(mpath),
-            last_manifest_sig,
-            manifest_generation,
-            next_shard_id,
+            last_manifest_sig: loaded.manifest_sig,
+            last_default_bmem_sig: default_bmem_sig,
+            manifest_generation: loaded.manifest_generation,
+            next_shard_id: loaded.next_shard_id,
+            next_mem_shard_id: loaded.next_mem_shard_id,
             lsm_config: LsmConfig::default(),
             wal_path: None,
             last_wal_ino: 0,
             wal_read_offset: 0,
             auto_compact: None,
+            auto_flush_memory: None,
             mem_repo_path: None,
             delta_store: Store::new(),
             delta_index: Index::new(),
@@ -887,6 +1091,31 @@ impl OverlayEngine {
         self.manifest_generation
     }
 
+    /// Configure automatic `L0 -> L1` `.bmem` v3 shard flush whenever live `self.memory.len() >= max_live_turns`.
+    pub fn set_auto_flush_memory(&mut self, max_live_turns: usize) {
+        self.auto_flush_memory = (max_live_turns > 0).then_some(max_live_turns);
+    }
+
+    pub fn num_memory_shards(&self) -> usize {
+        self.mem_shards.len()
+    }
+
+    pub fn memory_shards(&self) -> &[OverlayMemoryShard] {
+        &self.mem_shards
+    }
+
+    pub fn memory_shard_levels(&self) -> Vec<u8> {
+        self.mem_shards.iter().map(|m| m.level).collect()
+    }
+
+    pub fn mapped_memory_turns(&self) -> usize {
+        self.mem_shards.iter().map(OverlayMemoryShard::num_turns).sum()
+    }
+
+    pub fn total_memory_turns(&self) -> usize {
+        self.mapped_memory_turns() + self.memory.len()
+    }
+
     /// Construct an engine from an already-loaded [`Bpack`] (useful for tests).
     pub fn from_bpack(base: Bpack) -> Self {
         let num_facts = base.num_facts();
@@ -903,17 +1132,21 @@ impl OverlayEngine {
         };
         Self {
             shards: vec![shard0],
+            mem_shards: Vec::new(),
             bpack_path: None,
             tombstone_path: None,
             manifest_path: None,
             last_manifest_sig: None,
+            last_default_bmem_sig: None,
             manifest_generation: 0,
             next_shard_id: 1,
+            next_mem_shard_id: 1,
             lsm_config: LsmConfig::default(),
             wal_path: None,
             last_wal_ino: 0,
             wal_read_offset: 0,
             auto_compact: None,
+            auto_flush_memory: None,
             mem_repo_path: None,
             delta_store: Store::new(),
             delta_index: Index::new(),
@@ -950,9 +1183,17 @@ impl OverlayEngine {
 
     fn refresh_disk_signatures(&mut self) {
         self.last_manifest_sig = self.manifest_path.as_deref().and_then(file_signature);
+        self.last_default_bmem_sig = self
+            .bpack_path
+            .as_deref()
+            .map(bmem_path_for)
+            .and_then(|p| file_signature(&p));
         for sh in &mut self.shards {
             sh.last_bpack_sig = sh.bpack_path.as_deref().and_then(file_signature);
             sh.last_tomb_sig = sh.tombstone_path.as_deref().and_then(file_signature);
+        }
+        for ms in &mut self.mem_shards {
+            ms.last_bmem_sig = ms.bmem_path.as_deref().and_then(file_signature);
         }
         if let Some(ref wp) = self.wal_path {
             let (ino, len) = wal_ino_and_len(wp);
@@ -964,6 +1205,11 @@ impl OverlayEngine {
     fn needs_external_sync(&self) -> bool {
         if let Some(ref mp) = self.manifest_path {
             if file_signature(mp) != self.last_manifest_sig {
+                return true;
+            }
+        }
+        if let Some(ref bp) = self.bpack_path {
+            if file_signature(&bmem_path_for(bp)) != self.last_default_bmem_sig {
                 return true;
             }
         }
@@ -979,6 +1225,13 @@ impl OverlayEngine {
                 }
             }
         }
+        for ms in &self.mem_shards {
+            if let Some(ref mp) = ms.bmem_path {
+                if file_signature(mp) != ms.last_bmem_sig {
+                    return true;
+                }
+            }
+        }
         if let Some(ref wp) = self.wal_path {
             if wal_ino_and_len(wp) != (self.last_wal_ino, self.wal_read_offset) {
                 return true;
@@ -988,7 +1241,7 @@ impl OverlayEngine {
     }
 
     /// Synchronize any external updates (`.bwal` appends, per-shard `.btomb` bit flips,
-    /// `.bmanifest` L1/L2 shard flushes, or `.bpack` compaction swaps) committed by sibling processes.
+    /// `.bmanifest` L1/L2 `.bpack`/`.bmem` shard flushes, or compaction swaps) committed by sibling processes.
     /// Fast-paths in ~1–3 µs (`stat` only, zero locking) when no external files changed.
     pub fn sync_external_changes<T: Tokenizer>(&mut self, tokenizer: &T) -> io::Result<bool> {
         if self.pending_compaction.is_some() || !self.needs_external_sync() {
@@ -1006,10 +1259,19 @@ impl OverlayEngine {
             .manifest_path
             .as_deref()
             .map_or(false, |mp| file_signature(mp) != self.last_manifest_sig);
+        let default_bmem_changed = self
+            .bpack_path
+            .as_deref()
+            .map_or(false, |bp| file_signature(&bmem_path_for(bp)) != self.last_default_bmem_sig);
         let any_bpack_changed = self.shards.iter().any(|sh| {
             sh.bpack_path
                 .as_deref()
                 .map_or(false, |sp| file_signature(sp) != sh.last_bpack_sig)
+        });
+        let any_bmem_changed = self.mem_shards.iter().any(|ms| {
+            ms.bmem_path
+                .as_deref()
+                .map_or(false, |mp| file_signature(mp) != ms.last_bmem_sig)
         });
         let (cur_wal_ino, cur_wal_len) = self
             .wal_path
@@ -1020,25 +1282,35 @@ impl OverlayEngine {
             && ((self.wal_read_offset > 0 && cur_wal_ino != self.last_wal_ino)
                 || cur_wal_len < self.wal_read_offset);
 
-        if manifest_changed || any_bpack_changed || wal_rotated {
+        if manifest_changed
+            || default_bmem_changed
+            || any_bpack_changed
+            || any_bmem_changed
+            || wal_rotated
+        {
             if let Some(bp) = self.bpack_path.clone() {
                 if bp.exists() {
-                    let (new_shards, msig, gen, next_sid) = load_shards_for_anchor(
+                    let loaded = load_shards_for_anchor(
                         &bp,
                         self.tombstone_path.as_deref(),
                         Some(&self.shards),
+                        Some(&self.mem_shards),
                     )?;
-                    self.shards = new_shards;
-                    self.last_manifest_sig = msig;
-                    self.manifest_generation = gen;
-                    self.next_shard_id = next_sid;
+                    self.shards = loaded.shards;
+                    self.mem_shards = loaded.mem_shards;
+                    self.last_manifest_sig = loaded.manifest_sig;
+                    self.manifest_generation = loaded.manifest_generation;
+                    self.next_shard_id = loaded.next_shard_id;
+                    self.next_mem_shard_id = loaded.next_mem_shard_id;
                 }
             }
+            let saved_lex = self.memory.lexicon_clone();
             self.delta_store = Store::new();
             self.delta_index = Index::new();
             self.delta_facets.clear();
             self.delta_upsert_log.clear();
             self.memory = MemoryIndex::new();
+            self.memory.set_lexicon(saved_lex);
             self.memory_turn_log.clear();
             if let Some(wp) = self.wal_path.clone() {
                 if wp.exists() {
@@ -1149,7 +1421,7 @@ impl OverlayEngine {
             base_live,
             delta_facts,
             total_live: base_live + delta_facts,
-            memory_turns: self.memory.len(),
+            memory_turns: self.total_memory_turns(),
         }
     }
 
@@ -1360,7 +1632,8 @@ impl OverlayEngine {
         Ok((ids, superseded))
     }
 
-    /// Append one conversational turn into the resident [`MemoryIndex`] (and `.bwal` if attached).
+    /// Append one conversational turn into the live `L0` [`MemoryIndex`] (and `.bwal` if attached),
+    /// automatically flushing to an immutable `L1` `.bmem` v3 `mmap` shard if `auto_flush_memory` is reached.
     pub fn append_memory_turn<T: Tokenizer>(
         &mut self,
         tokenizer: &T,
@@ -1373,9 +1646,10 @@ impl OverlayEngine {
         let _ = self.sync_external_changes_locked(tokenizer)?;
         let sid = session_id.into();
         let tid = turn_id.into();
-        let idx = self
-            .memory
-            .add_turn(tokenizer, sid.clone(), tid.clone(), day, text);
+        let global_ord = self.mapped_memory_turns()
+            + self
+                .memory
+                .add_turn(tokenizer, sid.clone(), tid.clone(), day, text);
         self.memory_turn_log.push(WalTurnEntry {
             day,
             session_id: sid.clone(),
@@ -1386,7 +1660,41 @@ impl OverlayEngine {
             append_wal_memory_turn(wp, day, &sid, &tid, text)?;
         }
         self.refresh_disk_signatures();
-        Ok(idx)
+        if self.pending_compaction.is_none() {
+            if let (Some(max_turns), Some(anchor)) =
+                (self.auto_flush_memory, self.bpack_path.clone())
+            {
+                if self.memory.len() >= max_turns {
+                    self.flush_memory_to_lsm_locked(tokenizer, &anchor)?;
+                }
+            }
+        }
+        Ok(global_ord)
+    }
+
+    /// Retrieve and pack conversational memory turns across all `mmap` `.bmem` v3 shards + live `L0`
+    /// `MemoryIndex` within an exact token budget, returning shard Bloom pruning diagnostics.
+    pub fn memory_pack_with_stats<T: Tokenizer>(
+        &self,
+        tokenizer: &T,
+        query: &str,
+        query_day: Option<Day>,
+        cfg: &MemoryConfig,
+    ) -> (MemoryPack, MultiShardMemoryStats) {
+        if self.mem_shards.is_empty() {
+            let p = self
+                .memory
+                .retrieve_and_pack_at(tokenizer, query, query_day, cfg);
+            let st = MultiShardMemoryStats {
+                shards_evaluated: 0,
+                shards_bloom_pruned: 0,
+                sparse_turns_scored: p.hits.len(),
+            };
+            return (p, st);
+        }
+        let refs: Vec<&MappedMemoryPack> =
+            self.mem_shards.iter().map(|m| m.bmem.as_ref()).collect();
+        retrieve_and_pack_multi_shard(&refs, &self.memory, tokenizer, query, query_day, cfg)
     }
 
     /// Retrieve and pack conversational memory turns within an exact token budget.
@@ -1397,12 +1705,11 @@ impl OverlayEngine {
         query_day: Option<Day>,
         cfg: &MemoryConfig,
     ) -> MemoryPack {
-        self.memory
-            .retrieve_and_pack_at(tokenizer, query, query_day, cfg)
+        self.memory_pack_with_stats(tokenizer, query, query_day, cfg).0
     }
 
-    /// Unified semantic (`.bpack` shards + delta) + episodic (`MemoryIndex`) pack within one exact
-    /// `budget_tokens` cap.
+    /// Unified semantic (`.bpack` shards + delta) + episodic (`.bmem` shards + `MemoryIndex`) pack
+    /// within one exact `budget_tokens` cap.
     pub fn hybrid_pack<T: Tokenizer>(
         &self,
         tokenizer: &T,
@@ -1414,7 +1721,7 @@ impl OverlayEngine {
         memory_ratio: f64,
     ) -> HybridPack {
         let ratio = memory_ratio.clamp(0.0, 1.0);
-        let mem_budget = if self.memory.is_empty() {
+        let mem_budget = if self.total_memory_turns() == 0 {
             0
         } else {
             ((budget_tokens as f64) * ratio).round() as usize
@@ -1422,8 +1729,7 @@ impl OverlayEngine {
         let mut mem_cfg = MemoryConfig::default();
         mem_cfg.budget_tokens = mem_budget;
         let memory_pack = if mem_budget > 0 {
-            self.memory
-                .retrieve_and_pack_at(tokenizer, query, query_day, &mem_cfg)
+            self.memory_pack(tokenizer, query, query_day, &mem_cfg)
         } else {
             MemoryPack {
                 hits: Vec::new(),
@@ -1472,7 +1778,7 @@ impl OverlayEngine {
         dedup_threshold: f64,
     ) -> HybridPack {
         let ratio = memory_ratio.clamp(0.0, 1.0);
-        let mem_budget = if self.memory.is_empty() {
+        let mem_budget = if self.total_memory_turns() == 0 {
             0
         } else {
             ((budget_tokens as f64) * ratio).round() as usize
@@ -1480,8 +1786,7 @@ impl OverlayEngine {
         let mut mem_cfg = MemoryConfig::default();
         mem_cfg.budget_tokens = mem_budget;
         let memory_pack = if mem_budget > 0 {
-            self.memory
-                .retrieve_and_pack_at(tokenizer, query, query_day, &mem_cfg)
+            self.memory_pack(tokenizer, query, query_day, &mem_cfg)
         } else {
             MemoryPack {
                 hits: Vec::new(),
@@ -2554,8 +2859,13 @@ impl OverlayEngine {
 
     fn persist_manifest_locked(&mut self, anchor_path: &Path) -> io::Result<()> {
         let mpath = manifest_path_for(anchor_path);
+        let default_bmem = bmem_path_for(anchor_path);
         let dir = anchor_parent_dir(anchor_path);
-        if self.shards.len() <= 1 {
+        let single_default_bmem = self.mem_shards.is_empty()
+            || (self.mem_shards.len() == 1
+                && self.mem_shards[0].bmem_path.as_deref() == Some(default_bmem.as_path()));
+
+        if self.shards.len() <= 1 && single_default_bmem {
             if mpath.exists() {
                 let _ = std::fs::remove_file(&mpath);
             }
@@ -2609,20 +2919,187 @@ impl OverlayEngine {
             });
         }
 
+        let mut mem_entries = Vec::with_capacity(self.mem_shards.len());
+        for ms in &self.mem_shards {
+            let bmem_rel = ms
+                .bmem_path
+                .as_deref()
+                .and_then(|p| p.file_name())
+                .and_then(|s| s.to_str())
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "missing shard .bmem filename")
+                })?
+                .to_string();
+            mem_entries.push(BmemManifestEntry {
+                mem_shard_id: ms.mem_shard_id,
+                level: ms.level,
+                bmem_rel,
+            });
+        }
+
         self.manifest_generation = self.manifest_generation.saturating_add(1);
         let manifest = Bmanifest {
             generation: self.manifest_generation,
             next_shard_id: self.next_shard_id,
             entries,
+            next_mem_shard_id: self.next_mem_shard_id,
+            mem_entries,
         };
         manifest.save_atomic(&mpath)?;
         self.manifest_path = Some(mpath);
         Ok(())
     }
 
-    /// Flush live `L0` `delta_store` into an immutable `L1` `.bpack` v2 shard + `.bmanifest`
-    /// without rewriting large `L2` base shards, running logarithmic Size-Tiered Merge when
-    /// `>= lsm_config.tier_merge_fanout` same-tier shards accumulate.
+    /// Flush live `L0` conversational turns (`self.memory`) into an immutable `mmap`-backed `L1`
+    /// `.bmem` v3 shard without rewriting large `L2` `.bmem` base shards, running logarithmic
+    /// Size-Tiered Merge in binary space and removing all flushed turns from `.bwal`.
+    pub fn flush_memory_shard<T: Tokenizer>(&mut self, tokenizer: &T) -> io::Result<OverlayStats> {
+        let Some(anchor) = self.bpack_path.clone() else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "cannot flush_memory_shard on an in-memory engine without bpack_path",
+            ));
+        };
+        let _lock = StoreLockGuard::acquire(Some(&anchor))?;
+        let _ = self.sync_external_changes_locked(tokenizer)?;
+        self.flush_memory_to_lsm_locked(tokenizer, &anchor)
+    }
+
+    fn flush_memory_to_lsm_locked<T: Tokenizer>(
+        &mut self,
+        tokenizer: &T,
+        anchor_path: &Path,
+    ) -> io::Result<OverlayStats> {
+        let retired_mem = self.append_live_memory_to_lsm_shards_locked(tokenizer, anchor_path)?;
+        self.persist_manifest_locked(anchor_path)?;
+        for rf in retired_mem {
+            let _ = std::fs::remove_file(rf);
+        }
+        if let Some(ref wp) = self.wal_path {
+            checkpoint_wal(wp, &self.memory_turn_log, &self.delta_upsert_log)?;
+        }
+        self.refresh_disk_signatures();
+        Ok(self.stats())
+    }
+
+    fn append_live_memory_to_lsm_shards_locked<T: Tokenizer>(
+        &mut self,
+        tokenizer: &T,
+        anchor_path: &Path,
+    ) -> io::Result<Vec<PathBuf>> {
+        if self.memory.is_empty() {
+            return Ok(Vec::new());
+        }
+        let dir = anchor_parent_dir(anchor_path);
+        let bmem_bytes = self.memory.to_bytes_with_tokenizer(tokenizer);
+        let msid = self.next_mem_shard_id;
+        self.next_mem_shard_id = self.next_mem_shard_id.saturating_add(1);
+        let m_rel = mem_shard_rel(anchor_path, msid)?;
+        let m_path = dir.join(&m_rel);
+        write_bytes_atomic(&m_path, &bmem_bytes, "mflush")?;
+        let mapped = std::sync::Arc::new(MappedMemoryPack::open(&m_path)?);
+        self.mem_shards.push(OverlayMemoryShard {
+            mem_shard_id: msid,
+            level: 1,
+            bmem: mapped,
+            bmem_path: Some(m_path),
+            last_bmem_sig: None,
+        });
+
+        let saved_lex = self.memory.lexicon_clone();
+        self.memory = MemoryIndex::new();
+        self.memory.set_lexicon(saved_lex);
+        self.memory_turn_log.clear();
+
+        self.maybe_merge_tiered_mem_shards_locked(tokenizer, anchor_path)
+    }
+
+    /// Cascading logarithmic Size-Tiered Merge for `.bmem` v3 shards (`0` re-stemming, `0` BPE
+    /// re-encoding): whenever `>= tier_merge_fanout` trailing `.bmem` shards share the same `level`,
+    /// merges them (and any preceding shard satisfying `prev.num_turns() <= combined_turns * size_tier_ratio`)
+    /// into the next tier while leaving large `L2` `<stem>.bmem` base shards untouched.
+    fn maybe_merge_tiered_mem_shards_locked<T: Tokenizer>(
+        &mut self,
+        tokenizer: &T,
+        anchor_path: &Path,
+    ) -> io::Result<Vec<PathBuf>> {
+        let fanout = self.lsm_config.tier_merge_fanout.max(2);
+        let ratio = self.lsm_config.size_tier_ratio.max(1);
+        let dir = anchor_parent_dir(anchor_path);
+        let default_bmem = bmem_path_for(anchor_path);
+        let mut retired_files: Vec<PathBuf> = Vec::new();
+
+        loop {
+            if self.mem_shards.len() < fanout {
+                break;
+            }
+            let tail_level = self.mem_shards.last().unwrap().level;
+            let mut run_start = self.mem_shards.len() - 1;
+            while run_start > 0 && self.mem_shards[run_start - 1].level == tail_level {
+                run_start -= 1;
+            }
+            let run_len = self.mem_shards.len() - run_start;
+            if run_len < fanout {
+                break;
+            }
+
+            let mut merge_start = run_start;
+            let mut combined_turns: usize = self.mem_shards[merge_start..]
+                .iter()
+                .map(OverlayMemoryShard::num_turns)
+                .sum();
+
+            while merge_start > 0 {
+                let prev_turns = self.mem_shards[merge_start - 1].num_turns();
+                if prev_turns <= combined_turns.saturating_mul(ratio) {
+                    combined_turns = combined_turns.saturating_add(prev_turns);
+                    merge_start -= 1;
+                } else {
+                    break;
+                }
+            }
+
+            let promoted_level = tail_level.saturating_add(1).max(2);
+            let merged_bytes = {
+                let refs: Vec<&MappedMemoryPack> = self.mem_shards[merge_start..]
+                    .iter()
+                    .map(|m| m.bmem.as_ref())
+                    .collect();
+                merge_bmem_shards(&refs, Some(tokenizer))?
+            };
+
+            let (target_msid, target_path) = if merge_start == 0 {
+                (0u64, default_bmem.clone())
+            } else {
+                let msid = self.next_mem_shard_id;
+                self.next_mem_shard_id = self.next_mem_shard_id.saturating_add(1);
+                (msid, dir.join(mem_shard_rel(anchor_path, msid)?))
+            };
+            write_bytes_atomic(&target_path, &merged_bytes, "mtier")?;
+            let mapped = std::sync::Arc::new(MappedMemoryPack::open(&target_path)?);
+
+            for old_ms in self.mem_shards.drain(merge_start..) {
+                if let Some(mp) = old_ms.bmem_path {
+                    if mp != target_path {
+                        retired_files.push(mp);
+                    }
+                }
+            }
+            self.mem_shards.push(OverlayMemoryShard {
+                mem_shard_id: target_msid,
+                level: promoted_level,
+                bmem: mapped,
+                bmem_path: Some(target_path),
+                last_bmem_sig: None,
+            });
+        }
+
+        Ok(retired_files)
+    }
+
+    /// Flush live `L0` `delta_store` (and any pending `L0` conversational turns) into immutable `L1`
+    /// `.bpack` / `.bmem` v3 shards + `.bmanifest` without rewriting large `L2` base shards, shrinking
+    /// `.bwal` to its 8-byte header.
     pub fn flush_delta_shard<T: Tokenizer>(&mut self, tokenizer: &T) -> io::Result<OverlayStats> {
         let Some(anchor) = self.bpack_path.clone() else {
             return Err(io::Error::new(
@@ -2681,6 +3158,23 @@ impl OverlayEngine {
                 merge_bpacks_with_tokenizer(&inputs, &tmp, Some(tokenizer), &opts)?;
                 std::fs::rename(&tmp, anchor_path)?;
             }
+
+            if !self.mem_shards.is_empty() {
+                let refs: Vec<&MappedMemoryPack> =
+                    self.mem_shards.iter().map(|m| m.bmem.as_ref()).collect();
+                let mbytes = merge_bmem_shards(&refs, Some(tokenizer))?;
+                let target_bmem = bmem_path_for(anchor_path);
+                write_bytes_atomic(&target_bmem, &mbytes, "mmigrate")?;
+                let mapped = std::sync::Arc::new(MappedMemoryPack::open(&target_bmem)?);
+                self.mem_shards = vec![OverlayMemoryShard {
+                    mem_shard_id: 0,
+                    level: 2,
+                    bmem: mapped,
+                    bmem_path: Some(target_bmem.clone()),
+                    last_bmem_sig: file_signature(&target_bmem),
+                }];
+            }
+
             let reopened = std::sync::Arc::new(Bpack::open(anchor_path)?);
             let nfacts = reopened.num_facts();
             self.shards = vec![OverlayShard {
@@ -2698,79 +3192,81 @@ impl OverlayEngine {
             self.manifest_path = Some(manifest_path_for(anchor_path));
             self.manifest_generation = 0;
             self.next_shard_id = 1;
+            self.next_mem_shard_id = 1;
         }
 
-        if self.delta_store.is_empty() {
-            if let Some(ref wp) = self.wal_path {
-                checkpoint_wal(wp, &self.memory_turn_log, &[])?;
-            }
-            self.refresh_disk_signatures();
-            return Ok(self.stats());
-        }
+        let mut retired_files: Vec<PathBuf> = Vec::new();
+        if !self.delta_store.is_empty() {
+            let (opts, _) = self.unified_build_options();
+            let l1_bytes = self.compile_delta_shard_bytes(tokenizer, &opts)?;
+            let dir = anchor_parent_dir(anchor_path);
+            let sid = self.next_shard_id;
+            self.next_shard_id = self.next_shard_id.saturating_add(1);
 
-        let (opts, _) = self.unified_build_options();
-        let l1_bytes = self.compile_delta_shard_bytes(tokenizer, &opts)?;
-        let dir = anchor_parent_dir(anchor_path);
-        let sid = self.next_shard_id;
-        self.next_shard_id = self.next_shard_id.saturating_add(1);
+            let bpack_rel = shard_bpack_rel(anchor_path, sid)?;
+            let btomb_rel = shard_btomb_rel(anchor_path, sid)?;
+            let s_bp = dir.join(&bpack_rel);
+            let s_tp = dir.join(&btomb_rel);
+            write_bytes_atomic(&s_bp, &l1_bytes, "flush")?;
+            let new_bpack = std::sync::Arc::new(Bpack::open(&s_bp)?);
 
-        let bpack_rel = shard_bpack_rel(anchor_path, sid)?;
-        let btomb_rel = shard_btomb_rel(anchor_path, sid)?;
-        let s_bp = dir.join(&bpack_rel);
-        let s_tp = dir.join(&btomb_rel);
-        write_bytes_atomic(&s_bp, &l1_bytes, "flush")?;
-        let new_bpack = std::sync::Arc::new(Bpack::open(&s_bp)?);
-
-        // Ensure strict live FactId disjointness across shards by tombstoning any older duplicate FactIds.
-        let mut dirty_shards = vec![false; self.shards.len()];
-        for d in 0..new_bpack.num_facts() {
-            if let Some(meta) = new_bpack.fact_meta_v2(d) {
-                for (s_idx, sh) in self.shards.iter_mut().enumerate() {
-                    if let Some(old_d) = find_bpack_dense_id(&sh.bpack, meta.fact_id_hash) {
-                        if !sh.tombstone.is_dead(old_d) {
-                            sh.tombstone.mark_dead(old_d);
-                            dirty_shards[s_idx] = true;
+            let mut dirty_shards = vec![false; self.shards.len()];
+            for d in 0..new_bpack.num_facts() {
+                if let Some(meta) = new_bpack.fact_meta_v2(d) {
+                    for (s_idx, sh) in self.shards.iter_mut().enumerate() {
+                        if let Some(old_d) = find_bpack_dense_id(&sh.bpack, meta.fact_id_hash) {
+                            if !sh.tombstone.is_dead(old_d) {
+                                sh.tombstone.mark_dead(old_d);
+                                dirty_shards[s_idx] = true;
+                            }
                         }
                     }
                 }
             }
-        }
-        for (s_idx, &dirty) in dirty_shards.iter().enumerate() {
-            if dirty {
-                let sh = &mut self.shards[s_idx];
-                if sh.tombstone_path.is_none() {
-                    let rel = shard_btomb_rel(anchor_path, sh.shard_id)?;
-                    sh.tombstone_path = Some(dir.join(rel));
-                }
-                if let Some(ref tp) = sh.tombstone_path {
-                    sh.tombstone.save_to_path(tp)?;
+            for (s_idx, &dirty) in dirty_shards.iter().enumerate() {
+                if dirty {
+                    let sh = &mut self.shards[s_idx];
+                    if sh.tombstone_path.is_none() {
+                        let rel = shard_btomb_rel(anchor_path, sh.shard_id)?;
+                        sh.tombstone_path = Some(dir.join(rel));
+                    }
+                    if let Some(ref tp) = sh.tombstone_path {
+                        sh.tombstone.save_to_path(tp)?;
+                    }
                 }
             }
+
+            let n_new = new_bpack.num_facts();
+            self.shards.push(OverlayShard {
+                shard_id: sid,
+                level: 1,
+                bpack: new_bpack,
+                bpack_path: Some(s_bp),
+                tombstone: Tombstone::new(n_new),
+                tombstone_path: Some(s_tp),
+                last_bpack_sig: None,
+                last_tomb_sig: None,
+                phonetic_index: std::sync::OnceLock::new(),
+            });
+
+            retired_files.extend(self.maybe_merge_tiered_shards_locked(
+                tokenizer,
+                anchor_path,
+                &opts,
+            )?);
+            self.delta_store = Store::new();
+            self.delta_index = Index::new();
+            self.delta_facets.clear();
+            self.delta_upsert_log.clear();
         }
 
-        let n_new = new_bpack.num_facts();
-        self.shards.push(OverlayShard {
-            shard_id: sid,
-            level: 1,
-            bpack: new_bpack,
-            bpack_path: Some(s_bp),
-            tombstone: Tombstone::new(n_new),
-            tombstone_path: Some(s_tp),
-            last_bpack_sig: None,
-            last_tomb_sig: None,
-            phonetic_index: std::sync::OnceLock::new(),
-        });
-
-        let retired = self.maybe_merge_tiered_shards_locked(tokenizer, anchor_path, &opts)?;
+        retired_files
+            .extend(self.append_live_memory_to_lsm_shards_locked(tokenizer, anchor_path)?);
         self.persist_manifest_locked(anchor_path)?;
-        for old_file in retired {
+        for old_file in retired_files {
             let _ = std::fs::remove_file(old_file);
         }
 
-        self.delta_store = Store::new();
-        self.delta_index = Index::new();
-        self.delta_facets.clear();
-        self.delta_upsert_log.clear();
         if let Some(ref wp) = self.wal_path {
             checkpoint_wal(wp, &self.memory_turn_log, &[])?;
         }
@@ -3108,6 +3604,11 @@ impl OverlayEngine {
                     }
                 }
             }
+            for ms in &self.mem_shards {
+                if let Some(ref mp) = ms.bmem_path {
+                    retired_files.push(mp.clone());
+                }
+            }
         }
         let target_mpath = manifest_path_for(out_path);
         if target_mpath.exists() {
@@ -3118,6 +3619,9 @@ impl OverlayEngine {
                     if !e.btomb_rel.is_empty() {
                         retired_files.push(tdir.join(&e.btomb_rel));
                     }
+                }
+                for me in &old_m.mem_entries {
+                    retired_files.push(tdir.join(&me.bmem_rel));
                 }
             }
         }
@@ -3172,6 +3676,41 @@ impl OverlayEngine {
                     phonetic_index: std::sync::OnceLock::new(),
                 });
             }
+        }
+
+        // Consolidate all `.bmem` shards + live `L0` memory turns into `<out_stem>.bmem` v3 (`mmap`),
+        // permanently removing compacted turns from `.bwal`!
+        let target_bmem = bmem_path_for(out_path);
+        if self.total_memory_turns() > 0 {
+            let live_bmem = if self.memory.is_empty() {
+                None
+            } else {
+                Some(MappedMemoryPack::from_bytes(
+                    self.memory.to_bytes_with_tokenizer(tokenizer),
+                )?)
+            };
+            let mut mrefs: Vec<&MappedMemoryPack> =
+                self.mem_shards.iter().map(|m| m.bmem.as_ref()).collect();
+            if let Some(ref lb) = live_bmem {
+                mrefs.push(lb);
+            }
+            let merged_bmem = merge_bmem_shards(&mrefs, Some(tokenizer))?;
+            write_bytes_atomic(&target_bmem, &merged_bmem, "mcompact")?;
+            keep_paths.insert(target_bmem.clone());
+            let mapped = std::sync::Arc::new(MappedMemoryPack::open(&target_bmem)?);
+            self.mem_shards = vec![OverlayMemoryShard {
+                mem_shard_id: 0,
+                level: 2,
+                bmem: mapped,
+                bmem_path: Some(target_bmem),
+                last_bmem_sig: None,
+            }];
+            let saved_lex = self.memory.lexicon_clone();
+            self.memory = MemoryIndex::new();
+            self.memory.set_lexicon(saved_lex);
+            self.memory_turn_log.clear();
+        } else {
+            self.mem_shards.clear();
         }
 
         self.shards = new_shards;
@@ -3407,8 +3946,23 @@ impl OverlayEngine {
 
         let (shard_snaps, delta_bpack, opts, frozen_delta_ids) =
             self.prepare_zero_retokenize_compaction(tokenizer.as_ref())?;
+        let mem_shard_snaps: Vec<std::sync::Arc<MappedMemoryPack>> = self
+            .mem_shards
+            .iter()
+            .map(|m| std::sync::Arc::clone(&m.bmem))
+            .collect();
+        let frozen_turn_count = self.memory_turn_log.len();
+        let frozen_live_bmem = if self.memory.is_empty() {
+            None
+        } else {
+            Some(MappedMemoryPack::from_bytes(
+                self.memory.to_bytes_with_tokenizer(tokenizer.as_ref()),
+            )?)
+        };
+
         let max_shard_facts = self.lsm_config.max_shard_facts;
         let mut next_sid = self.next_shard_id;
+        let next_msid = self.next_mem_shard_id.max(1);
         let next_gen = self.manifest_generation.saturating_add(1);
         let primary_tp = self.tombstone_path.clone();
 
@@ -3422,6 +3976,11 @@ impl OverlayEngine {
                     if self.tombstone_path.as_deref() != Some(tp.as_path()) {
                         retired_shard_files.push(tp.clone());
                     }
+                }
+            }
+            for ms in &self.mem_shards {
+                if let Some(ref mp) = ms.bmem_path {
+                    retired_shard_files.push(mp.clone());
                 }
             }
         }
@@ -3486,11 +4045,35 @@ impl OverlayEngine {
                 }
             }
 
+            let mut mrefs: Vec<&MappedMemoryPack> =
+                mem_shard_snaps.iter().map(|m| m.as_ref()).collect();
+            if let Some(ref fl) = frozen_live_bmem {
+                mrefs.push(fl);
+            }
+            let mut mem_entries = Vec::new();
+            let consolidated_bmem_path = if !mrefs.is_empty() {
+                let target_bmem = bmem_path_for(&out_path);
+                let mbytes = merge_bmem_shards(&mrefs, Some(tokenizer.as_ref()))?;
+                write_bytes_atomic(&target_bmem, &mbytes, "masync")?;
+                if let Some(mrel) = target_bmem.file_name().and_then(|s| s.to_str()) {
+                    mem_entries.push(BmemManifestEntry {
+                        mem_shard_id: 0,
+                        level: 2,
+                        bmem_rel: mrel.to_string(),
+                    });
+                }
+                Some(target_bmem)
+            } else {
+                None
+            };
+
             let manifest_written = if entries.len() > 1 {
                 let m = Bmanifest {
                     generation: next_gen,
                     next_shard_id: next_sid,
                     entries,
+                    next_mem_shard_id: next_msid,
+                    mem_entries,
                 };
                 m.save_atomic(&manifest_path_for(&out_path))?;
                 true
@@ -3501,15 +4084,18 @@ impl OverlayEngine {
             Ok(AsyncCompactionOutput {
                 anchor_path: out_path,
                 extra_shards,
+                consolidated_bmem_path,
                 manifest_written,
                 manifest_generation: next_gen,
                 next_shard_id: next_sid,
+                next_mem_shard_id: next_msid,
             })
         });
 
         self.pending_compaction = Some(PendingCompaction {
             handle,
             frozen_delta_ids,
+            frozen_turn_count,
             concurrent_tombstones: Vec::new(),
             retired_shard_files,
         });
@@ -3619,16 +4205,47 @@ impl OverlayEngine {
         }
         self.delta_upsert_log.retain(|e| !e.ids.is_empty());
 
+        let mut new_mem_shards = Vec::new();
+        if let Some(ref bmem_p) = out.consolidated_bmem_path {
+            keep_paths.insert(bmem_p.clone());
+            let mapped = std::sync::Arc::new(MappedMemoryPack::open(bmem_p)?);
+            new_mem_shards.push(OverlayMemoryShard {
+                mem_shard_id: 0,
+                level: 2,
+                bmem: mapped,
+                bmem_path: Some(bmem_p.clone()),
+                last_bmem_sig: None,
+            });
+        }
+        if pending.frozen_turn_count > 0 {
+            let surviving_turns: Vec<WalTurnEntry> = self
+                .memory_turn_log
+                .iter()
+                .skip(pending.frozen_turn_count)
+                .cloned()
+                .collect();
+            let saved_lex = self.memory.lexicon_clone();
+            let mut next_mem = MemoryIndex::new();
+            next_mem.set_lexicon(saved_lex);
+            for t in &surviving_turns {
+                next_mem.add_turn_raw(t.session_id.clone(), t.turn_id.clone(), t.day, &t.text);
+            }
+            self.memory = next_mem;
+            self.memory_turn_log = surviving_turns;
+        }
+
         let _lock = StoreLockGuard::acquire(self.lock_anchor_path().as_deref())?;
         let mpath = manifest_path_for(&out.anchor_path);
         if !out.manifest_written && mpath.exists() {
             let _ = std::fs::remove_file(&mpath);
         }
         self.shards = new_shards;
+        self.mem_shards = new_mem_shards;
         self.bpack_path = Some(out.anchor_path);
         self.manifest_path = Some(mpath);
         self.manifest_generation = out.manifest_generation;
         self.next_shard_id = out.next_shard_id;
+        self.next_mem_shard_id = out.next_mem_shard_id;
 
         for sh in &self.shards {
             if let Some(ref tp) = sh.tombstone_path {

@@ -47,9 +47,11 @@ Babelea shifts fact atomization, calendar date resolution, entity typing, contra
 - **2–3 Hop Directional Entity Chasing & Symbolic Micro-Operators**: Expands `RHS(S_1) -> LHS(S_2) [-> LHS(S_3)]` chains across `.bpack` / `OverlayEngine`. It evaluates chronological `latest`/`earliest`, exact day-span deltas, comma-aware unit-aligned sums, distinct counts, coordinated `AとB` / `A and B` pairing, and dimension-generic All-but-the-Top (`k = 2`) Whitened `SpanMaxSim`.
 - **Multi-Wave Stigmergic Blackboard (`src/federated.rs`)**: `FederatedMount::pack_stigmergic` and `OverlayEngine::stigmergic_pack` post Wave-1 recalled callees, structured identifiers, and RHS entities onto a shared blackboard to wake dormant peer `.bpack` shards (`Memory -> Code -> Knowledge`) across up to 5 waves.
 
-## 6. Pure-IR `MemoryIndex` & Evaluation Summary
+## 6. Pure-IR `MemoryIndex`, `.bmem` v3 `mmap` LSM Shards & Evaluation Summary
 
-`MemoryIndex` (`src/memory.rs`) stores and indexes turn data using a 4-pass morphological stemmer, `CamelCase` splitter, CJK script-boundary bigrams, cross-script phonetic postings, BM25 + Per-Facet RRF, role-aware RM3 pseudo-relevance feedback, 1-hop/2-hop rare-stem expansion, and submodular saturation packing (supporting `.bmem` persistence).
+`MemoryIndex` (`src/memory.rs`) stores and indexes conversational turns using a 4-pass morphological stemmer, `CamelCase` splitter, CJK script-boundary bigrams, cross-script phonetic postings, BM25 + Per-Facet RRF, role-aware RM3 pseudo-relevance feedback, 1-hop/2-hop rare-stem expansion, and submodular saturation packing:
+- **`.bmem` v3 `mmap` Shards (`MappedMemoryPack`, with `.bmem` v2 read compatibility)**: Provides $O(1)$ header-and-directory FNV-1a verification on `mmap` open, fixed-width 48-byte `TurnMetaV3` random access, pre-encoded 3-byte `u24` BPE `TokenArena` excerpts (`0` candidate-turn BPE re-encodings at query time), 64-Kbit 2-hash stem-and-phonetic Shard Bloom pruning, and zero-re-stem K-way binary merge (`merge_bmem_shards`).
+- **Zero-WAL-Bloat LSM Integration (`OverlayEngine`)**: `flush_memory_shard`, `set_auto_flush_memory`, `flush_delta_shard`, `compact_to_path`, and `start_async_compaction` flush live `L0` turns into `L1`/`L2+` `.bmem` v3 `mmap` shards tracked by `.bmanifest` (`BMAN v2`), shrinking `.bwal` back to its 8-byte header after flush while querying shards sparsely via `retrieve_and_pack_multi_shard`.
 
 Evaluated under `o200k_base` at an exact **500-token budget** (`max_excerpt_tokens = 8`, `0` neural weights, `0` hardcoded domain thesaurus):
 
