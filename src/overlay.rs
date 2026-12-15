@@ -2146,9 +2146,61 @@ impl OverlayEngine {
         Ok((removed, inserted))
     }
 
+    /// Synchronize any external `.bmanifest`/`.bpack`/`.btomb`/`.bwal` changes under the store
+    /// lock before tombstoning `fact_id`.
+    pub fn tombstone_fact_synced<T: Tokenizer>(
+        &mut self,
+        tokenizer: &T,
+        fact_id: FactId,
+    ) -> io::Result<bool> {
+        let _lock = StoreLockGuard::acquire(self.lock_anchor_path().as_deref())?;
+        let _ = self.sync_external_changes_locked(tokenizer)?;
+        let res = self.tombstone_fact_locked(fact_id)?;
+        for sh in &mut self.shards {
+            sh.last_tomb_sig = sh.tombstone_path.as_deref().and_then(file_signature);
+        }
+        if self.pending_compaction.is_none() {
+            if let Some(ref wp) = self.wal_path {
+                let (ino, len) = wal_ino_and_len(wp);
+                self.last_wal_ino = ino;
+                self.wal_read_offset = len;
+            }
+        }
+        Ok(res)
+    }
+
     /// Mark a fact dead across any `.bpack` shard(s) containing it or remove it from `delta_store`.
     pub fn tombstone_fact(&mut self, fact_id: FactId) -> io::Result<bool> {
         let _lock = StoreLockGuard::acquire(self.lock_anchor_path().as_deref())?;
+        if self.pending_compaction.is_none() {
+            let manifest_changed = self
+                .manifest_path
+                .as_deref()
+                .is_some_and(|mp| file_signature(mp) != self.last_manifest_sig);
+            let any_bpack_changed = self.shards.iter().any(|sh| {
+                sh.bpack_path
+                    .as_deref()
+                    .is_some_and(|sp| file_signature(sp) != sh.last_bpack_sig)
+            });
+            if manifest_changed || any_bpack_changed {
+                if let Some(bp) = self.bpack_path.clone() {
+                    if bp.exists() {
+                        let loaded = load_shards_for_anchor(
+                            &bp,
+                            self.tombstone_path.as_deref(),
+                            Some(&self.shards),
+                            Some(&self.mem_shards),
+                        )?;
+                        self.shards = loaded.shards;
+                        self.mem_shards = loaded.mem_shards;
+                        self.last_manifest_sig = loaded.manifest_sig;
+                        self.manifest_generation = loaded.manifest_generation;
+                        self.next_shard_id = loaded.next_shard_id;
+                        self.next_mem_shard_id = loaded.next_mem_shard_id;
+                    }
+                }
+            }
+        }
         for sh in &mut self.shards {
             if let Some(ref tp) = sh.tombstone_path {
                 if file_signature(tp) != sh.last_tomb_sig && tp.exists() {
@@ -2171,6 +2223,18 @@ impl OverlayEngine {
             None => true,
         };
         let res = self.tombstone_fact_locked(fact_id)?;
+        if !res && !wal_synced_before {
+            if let Some(pending) = self.pending_compaction.as_mut() {
+                pending.concurrent_tombstones.insert(fact_id);
+            }
+            if let Some(wp) = &self.wal_path {
+                append_wal_tombstone(wp, fact_id)?;
+                if let Some(pending) = self.pending_compaction.as_mut() {
+                    let h = fnv1a(&build_tombstone_wal_frame(fact_id));
+                    *pending.local_wal_frame_hashes.entry(h).or_insert(0) += 1;
+                }
+            }
+        }
         for sh in &mut self.shards {
             sh.last_tomb_sig = sh.tombstone_path.as_deref().and_then(file_signature);
         }
@@ -2191,17 +2255,17 @@ impl OverlayEngine {
             if let Some(dense_id) = find_bpack_dense_id(&sh.bpack, fact_id) {
                 if !sh.tombstone.is_dead(dense_id) {
                     sh.tombstone.mark_dead(dense_id);
-                }
-                touched = true;
-                if sh.tombstone_path.is_none() && idx > 0 {
-                    if let Some(ref anc) = anchor_clone {
-                        if let Ok(rel) = shard_btomb_rel(anc, sh.shard_id) {
-                            sh.tombstone_path = Some(anchor_parent_dir(anc).join(rel));
+                    touched = true;
+                    if sh.tombstone_path.is_none() && idx > 0 {
+                        if let Some(ref anc) = anchor_clone {
+                            if let Ok(rel) = shard_btomb_rel(anc, sh.shard_id) {
+                                sh.tombstone_path = Some(anchor_parent_dir(anc).join(rel));
+                            }
                         }
                     }
-                }
-                if let Some(ref path) = sh.tombstone_path {
-                    sh.tombstone.save_to_path(path)?;
+                    if let Some(ref path) = sh.tombstone_path {
+                        sh.tombstone.save_to_path(path)?;
+                    }
                 }
             }
         }
@@ -5756,6 +5820,188 @@ mod tests {
 
         let (alias_hits, _) = eng.search(&tok, "キュー処理68", &[], None, 4);
         assert!(!alias_hits.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tombstone_fact_reloads_shards_after_sibling_compaction_without_corrupting_btomb() {
+        let tok = O200kTokenizer::new();
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_issue53_compact_{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bp = dir.join("base.bpack");
+        let tp = dir.join("base.btomb");
+        let wp = dir.join("base.bwal");
+
+        let mut store = Store::new();
+        let mut index = Index::new();
+        let a_ids = ingest_raw_facts(
+            &mut store,
+            &mut index,
+            &tok,
+            &[RawFact {
+                statement: "Alpha service listens on port 8080.".to_string(),
+                source_span: (0, 35),
+                aliases: Vec::new(),
+                title: Some("alpha.rs".to_string()),
+            }],
+            "alpha",
+            20_000,
+        );
+        let b_ids = ingest_raw_facts(
+            &mut store,
+            &mut index,
+            &tok,
+            &[RawFact {
+                statement: "Beta worker drains Redis queue.".to_string(),
+                source_span: (0, 31),
+                aliases: Vec::new(),
+                title: Some("beta.rs".to_string()),
+            }],
+            "beta",
+            20_000,
+        );
+        write_bpack(&bp, &store, &index, &tok, &BuildOptions::default()).unwrap();
+
+        let mut agent_a = OverlayEngine::open_with_wal(&bp, Some(&tp), Some(&wp), &tok).unwrap();
+        let mut agent_b = OverlayEngine::open_with_wal(&bp, Some(&tp), Some(&wp), &tok).unwrap();
+
+        // Sibling B tombstones Alpha (dense_id=0), upserts Gamma, and compacts so Beta shifts to dense_id=0.
+        assert!(agent_b.tombstone_fact(a_ids[0]).unwrap());
+        let c_ids = agent_b
+            .upsert_fact(&tok, "Gamma scheduler runs hourly.", "gamma", Some("gamma.rs"), vec![], None)
+            .unwrap();
+        agent_b.compact_to_path(&tok, &bp).unwrap();
+        assert_eq!(agent_b.stats().base_live, 2);
+
+        // Stale Agent A calls tombstone_fact on old Alpha id: must reload gen-2 shards and NOT kill Beta!
+        let _ = agent_a.tombstone_fact(a_ids[0]).unwrap();
+        assert!(agent_a.is_fact_alive(b_ids[0]), "Beta must remain alive after stale Alpha tombstone");
+        assert!(agent_a.is_fact_alive(c_ids[0]), "Gamma must remain alive");
+
+        // Agent A now tombstones Gamma (which only exists in gen-2): must succeed and preserve Beta.
+        assert!(agent_a.tombstone_fact(c_ids[0]).unwrap());
+
+        let reopened = OverlayEngine::open_with_wal(&bp, Some(&tp), Some(&wp), &tok).unwrap();
+        assert!(reopened.is_fact_alive(b_ids[0]), "Beta must survive on disk");
+        assert!(!reopened.is_fact_alive(c_ids[0]), "Gamma must be tombstoned on disk");
+        assert_eq!(reopened.stats().base_live, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tombstone_fact_preserves_delete_for_sibling_wal_and_l1_shard() {
+        let tok = O200kTokenizer::new();
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_issue53_sibling_{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bp = dir.join("base.bpack");
+        let tp = dir.join("base.btomb");
+        let wp = dir.join("base.bwal");
+
+        let mut store = Store::new();
+        let mut index = Index::new();
+        let base_ids = ingest_raw_facts(
+            &mut store,
+            &mut index,
+            &tok,
+            &[RawFact {
+                statement: "Seed anchor fact stays live.".to_string(),
+                source_span: (0, 28),
+                aliases: Vec::new(),
+                title: Some("seed.rs".to_string()),
+            }],
+            "seed",
+            20_000,
+        );
+        write_bpack(&bp, &store, &index, &tok, &BuildOptions::default()).unwrap();
+
+        let mut agent_a = OverlayEngine::open_with_wal(&bp, Some(&tp), Some(&wp), &tok).unwrap();
+        let mut agent_b = OverlayEngine::open_with_wal(&bp, Some(&tp), Some(&wp), &tok).unwrap();
+
+        // 1) Sibling B appends a fact to .bwal (L0); Agent A deletes it without prior sync.
+        let wal_ids = agent_b
+            .upsert_fact(&tok, "Ephemeral sibling WAL fact.", "wal", Some("wal.rs"), vec![], None)
+            .unwrap();
+        let _ = agent_a.tombstone_fact(wal_ids[0]).unwrap();
+        assert!(agent_b.sync_external_changes(&tok).unwrap());
+        assert!(!agent_b.is_fact_alive(wal_ids[0]), "sibling WAL delete must not be lost");
+
+        // 2) Sibling B flushes a new L1 shard; Agent A deletes it without prior sync.
+        let l1_ids = agent_b
+            .upsert_fact(&tok, "Flushed L1 shard fact.", "l1", Some("l1.rs"), vec![], None)
+            .unwrap();
+        agent_b.flush_delta_shard(&tok).unwrap();
+        assert!(agent_a.tombstone_fact(l1_ids[0]).unwrap());
+
+        // 3) Synced API deletes a fresh sibling WAL fact and returns true accurately.
+        let synced_ids = agent_b
+            .upsert_fact(&tok, "Synced delete target fact.", "sync", Some("sync.rs"), vec![], None)
+            .unwrap();
+        assert!(agent_a.tombstone_fact_synced(&tok, synced_ids[0]).unwrap());
+
+        let reopened = OverlayEngine::open_with_wal(&bp, Some(&tp), Some(&wp), &tok).unwrap();
+        assert!(reopened.is_fact_alive(base_ids[0]));
+        assert!(!reopened.is_fact_alive(wal_ids[0]));
+        assert!(!reopened.is_fact_alive(l1_ids[0]));
+        assert!(!reopened.is_fact_alive(synced_ids[0]));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tombstone_fact_skips_redundant_btomb_and_wal_writes_on_already_dead_fact() {
+        let tok = O200kTokenizer::new();
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_issue53_redundant_{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bp = dir.join("base.bpack");
+        let tp = dir.join("base.btomb");
+        let wp = dir.join("base.bwal");
+
+        let mut store = Store::new();
+        let mut index = Index::new();
+        let base_ids = ingest_raw_facts(
+            &mut store,
+            &mut index,
+            &tok,
+            &[RawFact {
+                statement: "Deprecated endpoint v1 removed.".to_string(),
+                source_span: (0, 31),
+                aliases: Vec::new(),
+                title: Some("api.rs".to_string()),
+            }],
+            "api",
+            20_000,
+        );
+        write_bpack(&bp, &store, &index, &tok, &BuildOptions::default()).unwrap();
+
+        let mut eng = OverlayEngine::open_with_wal(&bp, Some(&tp), Some(&wp), &tok).unwrap();
+        assert!(eng.tombstone_fact(base_ids[0]).unwrap());
+
+        let wal_len_after_first = std::fs::metadata(&wp).unwrap().len();
+        let tomb_sig_after_first = file_signature(&tp);
+
+        // Second tombstone on the already-dead fact must return false and avoid writing .btomb/.bwal.
+        assert!(!eng.tombstone_fact(base_ids[0]).unwrap());
+        assert_eq!(
+            std::fs::metadata(&wp).unwrap().len(),
+            wal_len_after_first,
+            "must not append duplicate WAL_TAG_TOMBSTONE for already-dead fact"
+        );
+        assert_eq!(
+            file_signature(&tp),
+            tomb_sig_after_first,
+            "must not rewrite .btomb for already-dead fact"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
