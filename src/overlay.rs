@@ -231,12 +231,62 @@ impl OverlayEngine {
     ) -> io::Result<Self> {
         let mut engine = Self::open(bpack_path, tombstone_path)?;
         if let Some(wp) = wal_path {
+            if let Some(parent) = wp.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent)?;
+                }
+            }
             if wp.exists() {
                 engine.replay_wal(wp, tokenizer)?;
             }
             engine.wal_path = Some(wp.to_path_buf());
         }
         Ok(engine)
+    }
+
+    /// Ensure `bpack_path` exists on disk: if missing, create parent directories and write a valid
+    /// empty `.bpack` header + empty index for `tokenizer`. Returns `Ok(true)` if newly created.
+    pub fn ensure_bpack_exists<T: Tokenizer>(
+        bpack_path: &Path,
+        tokenizer: &T,
+    ) -> io::Result<bool> {
+        if bpack_path.exists() {
+            return Ok(false);
+        }
+        if let Some(parent) = bpack_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let empty_store = Store::new();
+        let empty_index = Index::new();
+        write_bpack(
+            bpack_path,
+            &empty_store,
+            &empty_index,
+            tokenizer,
+            &BuildOptions::default(),
+        )?;
+        Ok(true)
+    }
+
+    /// Zero-friction open: automatically initializes an empty `.bpack` (and parent directories)
+    /// when `bpack_path` does not exist yet, then opens it with optional `.btomb` and `.bwal`.
+    pub fn open_or_create_with_wal<T: Tokenizer>(
+        bpack_path: &Path,
+        tombstone_path: Option<&Path>,
+        wal_path: Option<&Path>,
+        tokenizer: &T,
+    ) -> io::Result<Self> {
+        Self::ensure_bpack_exists(bpack_path, tokenizer)?;
+        if let Some(tp) = tombstone_path {
+            if let Some(parent) = tp.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent)?;
+                }
+            }
+        }
+        Self::open_with_wal(bpack_path, tombstone_path, wal_path, tokenizer)
     }
 
     /// Configure automatic compaction to `out_path` whenever `delta_store.len() >= max_delta_facts`.
@@ -489,6 +539,28 @@ impl OverlayEngine {
                 if shared_pred >= 1 && (shared_pred * 2 >= pred_stems.len().min(4)) {
                     self.tombstone_fact(fact_id)?;
                     superseded.push(fact_id);
+                }
+            }
+
+            // Also check live delta_store so back-to-back session / WAL updates supersede cleanly
+            let delta_candidates: Vec<(FactId, String)> = self
+                .delta_store
+                .active_facts()
+                .map(|f| (f.id, tokenizer.decode(&f.block.tokens)))
+                .collect();
+            for (dfid, dtext) in delta_candidates {
+                if dtext.trim().eq_ignore_ascii_case(text.trim()) {
+                    continue;
+                }
+                let dlow = dtext.to_ascii_lowercase();
+                let dstems: HashSet<String> = content_stems(&dtext).into_iter().collect();
+                if !dlow.contains(primary_ent.as_str()) && !dstems.contains(primary_ent.as_str()) {
+                    continue;
+                }
+                let shared_pred = pred_stems.intersection(&dstems).count();
+                if shared_pred >= 1 && (shared_pred * 2 >= pred_stems.len().min(4)) {
+                    self.tombstone_fact(dfid)?;
+                    superseded.push(dfid);
                 }
             }
         }

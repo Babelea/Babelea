@@ -15,7 +15,7 @@
   <img src="https://img.shields.io/badge/Neural%20Weights-0-0ea5e9.svg" alt="Zero Neural Weights" />
   <img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-8b5cf6.svg" alt="MCP JSON-RPC 2.0" />
   <img src="https://img.shields.io/badge/Tokenizer-o200k__base%20%2B%20Pluggable%20BPE-f59e0b.svg" alt="Tokenizer: o200k_base + Pluggable BPE" />
-  <img src="https://img.shields.io/badge/Tests-171%20Passing-16a34a.svg" alt="Tests: 171 Passing" />
+  <img src="https://img.shields.io/badge/Tests-172%20Passing-16a34a.svg" alt="Tests: 172 Passing" />
 </p>
 
 ---
@@ -44,6 +44,19 @@ At query time, Babelea selects and packs atomic facts (and conversational memory
   - Zero-dependency source atomization for **Rust, Python, TypeScript/JavaScript, and Go**, paired with file-level incremental refresh (`OverlayEngine::refresh_file_facts`).
 - **Persistent Zero-Dependency MCP / JSON-RPC 2.0 Server (`serve`)**
   - Sub-millisecond stdio daemon (`babelea serve`) exposing **16 tools**: `babelea_query`, `babelea_reason`, `babelea_session_turn`, `babelea_preconscious`, `babelea_stigmergy`, `babelea_repack`, `babelea_upsert`, `babelea_tombstone`, `babelea_compact`, `babelea_memory_append`, `babelea_memory_pack`, `babelea_hybrid_pack`, `babelea_neveremem_ingest`, `babelea_neveremem_inject`, `babelea_neveremem_decay`, and `babelea_stats`.
+
+## Agent Integrations (Hermes Agent, Claude Code, Codex CLI, Cursor, MCP)
+
+Babelea ships out-of-the-box integrations in [`integrations/`](integrations/README.md) so multiple agents can share one zero-GPU, sub-millisecond local memory store (`~/.babelea/`):
+
+- **Hermes Agent (`MemoryProvider` Plugin — [`integrations/hermes/`](integrations/hermes/README.md))**: Automatic pre-turn `prefetch` (`babelea_session_turn` / `babelea_stigmergy` with `0`-token `passthrough: true` on unmatched prompts), non-blocking `sync_turn` capture, and fail-closed Pre-Compress Checkpoint API v2 (`on_pre_compress`) with zero Python dependencies:
+  ```bash
+  cargo install --git https://github.com/Babelea/Babelea
+  hermes plugins install Babelea/Babelea#integrations/hermes --enable
+  hermes config set memory.provider babelea
+  ```
+- **Claude Code (`UserPromptSubmit` / `Stop` / `PreCompact` Hooks + MCP — [`integrations/claude-code/`](integrations/claude-code/settings.example.json))**: Uses `babelea hook prefetch` and `babelea hook ingest` (auto-initializing `~/.babelea/memory.bpack` on first run).
+- **Codex CLI / Cursor / Cline / Windsurf / Goose**: Native stdio MCP via `babelea serve`.
 
 ## Conversational Memory Retrieval (Pure-IR, Exact 500-Token Budget)
 

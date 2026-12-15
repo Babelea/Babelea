@@ -1267,12 +1267,24 @@ fn dispatch_tool<T: Tokenizer>(
             );
             let pack_text = inj.to_unlabeled_prose();
             let slots = inj.to_non_shared_slots(max_slots);
+            let grounded_items: Vec<String> = inj
+                .items
+                .iter()
+                .filter(|it| crate::reasoning::fact_has_content_match(query, it))
+                .cloned()
+                .collect();
+            let nv_passthrough = grounded_items.is_empty();
             Ok(obj(vec![
+                ("passthrough", JsonVal::Bool(nv_passthrough)),
                 ("pack_text", JsonVal::Str(pack_text)),
                 ("core_fused", JsonVal::Str(inj.core_fused)),
                 (
                     "items",
                     JsonVal::Arr(inj.items.into_iter().map(JsonVal::Str).collect()),
+                ),
+                (
+                    "grounded_items",
+                    JsonVal::Arr(grounded_items.into_iter().map(JsonVal::Str).collect()),
                 ),
                 (
                     "slots",

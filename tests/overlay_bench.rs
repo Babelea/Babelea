@@ -885,3 +885,47 @@ fn unmatched_queries_passthrough_cleanly_without_particle_noise_or_refusal() {
     let _ = std::fs::remove_file(&p_ops);
     let _ = std::fs::remove_file(&p_code);
 }
+
+#[test]
+fn open_or_create_with_wal_auto_initializes_missing_bpack_for_zero_friction_agent_boot() {
+    let tok = O200kTokenizer::try_new().expect("o200k tokenizer");
+    let base_dir = temp_path("auto_init_agent", "dir");
+    let _ = std::fs::remove_dir_all(&base_dir);
+    let bpack_p = base_dir.join("nested").join("memory.bpack");
+    let tomb_p = base_dir.join("nested").join("memory.btomb");
+    let wal_p = base_dir.join("nested").join("memory.bwal");
+
+    assert!(!bpack_p.exists());
+    {
+        let mut eng =
+            OverlayEngine::open_or_create_with_wal(&bpack_p, Some(&tomb_p), Some(&wal_p), &tok)
+                .expect("auto-init empty .bpack");
+        assert!(bpack_p.exists());
+        assert_eq!(eng.stats().base_facts, 0);
+
+        // Empty store must passthrough cleanly on any query
+        let t0 = eng.session_turn(&tok, "s1", "HTMLコード書いて", 256, 0.55, 16);
+        assert!(t0.passthrough);
+        assert!(t0.premise.premise_text.is_empty());
+
+        // Upsert a fact into WAL on the auto-initialized empty .bpack
+        eng.upsert_fact_auto_supersede(
+            &tok,
+            "Production Redis listens on port 6380 in ap-northeast-1.",
+            "agent",
+            None,
+            Vec::new(),
+        )
+        .unwrap();
+    }
+
+    // Reopen and verify WAL replay works over the auto-initialized empty .bpack
+    let mut eng2 =
+        OverlayEngine::open_or_create_with_wal(&bpack_p, Some(&tomb_p), Some(&wal_p), &tok)
+            .unwrap();
+    let t1 = eng2.session_turn(&tok, "s2", "Production Redis port?", 256, 0.55, 16);
+    assert!(!t1.passthrough);
+    assert!(t1.premise.premise_text.contains("6380"));
+
+    let _ = std::fs::remove_dir_all(&base_dir);
+}

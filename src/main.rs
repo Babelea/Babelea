@@ -22,8 +22,10 @@ use babelea::code::{
 use babelea::fact::{Day, TokenId};
 use babelea::index::Index;
 use babelea::ingest::{ingest, ingest_raw_facts, RawFact};
+use babelea::ingest::Atomizer;
 use babelea::neveremem::{
-    apply_deterministic_decay, build_repository_index, ingest_raw_text_to_repo, IngestOptions,
+    apply_deterministic_decay, build_repository_index, ingest_raw_text_to_repo,
+    inject_within_budget_with_tokenizer, load_memory_repo, IngestOptions,
 };
 use babelea::normalize::canonical_iso_date;
 use babelea::overlay::OverlayEngine;
@@ -417,14 +419,14 @@ fn serve_pack<T: Tokenizer>(
     mem_repo: Option<&str>,
     peer_mounts: &[String],
 ) {
-    let mut engine = OverlayEngine::open_with_wal(
+    let mut engine = OverlayEngine::open_or_create_with_wal(
         Path::new(pack_path),
         tomb_path.map(Path::new),
         wal_path.map(Path::new),
         tok,
     )
     .unwrap_or_else(|e| {
-        eprintln!("cannot open {pack_path}: {e}");
+        eprintln!("cannot open or initialize {pack_path}: {e}");
         std::process::exit(1);
     });
     if let Some(threshold) = auto_compact {
@@ -980,14 +982,234 @@ fn run_bench_cmd<T: Tokenizer + Sync>(
     );
 }
 
+fn extract_hook_payload(raw_stdin: &str) -> (String, Option<String>) {
+    let trimmed = raw_stdin.trim();
+    if trimmed.is_empty() {
+        return (String::new(), None);
+    }
+    if trimmed.starts_with('{') {
+        if let Ok(v) = parse_json(trimmed) {
+            let sid = v
+                .get("session_id")
+                .or_else(|| v.get("sessionId"))
+                .and_then(|x| x.as_str())
+                .map(str::to_string);
+            for key in ["prompt", "user_prompt", "query", "message", "text", "content"] {
+                if let Some(s) = v.get(key).and_then(|x| x.as_str()) {
+                    if !s.trim().is_empty() {
+                        let mut out = s.trim().to_string();
+                        for rkey in ["response", "assistant_response", "assistant", "output"] {
+                            if let Some(r) = v.get(rkey).and_then(|x| x.as_str()) {
+                                if !r.trim().is_empty() {
+                                    out.push('\n');
+                                    out.push_str(r.trim());
+                                    break;
+                                }
+                            }
+                        }
+                        return (out, sid);
+                    }
+                }
+            }
+            if let Some(msgs) = v.get("messages").and_then(|x| x.as_arr()) {
+                let mut parts = Vec::new();
+                for m in msgs.iter().rev().take(6).rev() {
+                    if let Some(c) = m.get("content").and_then(|x| x.as_str()) {
+                        if !c.trim().is_empty() {
+                            parts.push(c.trim().to_string());
+                        }
+                    }
+                }
+                if !parts.is_empty() {
+                    return (parts.join("\n"), sid);
+                }
+            }
+        }
+    }
+    (trimmed.to_string(), None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_hook_prefetch<T: Tokenizer>(
+    tok: &T,
+    pack_path: &str,
+    explicit_query: Option<&str>,
+    tomb_path: Option<&str>,
+    wal_path: Option<&str>,
+    mem_repo: Option<&str>,
+    peer_mounts: &[String],
+    session_id_opt: Option<&str>,
+    budget: usize,
+) {
+    use std::io::Read;
+    let (query, stdin_sid) = if let Some(q) = explicit_query {
+        (q.trim().to_string(), None)
+    } else {
+        let mut buf = String::new();
+        let _ = std::io::stdin().read_to_string(&mut buf);
+        extract_hook_payload(&buf)
+    };
+    if query.is_empty() {
+        return;
+    }
+    let session_id = session_id_opt
+        .or(stdin_sid.as_deref())
+        .unwrap_or("agent-hook");
+
+    let mut engine = OverlayEngine::open_or_create_with_wal(
+        Path::new(pack_path),
+        tomb_path.map(Path::new),
+        wal_path.map(Path::new),
+        tok,
+    )
+    .unwrap_or_else(|e| {
+        eprintln!("cannot open {pack_path}: {e}");
+        std::process::exit(1);
+    });
+    for mspec in peer_mounts {
+        let (mname, mdom, mpath) = parse_mount_spec(mspec);
+        if Path::new(&mpath).exists() {
+            if let Ok(peer_eng) = OverlayEngine::open(Path::new(&mpath), None) {
+                engine.add_peer_mount(mname, mdom, peer_eng);
+            }
+        }
+    }
+
+    let mut out_parts: Vec<String> = Vec::new();
+    let nv_budget = if mem_repo.is_some() { budget / 3 } else { 0 };
+    let pack_budget = budget.saturating_sub(nv_budget).max(32);
+
+    if let Some(mr) = mem_repo {
+        let mr_path = Path::new(mr);
+        if mr_path.exists() {
+            if let Ok(entries) = load_memory_repo(mr_path) {
+                let inj = inject_within_budget_with_tokenizer(
+                    tok,
+                    &entries,
+                    &query,
+                    nv_budget.max(48),
+                    None,
+                    None,
+                );
+                let grounded: Vec<String> = inj
+                    .items
+                    .iter()
+                    .filter(|it| babelea::reasoning::fact_has_content_match(&query, it))
+                    .map(|it| babelea::reasoning::clean_premise_sentence(it))
+                    .filter(|it| !it.is_empty())
+                    .collect();
+                if !grounded.is_empty() {
+                    if !inj.core_fused.trim().is_empty() {
+                        let cf = babelea::reasoning::clean_premise_sentence(&inj.core_fused);
+                        if !cf.is_empty() {
+                            out_parts.push(cf);
+                        }
+                    }
+                    out_parts.push(babelea::reasoning::join_premise_sentences(&grounded));
+                }
+            }
+        }
+    }
+
+    if !peer_mounts.is_empty() {
+        let stig = engine.stigmergic_pack(tok, &query, &[], pack_budget, 24, 3);
+        if !stig.passthrough && !stig.intrinsic_premise.trim().is_empty() {
+            out_parts.push(stig.intrinsic_premise.trim().to_string());
+        }
+    } else {
+        let turn = engine.session_turn(tok, session_id, &query, pack_budget, 0.55, 24);
+        if !turn.passthrough && !turn.premise.premise_text.trim().is_empty() {
+            out_parts.push(turn.premise.premise_text.trim().to_string());
+        }
+    }
+
+    if !out_parts.is_empty() {
+        println!("{}", out_parts.join(" "));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_hook_ingest<T: Tokenizer>(
+    tok: &T,
+    pack_path: &str,
+    explicit_text: Option<&str>,
+    tomb_path: Option<&str>,
+    wal_path: Option<&str>,
+    mem_repo: Option<&str>,
+    session_id_opt: Option<&str>,
+    pack_name: &str,
+    auto_compact: Option<usize>,
+) {
+    use std::io::Read;
+    let (raw_text, stdin_sid) = if let Some(t) = explicit_text {
+        (t.trim().to_string(), None)
+    } else {
+        let mut buf = String::new();
+        let _ = std::io::stdin().read_to_string(&mut buf);
+        extract_hook_payload(&buf)
+    };
+    if raw_text.is_empty() {
+        return;
+    }
+    let session_id = session_id_opt
+        .or(stdin_sid.as_deref())
+        .unwrap_or("agent-hook");
+
+    let mut engine = OverlayEngine::open_or_create_with_wal(
+        Path::new(pack_path),
+        tomb_path.map(Path::new),
+        wal_path.map(Path::new),
+        tok,
+    )
+    .unwrap_or_else(|e| {
+        eprintln!("cannot open {pack_path}: {e}");
+        std::process::exit(1);
+    });
+    if let Some(threshold) = auto_compact {
+        engine.set_auto_compact(threshold, Path::new(pack_path).to_path_buf());
+    }
+
+    let rec_day = today();
+    let turn_id = format!(
+        "t{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    );
+    let _ = engine.append_memory_turn(tok, session_id, &turn_id, rec_day, &raw_text);
+
+    for raw in SentenceAtomizer.atomize(&raw_text) {
+        let st = raw.statement.trim();
+        if st.chars().count() >= 6 && !st.ends_with('?') && !st.ends_with('？') {
+            let _ = engine.upsert_fact_auto_supersede(tok, st, pack_name, None, Vec::new());
+        }
+    }
+
+    if let Some(mr) = mem_repo {
+        let opts = IngestOptions {
+            today_iso: canonical_iso_date(rec_day),
+            subject_override: None,
+            salience_override: None,
+            audience: None,
+            force_core: false,
+            pin: false,
+        };
+        let _ = ingest_raw_text_to_repo(Path::new(mr), &raw_text, &opts);
+    }
+}
+
 fn usage() -> ! {
     eprintln!(
         "usage:\n  \
+         babelea init <out.bpack>\n  \
          babelea run <file> <query> [--budget N] [--show-pack]\n  \
          babelea export <input.bfacts|input.txt> <out.bpack> [--pack NAME]\n  \
          babelea inspect <file.bpack>\n  \
          babelea query-pack <file.bpack> <query> [--top-k N] [--budget N] [--facet NAME] [--tombstone FILE] [--dedup] [--multihop] [--reason] [--profile FILE] [--show-pack]\n  \
          babelea serve <file.bpack> [--tombstone FILE] [--wal FILE] [--auto-compact N] [--mem-repo DIR] [--mount [domain:]name=FILE]\n  \
+         babelea hook prefetch <file.bpack> [<query>] [--wal FILE] [--tombstone FILE] [--mem-repo DIR] [--mount [domain:]name=FILE] [--session S] [--budget N]\n  \
+         babelea hook ingest <file.bpack> [<text>] [--wal FILE] [--tombstone FILE] [--mem-repo DIR] [--session S] [--pack NAME] [--auto-compact N]\n  \
          babelea pipe <file.bpack> [--budget N] [--top-k N] [--bsrc FILE] [--gate] [--dedup] [--multihop] [--reason] [--emit-slots] [--profile FILE]\n  \
          babelea sync <dir> <file.bpack> [--manifest FILE]\n  \
          babelea tune <file.bpack> --queries <bench.jsonl> [--budget N] [--rounds R] [-o|--out tuning.json]\n  \
@@ -1005,6 +1227,134 @@ fn main() {
         usage();
     }
     match args[0].as_str() {
+        "init" => {
+            if args.len() != 2 {
+                usage();
+            }
+            let out_path = Path::new(&args[1]);
+            let created = match O200kTokenizer::try_new() {
+                Some(tok) => OverlayEngine::ensure_bpack_exists(out_path, &tok),
+                None => OverlayEngine::ensure_bpack_exists(out_path, &NaiveTokenizer),
+            }
+            .unwrap_or_else(|e| {
+                eprintln!("cannot initialize {}: {e}", args[1]);
+                std::process::exit(1);
+            });
+            println!(
+                "babelea init: {} ({})",
+                args[1],
+                if created { "created" } else { "already_exists" }
+            );
+        }
+        "hook" => {
+            if args.len() < 3 {
+                usage();
+            }
+            let sub = args[1].as_str();
+            let pack_path = args[2].clone();
+            let mut positional: Option<String> = None;
+            let mut tomb: Option<String> = None;
+            let mut wal: Option<String> = None;
+            let mut mem_repo: Option<String> = None;
+            let mut mounts: Vec<String> = Vec::new();
+            let mut session: Option<String> = None;
+            let mut pack_name = "agent".to_string();
+            let mut budget = 256usize;
+            let mut auto_compact: Option<usize> = None;
+            let mut i = 3;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--tombstone" if i + 1 < args.len() => {
+                        tomb = Some(args[i + 1].clone());
+                        i += 2;
+                    }
+                    "--wal" if i + 1 < args.len() => {
+                        wal = Some(args[i + 1].clone());
+                        i += 2;
+                    }
+                    "--mem-repo" if i + 1 < args.len() => {
+                        mem_repo = Some(args[i + 1].clone());
+                        i += 2;
+                    }
+                    "--mount" if i + 1 < args.len() => {
+                        mounts.push(args[i + 1].clone());
+                        i += 2;
+                    }
+                    "--session" if i + 1 < args.len() => {
+                        session = Some(args[i + 1].clone());
+                        i += 2;
+                    }
+                    "--pack" if i + 1 < args.len() => {
+                        pack_name = args[i + 1].clone();
+                        i += 2;
+                    }
+                    "--budget" if i + 1 < args.len() => {
+                        budget = args[i + 1].parse().unwrap_or_else(|_| usage());
+                        i += 2;
+                    }
+                    "--auto-compact" if i + 1 < args.len() => {
+                        auto_compact = Some(args[i + 1].parse().unwrap_or_else(|_| usage()));
+                        i += 2;
+                    }
+                    s if !s.starts_with("--") && positional.is_none() => {
+                        positional = Some(s.to_string());
+                        i += 1;
+                    }
+                    _ => usage(),
+                }
+            }
+            match sub {
+                "prefetch" => match O200kTokenizer::try_new() {
+                    Some(tok) => run_hook_prefetch(
+                        &tok,
+                        &pack_path,
+                        positional.as_deref(),
+                        tomb.as_deref(),
+                        wal.as_deref(),
+                        mem_repo.as_deref(),
+                        &mounts,
+                        session.as_deref(),
+                        budget,
+                    ),
+                    None => run_hook_prefetch(
+                        &NaiveTokenizer,
+                        &pack_path,
+                        positional.as_deref(),
+                        tomb.as_deref(),
+                        wal.as_deref(),
+                        mem_repo.as_deref(),
+                        &mounts,
+                        session.as_deref(),
+                        budget,
+                    ),
+                },
+                "ingest" => match O200kTokenizer::try_new() {
+                    Some(tok) => run_hook_ingest(
+                        &tok,
+                        &pack_path,
+                        positional.as_deref(),
+                        tomb.as_deref(),
+                        wal.as_deref(),
+                        mem_repo.as_deref(),
+                        session.as_deref(),
+                        &pack_name,
+                        auto_compact,
+                    ),
+                    None => run_hook_ingest(
+                        &NaiveTokenizer,
+                        &pack_path,
+                        positional.as_deref(),
+                        tomb.as_deref(),
+                        wal.as_deref(),
+                        mem_repo.as_deref(),
+                        session.as_deref(),
+                        &pack_name,
+                        auto_compact,
+                    ),
+                },
+                _ => usage(),
+            }
+        }
         "inspect" => {
             if args.len() != 2 {
                 usage();
