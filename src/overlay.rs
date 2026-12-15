@@ -577,9 +577,9 @@ fn wal_ino_and_len(path: &Path) -> (u64, u64) {
 }
 
 struct StoreLockGuard {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     _file: Option<File>,
-    #[cfg(not(unix))]
+    #[cfg(all(not(unix), not(windows)))]
     lock_path: Option<PathBuf>,
 }
 
@@ -619,8 +619,68 @@ impl StoreLockGuard {
             }
             Ok(Self { _file: None })
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
         {
+            use std::os::windows::io::AsRawHandle;
+            const LOCKFILE_EXCLUSIVE_LOCK: u32 = 0x0000_0002;
+            #[repr(C)]
+            struct Overlapped {
+                internal: usize,
+                internal_high: usize,
+                offset: u32,
+                offset_high: u32,
+                h_event: *mut std::ffi::c_void,
+            }
+            extern "system" {
+                fn LockFileEx(
+                    h_file: *mut std::ffi::c_void,
+                    dw_flags: u32,
+                    dw_reserved: u32,
+                    n_number_of_bytes_to_lock_low: u32,
+                    n_number_of_bytes_to_lock_high: u32,
+                    lp_overlapped: *mut Overlapped,
+                ) -> i32;
+            }
+            if let Some(p) = anchor {
+                let lock_path = PathBuf::from(format!("{}.lock", p.display()));
+                if let Some(parent) = lock_path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                }
+                let f = OpenOptions::new()
+                    .create(true)
+                    .truncate(false)
+                    .read(true)
+                    .write(true)
+                    .open(&lock_path)?;
+                let mut ov = Overlapped {
+                    internal: 0,
+                    internal_high: 0,
+                    offset: 0,
+                    offset_high: 0,
+                    h_event: std::ptr::null_mut(),
+                };
+                let ok = unsafe {
+                    LockFileEx(
+                        f.as_raw_handle(),
+                        LOCKFILE_EXCLUSIVE_LOCK,
+                        0,
+                        u32::MAX,
+                        u32::MAX,
+                        &mut ov,
+                    )
+                };
+                if ok == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                return Ok(Self { _file: Some(f) });
+            }
+            Ok(Self { _file: None })
+        }
+        #[cfg(all(not(unix), not(windows)))]
+        {
+            const STALE_LOCK_TTL: std::time::Duration = std::time::Duration::from_secs(60);
             if let Some(p) = anchor {
                 let lock_path = PathBuf::from(format!("{}.lock", p.display()));
                 if let Some(parent) = lock_path.parent() {
@@ -642,6 +702,15 @@ impl StoreLockGuard {
                             });
                         }
                         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                            let is_stale = std::fs::metadata(&lock_path)
+                                .and_then(|m| m.modified())
+                                .ok()
+                                .and_then(|mt| SystemTime::now().duration_since(mt).ok())
+                                .is_some_and(|age| age >= STALE_LOCK_TTL);
+                            if is_stale {
+                                let _ = std::fs::remove_file(&lock_path);
+                                continue;
+                            }
                             if Instant::now() >= deadline {
                                 return Err(io::Error::new(
                                     io::ErrorKind::TimedOut,
@@ -674,7 +743,40 @@ impl Drop for StoreLockGuard {
                 }
             }
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            #[repr(C)]
+            struct Overlapped {
+                internal: usize,
+                internal_high: usize,
+                offset: u32,
+                offset_high: u32,
+                h_event: *mut std::ffi::c_void,
+            }
+            extern "system" {
+                fn UnlockFileEx(
+                    h_file: *mut std::ffi::c_void,
+                    dw_reserved: u32,
+                    n_number_of_bytes_to_unlock_low: u32,
+                    n_number_of_bytes_to_unlock_high: u32,
+                    lp_overlapped: *mut Overlapped,
+                ) -> i32;
+            }
+            if let Some(ref f) = self._file {
+                let mut ov = Overlapped {
+                    internal: 0,
+                    internal_high: 0,
+                    offset: 0,
+                    offset_high: 0,
+                    h_event: std::ptr::null_mut(),
+                };
+                unsafe {
+                    let _ = UnlockFileEx(f.as_raw_handle(), 0, u32::MAX, u32::MAX, &mut ov);
+                }
+            }
+        }
+        #[cfg(all(not(unix), not(windows)))]
         {
             if let Some(ref lp) = self.lock_path {
                 let _ = std::fs::remove_file(lp);
@@ -780,7 +882,12 @@ fn align_tombstone_to_facts(loaded: Tombstone, num_facts: u32) -> Tombstone {
 // the scope of a negation or disambiguate every adjective.
 fn has_nonassertive_ja_ending(text: &str) -> bool {
     let body = text.trim_end_matches(|c: char| {
-        c.is_whitespace() || matches!(c, '。' | '．' | '！' | '？' | '…' | '.' | '!' | '?')
+        c.is_whitespace()
+            || matches!(
+                c,
+                '。' | '．' | '！' | '？' | '…' | '.' | '!' | '?'
+                    | '」' | '』' | '）' | ')' | '】' | '］' | ']' | '"' | '\'' | '”' | '’'
+            )
     });
     // Remove one final copula, as in との噂だ / との噂です.
     let stem = body
@@ -788,18 +895,44 @@ fn has_nonassertive_ja_ending(text: &str) -> bool {
         .or_else(|| body.strip_suffix('だ'))
         .unwrap_or(body);
     if stem.ends_with("らしい") {
-        // The adjective "wonderful" shares the spelling of the hearsay ending.
-        return !stem.ends_with("素晴らしい") && !stem.ends_with("すばらしい");
+        // Lexical i-adjectives ending in らしい (not the hearsay auxiliary).
+        const RASHII_ADJECTIVES: &[&str] = &[
+            "素晴らしい",
+            "すばらしい",
+            "新しい",
+            "あたらしい",
+            "珍しい",
+            "めずらしい",
+            "愛らしい",
+            "あいらしい",
+            "誇らしい",
+            "ほこらしい",
+            "憎らしい",
+            "にくらしい",
+            "いじらしい",
+            "みすぼらしい",
+            "わざとらしい",
+            "馬鹿らしい",
+            "ばからしい",
+            "バカらしい",
+        ];
+        return !RASHII_ADJECTIVES.iter().any(|adj| stem.ends_with(adj));
     }
     [
         "ではない",
         "ではありません",
+        "ではありませんでした",
         "ではなかった",
         "ではなさそう",
         "じゃない",
         "じゃありません",
+        "じゃありませんでした",
+        "じゃなかった",
+        "じゃなさそう",
         "かもしれない",
         "かもしれません",
+        "かもしれませんでした",
+        "かもしれなかった",
         "との噂",
         "だそう",
     ]
@@ -1017,6 +1150,11 @@ impl OverlayEngine {
     /// Open an immutable `.bpack` (and any companion `.bmanifest` LSM shard hierarchy)
     /// via `mmap` and attach an optional `.btomb` sidecar.
     pub fn open(bpack_path: &Path, tombstone_path: Option<&Path>) -> io::Result<Self> {
+        let _lock = StoreLockGuard::acquire(Some(bpack_path))?;
+        Self::open_locked(bpack_path, tombstone_path)
+    }
+
+    fn open_locked(bpack_path: &Path, tombstone_path: Option<&Path>) -> io::Result<Self> {
         let loaded = load_shards_for_anchor(bpack_path, tombstone_path, None, None)?;
         let mpath = manifest_path_for(bpack_path);
         let default_bmem_sig = file_signature(&bmem_path_for(bpack_path));
@@ -1062,7 +1200,7 @@ impl OverlayEngine {
         tokenizer: &T,
     ) -> io::Result<Self> {
         let _lock = StoreLockGuard::acquire(Some(bpack_path))?;
-        let mut engine = Self::open(bpack_path, tombstone_path)?;
+        let mut engine = Self::open_locked(bpack_path, tombstone_path)?;
         if let Some(wp) = wal_path {
             if let Some(parent) = wp.parent() {
                 if !parent.as_os_str().is_empty() {
@@ -2388,12 +2526,14 @@ impl OverlayEngine {
                 }
             }
 
+            // Pass empty anchors here because uniform `+4.0 * matched_anchors` boost
+            // is applied once below for both shard and L0 delta hits.
             let (delta_scored, _) = candidates_for_query(
                 &self.delta_store,
                 &self.delta_index,
                 tokenizer,
                 query_text,
-                anchor_texts,
+                &[],
                 (top_k * 2).max(32),
             );
             for (fid, s) in delta_scored {
@@ -2538,6 +2678,13 @@ impl OverlayEngine {
         let mut results: Vec<OverlayHit> = merged
             .into_values()
             .filter(|h| {
+                if self
+                    .delta_store
+                    .get(h.fact_id)
+                    .is_some_and(|f| f.superseded_by.is_some())
+                {
+                    return false;
+                }
                 if h.anchor_matched {
                     return true;
                 }
@@ -4754,7 +4901,7 @@ impl OverlayEngine {
         let mut kept_anchors = Vec::new();
         let mut resident_prefix_tokens = Vec::new();
         let mut resident_sents = Vec::new();
-        for (fid, toks) in alive_anchors {
+        for (fid, toks) in &alive_anchors {
             let dc = if resident_prefix_tokens.is_empty() { 0 } else { 1 };
             if resident_prefix_tokens.len() + dc + toks.len()
                 <= resident_cap.max(toks.len()).min(budget_tokens)
@@ -4762,12 +4909,12 @@ impl OverlayEngine {
                 if dc == 1 {
                     resident_prefix_tokens.push(delim);
                 }
-                let clean = crate::reasoning::clean_premise_sentence(&tokenizer.decode(&toks));
+                let clean = crate::reasoning::clean_premise_sentence(&tokenizer.decode(toks));
                 if !clean.is_empty() {
                     resident_sents.push(clean);
                 }
-                resident_prefix_tokens.extend_from_slice(&toks);
-                kept_anchors.push((fid, toks));
+                resident_prefix_tokens.extend_from_slice(toks);
+                kept_anchors.push((*fid, toks.clone()));
             }
         }
         let anchor_ids: HashSet<FactId> = kept_anchors.iter().map(|(id, _)| *id).collect();
@@ -4777,7 +4924,8 @@ impl OverlayEngine {
         self.ensure_session_capacity(session_id);
         let (seen_snapshot, recency_decay, last_prefix_snapshot, max_anchors, promotion_hits) = {
             let sess = self.sessions.entry(session_id.to_string()).or_default();
-            sess.resident_anchors = kept_anchors.clone();
+            // Keep all still-alive anchors across low-budget turns; only dead facts are pruned.
+            sess.resident_anchors = alive_anchors;
             (
                 sess.seen_counts.clone(),
                 sess.recency_decay,
@@ -5159,21 +5307,22 @@ impl OverlayEngine {
             if !keep[i] {
                 continue;
             }
+            let clean = crate::reasoning::clean_premise_sentence(&dec);
+            if clean.is_empty() || delta_slots.contains(&clean) {
+                continue;
+            }
             let dc = if delta_slots.is_empty() { 0 } else { 1 };
             if used_tokens + dc + toks.len() > budget_tokens {
                 continue;
             }
-            let sig = crate::text_norm::DedupSignature::from_text(&dec);
+            let sig = crate::text_norm::DedupSignature::from_text(&clean);
             if sig.is_near_duplicate_of(&dedup_pool, crate::text_norm::DEFAULT_DEDUP_THRESHOLD) {
                 continue;
             }
             dedup_pool.push(sig);
             used_tokens += dc + toks.len();
             newly_emitted_ids.push(h.fact_id);
-            let clean = crate::reasoning::clean_premise_sentence(&dec);
-            if !clean.is_empty() && !delta_slots.contains(&clean) {
-                delta_slots.push(clean);
-            }
+            delta_slots.push(clean);
         }
 
         if !newly_emitted_ids.is_empty() {
@@ -5412,20 +5561,21 @@ impl OverlayEngine {
         let mut dedup_pool: Vec<crate::text_norm::DedupSignature> = Vec::new();
 
         for (_, _, toks, dec) in coalition {
+            let clean = crate::reasoning::clean_premise_sentence(&dec);
+            if clean.is_empty() || slots.contains(&clean) {
+                continue;
+            }
             let dc = if slots.is_empty() { 0 } else { 1 };
             if used_tokens + dc + toks.len() > budget_tokens {
                 continue;
             }
-            let sig = crate::text_norm::DedupSignature::from_text(&dec);
+            let sig = crate::text_norm::DedupSignature::from_text(&clean);
             if sig.is_near_duplicate_of(&dedup_pool, crate::text_norm::DEFAULT_DEDUP_THRESHOLD) {
                 continue;
             }
             dedup_pool.push(sig);
             used_tokens += dc + toks.len();
-            let clean = crate::reasoning::clean_premise_sentence(&dec);
-            if !clean.is_empty() && !slots.contains(&clean) {
-                slots.push(clean);
-            }
+            slots.push(clean);
         }
 
         let passthrough = slots.is_empty();
@@ -5756,6 +5906,137 @@ mod tests {
 
         let (alias_hits, _) = eng.search(&tok, "キュー処理68", &[], None, 4);
         assert!(!alias_hits.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn issue_57_has_nonassertive_ja_ending_edge_cases() {
+        // Assertive adjectives ending in らしい must NOT be treated as non-assertive hearsay.
+        assert!(!has_nonassertive_ja_ending("この仕様は新しいです。"));
+        assert!(!has_nonassertive_ja_ending("この現象は珍しい。"));
+        assert!(!has_nonassertive_ja_ending("この機能は素晴らしい。"));
+        assert!(!has_nonassertive_ja_ending("本番環境は東京リージョンに配置されている。"));
+
+        // Non-assertive negative / conjectural / quoted endings must be detected.
+        assert!(has_nonassertive_ja_ending("東京じゃなかった。"));
+        assert!(has_nonassertive_ja_ending("東京じゃなさそうです。"));
+        assert!(has_nonassertive_ja_ending("東京ではありませんでした。"));
+        assert!(has_nonassertive_ja_ending("東京じゃありませんでした。"));
+        assert!(has_nonassertive_ja_ending("「東京ではない。」"));
+        assert!(has_nonassertive_ja_ending("「移転したらしい」"));
+    }
+
+    #[test]
+    fn issue_57_search_l0_delta_single_anchor_boost_and_superseded_shadowing() {
+        let tok = O200kTokenizer::new();
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_issue57_search_{}_{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bp = dir.join("base.bpack");
+
+        let mut st = Store::new();
+        let mut ix = Index::new();
+        let base_ids = crate::ingest::ingest(
+            &mut st,
+            &mut ix,
+            &crate::atomize::SentenceAtomizer,
+            &tok,
+            "Legacy gateway routes traffic to alpha-node.",
+            "net",
+            10,
+        );
+        write_bpack(&bp, &st, &ix, &tok, &BuildOptions::default()).unwrap();
+
+        let mut eng = OverlayEngine::open(&bp, None).unwrap();
+        // Verify OverlayEngine::open acquired the store lock (creating `<bp>.lock`).
+        assert!(
+            PathBuf::from(format!("{}.lock", bp.display())).exists(),
+            "OverlayEngine::open must acquire StoreLockGuard"
+        );
+
+        // 1) L0 delta anchor boost must be applied only once (+4.0 per matched anchor).
+        eng.upsert_fact(
+            &tok,
+            "Primary cache cluster uses Valkey sentinel.",
+            "cache",
+            None,
+            vec![],
+            None,
+        )
+        .unwrap();
+        let (no_anc, _) = eng.search(&tok, "Valkey sentinel", &[], None, 4);
+        let (with_anc, _) = eng.search(
+            &tok,
+            "Valkey sentinel",
+            &["Primary".to_string()],
+            None,
+            4,
+        );
+        let sc_no = no_anc.iter().find(|h| matches!(h.source, OverlaySource::Delta)).unwrap().score;
+        let sc_yes = with_anc.iter().find(|h| matches!(h.source, OverlaySource::Delta)).unwrap().score;
+        let diff = sc_yes - sc_no;
+        assert!(
+            (diff - 4.0).abs() < 1e-6,
+            "expected single +4.0 anchor boost on L0 delta, got diff={diff} (no={sc_no}, yes={sc_yes})"
+        );
+
+        // 2) An L0 delta record marked `superseded_by` must shadow an older un-tombstoned shard copy.
+        let mut shadowed = st.get(base_ids[0]).unwrap().clone();
+        shadowed.superseded_by = Some(999_999);
+        eng.delta_store.insert(shadowed);
+        let (hits, _) = eng.search(&tok, "Legacy gateway alpha-node", &[], None, 8);
+        assert!(
+            hits.iter().all(|h| h.fact_id != base_ids[0]),
+            "L0 superseded_by must shadow older shard hit"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn issue_57_session_turn_preserves_resident_anchors_and_no_empty_token_leak() {
+        let tok = O200kTokenizer::new();
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_issue57_sess_{}_{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bp = dir.join("sess.bpack");
+
+        let mut eng = OverlayEngine::open_or_create_with_wal(&bp, None, None, &tok).unwrap();
+        let ids1 = eng
+            .upsert_fact(&tok, "Billing service runs on port 8443.", "billing", None, vec![], None)
+            .unwrap();
+        let ids2 = eng
+            .upsert_fact(&tok, "Auth service validates JWT tokens.", "auth", None, vec![], None)
+            .unwrap();
+
+        assert!(eng.pin_session_anchor("s1", ids1[0]));
+        assert!(eng.pin_session_anchor("s1", ids2[0]));
+
+        // Low-budget turn cannot fit both resident anchors, but must NOT permanently delete them.
+        let _low = eng.session_turn(&tok, "s1", "billing port", 4, 0.5, 8);
+        assert_eq!(
+            eng.sessions.get("s1").unwrap().resident_anchors.len(),
+            2,
+            "low-budget turn must preserve all alive resident_anchors"
+        );
+
+        let full = eng.session_turn(&tok, "s1", "billing port", 256, 0.5, 8);
+        assert!(full.resident_prefix_text.contains("8443"));
+        assert!(full.resident_prefix_text.contains("JWT"));
+
+        // Preconscious delta repack must not charge used_tokens for empty cleaned sentences.
+        let _ = eng.upsert_fact(&tok, "[CURRENT 2026-12-01]", "meta", None, vec![], None);
+        let pre = eng.preconscious_delta_repack(&tok, "s_empty", "2026-12-01", None, 64, 8);
+        if pre.delta_slots.is_empty() {
+            assert_eq!(pre.delta_tokens, 0, "empty cleaned slot must not charge delta_tokens");
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }
