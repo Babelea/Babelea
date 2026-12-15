@@ -2354,9 +2354,13 @@ fn collect_sync_files(
         if name_str.starts_with('.') || name_str == "target" || name_str == "node_modules" {
             continue;
         }
-        if path.is_dir() {
+        let ft = entry.file_type()?;
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_dir() {
             collect_sync_files(root, &path, out)?;
-        } else if path.is_file() {
+        } else if ft.is_file() {
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
             if matches!(ext, "rs" | "py" | "ts" | "tsx" | "js" | "jsx" | "go" | "md" | "txt") {
                 if let Ok(bytes) = std::fs::read(&path) {
@@ -2603,5 +2607,41 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
-}
 
+    #[cfg(unix)]
+    #[test]
+    fn collect_sync_files_skips_cyclic_and_out_of_root_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let base = std::env::temp_dir().join(format!("babelea_issue77_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("root");
+        let sub = root.join("sub");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        std::fs::write(root.join("keep.rs"), "pub fn ok() {}\n").unwrap();
+        std::fs::write(sub.join("inner.py"), "def inner():\n    return 1\n").unwrap();
+        std::fs::write(outside.join("secret.txt"), "top secret\n").unwrap();
+
+        // Cyclic directory symlinks (relative parent loop and self loop)
+        symlink("..", sub.join("parent_loop")).unwrap();
+        symlink(&root, root.join("self_loop")).unwrap();
+        // Out-of-root file and directory symlinks
+        symlink(outside.join("secret.txt"), root.join("escape_file.txt")).unwrap();
+        symlink(&outside, root.join("escape_dir")).unwrap();
+
+        let (diff, manifest) = SyncManifest::default().diff_directory(&root).unwrap();
+        assert_eq!(diff.added, vec!["keep.rs", "sub/inner.py"]);
+        assert_eq!(manifest.files.len(), 2);
+        assert!(manifest.files.contains_key("keep.rs"));
+        assert!(manifest.files.contains_key("sub/inner.py"));
+        assert!(!manifest
+            .files
+            .keys()
+            .any(|k| k.contains("escape") || k.contains("secret") || k.contains("loop")));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
