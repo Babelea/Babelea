@@ -752,7 +752,7 @@ impl FederatedMount {
         if top_k == 0 || self.mounts.is_empty() || query.trim().is_empty() {
             return (Vec::new(), 0, Vec::new(), Vec::new());
         }
-        let total_waves = max_waves.clamp(1, 5);
+        let total_waves = max_waves.min(crate::reasoning::stigmergy_max_waves_cap()).clamp(1, 5);
         let q_units = crate::reasoning::extract_content_units(query);
         let q_phons = crate::reasoning::extract_phonetic_tokens(query);
         let mut wave1_all = self.search(tokenizer, query, anchors, top_k.max(24));
