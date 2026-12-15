@@ -2445,7 +2445,7 @@ impl OverlayEngine {
 
         // 3) Zero-dictionary Cross-Script Katakana <-> ASCII Metaphone Bridge with Shard Bloom pruning.
         let q_phon = crate::reasoning::extract_phonetic_tokens(query_text);
-        if !q_phon.is_empty() {
+        if !q_phon.is_empty() && !crate::reasoning::phonetic_bridge_disabled() {
             if self.shards.iter().all(|s| s.bpack.has_phonetic_index()) {
                 for ph in search_multi_shard_phonetic_cross_script(
                     &shard_refs,
@@ -2514,7 +2514,7 @@ impl OverlayEngine {
                     let xhits =
                         crate::reasoning::count_cross_script_phonetic_hits(&q_phon, &f_phon);
                     if xhits > 0 {
-                        let add_sc = (xhits as f64) * base_idf * 0.65;
+                        let add_sc = (xhits as f64) * base_idf * crate::reasoning::phonetic_weight_multiplier();
                         merged
                             .entry(fact.id)
                             .and_modify(|e| {
@@ -5221,7 +5221,7 @@ impl OverlayEngine {
             };
         }
 
-        let total_waves = max_waves.clamp(1, 5);
+        let total_waves = max_waves.min(crate::reasoning::stigmergy_max_waves_cap()).clamp(1, 5);
         let search_all_shards = |q: &str, anc: &[String], k: usize| -> Vec<(String, OverlayHit, Vec<TokenId>)> {
             let q_units = crate::reasoning::extract_content_units(q);
             let q_phons = crate::reasoning::extract_phonetic_tokens(q);

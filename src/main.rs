@@ -1383,7 +1383,7 @@ const USAGE_TEXT: &str = "usage:\n  \
      babelea export <input.bfacts|input.txt> <out.bpack> [--pack NAME]\n  \
      babelea inspect <file.bpack>\n  \
      babelea query-pack <file.bpack> <query> [--top-k N] [--budget N] [--facet NAME] [--tombstone FILE] [--dedup] [--multihop] [--reason] [--profile FILE] [--show-pack]\n  \
-     babelea serve <file.bpack> [--tombstone FILE] [--wal FILE] [--auto-compact N] [--mem-repo DIR] [--mount [domain:]name=FILE]\n  \
+     babelea serve <file.bpack> [--tombstone FILE] [--wal FILE] [--auto-compact N] [--mem-repo DIR] [--mount [domain:]name=FILE] [--no-phonetic] [--phonetic-weight F] [--stigmergy-max-waves N]\n  \
      babelea hook prefetch <file.bpack> [<query>] [--wal FILE] [--tombstone FILE] [--mem-repo DIR] [--mount [domain:]name=FILE] [--session S] [--budget N]\n  \
      babelea hook ingest <file.bpack> [<text>] [--wal FILE] [--tombstone FILE] [--mem-repo DIR] [--session S] [--pack NAME] [--auto-compact N]\n  \
      babelea pipe <file.bpack> [--budget N] [--top-k N] [--bsrc FILE] [--gate] [--dedup] [--multihop] [--reason] [--emit-slots] [--profile FILE]\n  \
@@ -1728,6 +1728,24 @@ fn main() {
                     }
                     "--mount" => {
                         peer_mounts.push(require_flag_value(&args, i).to_string());
+                        i += 2;
+                    }
+                    "--no-phonetic" => {
+                        babelea::reasoning::set_runtime_phonetic_disabled(true);
+                        i += 1;
+                    }
+                    "--phonetic-weight" => {
+                        let w: f64 = require_flag_value(&args, i)
+                            .parse()
+                            .unwrap_or_else(|_| usage());
+                        babelea::reasoning::set_runtime_phonetic_weight(w);
+                        i += 2;
+                    }
+                    "--stigmergy-max-waves" => {
+                        let n: usize = require_flag_value(&args, i)
+                            .parse()
+                            .unwrap_or_else(|_| usage());
+                        babelea::reasoning::set_runtime_stigmergy_max_waves_cap(n);
                         i += 2;
                     }
                     _ => usage(),
