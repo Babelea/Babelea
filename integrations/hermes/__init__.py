@@ -323,6 +323,9 @@ class BabeleaMemoryProvider(MemoryProvider):
         self._agent_context: str = "primary"
         self._budget_tokens: int = 256
         self._mounts: List[str] = []
+        self._prefetch_mode: str = "auto"
+        self._stigmergy_max_waves: int = 3
+        self._recall_mounts: bool = True
         self._client: Optional[_BabeleaRpcClient] = None
         self._sync_thread: Optional[threading.Thread] = None
         self._prefetch_thread: Optional[threading.Thread] = None
@@ -378,6 +381,30 @@ class BabeleaMemoryProvider(MemoryProvider):
         else:
             self._mounts = []
 
+        raw_mode = str(cfg.get("prefetch_mode") or "auto").strip().lower()
+        self._prefetch_mode = (
+            raw_mode if raw_mode in ("auto", "session_turn", "stigmergy") else "auto"
+        )
+        raw_waves = cfg.get("stigmergy_max_waves")
+        try:
+            waves_val = 3 if raw_waves is None else int(raw_waves)
+        except (TypeError, ValueError):
+            waves_val = 3
+        self._stigmergy_max_waves = max(1, min(5, waves_val))
+        raw_recall_mounts = cfg.get("recall_mounts")
+        if raw_recall_mounts is None:
+            self._recall_mounts = True
+        elif isinstance(raw_recall_mounts, str):
+            self._recall_mounts = raw_recall_mounts.strip().lower() not in (
+                "0",
+                "false",
+                "no",
+                "off",
+                "",
+            )
+        else:
+            self._recall_mounts = bool(raw_recall_mounts)
+
         binary = resolve_babelea_binary(cfg.get("binary_path"), self._hermes_home)
         if not binary:
             raise RuntimeError(self.unavailable_reason())
@@ -431,10 +458,18 @@ class BabeleaMemoryProvider(MemoryProvider):
 
         main_budget = max(0, self._budget_tokens - nv_used)
         if main_budget > 0:
-            if self._mounts:
+            use_stigmergy = (
+                self._prefetch_mode == "stigmergy"
+                or (self._prefetch_mode == "auto" and bool(self._mounts))
+            )
+            if use_stigmergy:
                 stig = client.call_tool(
                     "babelea_stigmergy",
-                    {"query": query, "budget_tokens": main_budget, "max_waves": 3},
+                    {
+                        "query": query,
+                        "budget_tokens": main_budget,
+                        "max_waves": self._stigmergy_max_waves,
+                    },
                 )
                 if not stig.get("passthrough", True):
                     prem = str(stig.get("intrinsic_premise") or "").strip()
@@ -846,10 +881,14 @@ class BabeleaMemoryProvider(MemoryProvider):
             mounted_slots: List[str] = []
             reason_used = 0 if passthrough else max(0, int(reason.get("total_tokens") or 0))
             stig_budget = max(0, budget - reason_used)
-            if self._mounts and stig_budget > 0 and query:
+            if self._mounts and self._recall_mounts and stig_budget > 0 and query:
                 stig = client.call_tool(
                     "babelea_stigmergy",
-                    {"query": query, "budget_tokens": stig_budget, "max_waves": 3},
+                    {
+                        "query": query,
+                        "budget_tokens": stig_budget,
+                        "max_waves": self._stigmergy_max_waves,
+                    },
                 )
                 if not stig.get("passthrough", True):
                     passthrough = False
@@ -915,6 +954,24 @@ class BabeleaMemoryProvider(MemoryProvider):
                 ),
                 "type": "text",
                 "default": "",
+            },
+            {
+                "key": "prefetch_mode",
+                "description": "Automatic prefetch routing: 'auto' (default), 'session_turn', or 'stigmergy'",
+                "type": "text",
+                "default": "auto",
+            },
+            {
+                "key": "stigmergy_max_waves",
+                "description": "Maximum Stigmergy relay waves (1-5, default 3; set 1 for single-wave)",
+                "type": "integer",
+                "default": 3,
+            },
+            {
+                "key": "recall_mounts",
+                "description": "Include mounted read-only .bpack shards in babelea_recall tool calls",
+                "type": "boolean",
+                "default": True,
             },
         ]
 

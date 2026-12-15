@@ -908,6 +908,90 @@ fn mcp_rejects_float_or_malformed_fact_ids() {
 }
 
 #[test]
+fn issue_43_runtime_kill_switches_disable_phonetic_and_cap_stigmergy_waves() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let tok = O200kTokenizer::new();
+    let mut store = Store::new();
+    let mut index = Index::new();
+    ingest(
+        &mut store,
+        &mut index,
+        &SentenceAtomizer,
+        &tok,
+        "カメラのストラップを新しいものに交換しました。",
+        "docs",
+        20_100,
+    );
+    let bp = std::env::temp_dir().join(format!("babelea_issue43_ks_{}.bpack", std::process::id()));
+    write_bpack(&bp, &store, &index, &tok, &BuildOptions::default()).unwrap();
+
+    let bin = env!("CARGO_BIN_EXE_babelea");
+    let query_req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"babelea_query\",\"arguments\":{\"query\":\"Stripe\",\"top_k\":5}}}\n";
+
+    // 1) Default (phonetic enabled): "Stripe" hits "ストラップ" via cross-script phonetic bridge.
+    let mut child_on = Command::new(bin)
+        .args(["serve", bp.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child_on.stdin.as_mut().unwrap().write_all(query_req.as_bytes()).unwrap();
+    let out_on = child_on.wait_with_output().unwrap();
+    assert!(out_on.status.success());
+    let s_on = String::from_utf8(out_on.stdout).unwrap();
+    assert!(s_on.contains("ストラップ"), "default serve should match phonetically: {s_on}");
+
+    // 2) CLI flag `--no-phonetic` disables cross-script phonetic matching.
+    let mut child_off = Command::new(bin)
+        .args(["serve", bp.to_str().unwrap(), "--no-phonetic"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child_off.stdin.as_mut().unwrap().write_all(query_req.as_bytes()).unwrap();
+    let out_off = child_off.wait_with_output().unwrap();
+    assert!(out_off.status.success());
+    let s_off = String::from_utf8(out_off.stdout).unwrap();
+    assert!(!s_off.contains("ストラップ"), "--no-phonetic must suppress phonetic hit: {s_off}");
+
+    // 3) Env var `BABELEA_DISABLE_PHONETIC=1` also disables phonetic matching.
+    let mut child_env = Command::new(bin)
+        .args(["serve", bp.to_str().unwrap()])
+        .env("BABELEA_DISABLE_PHONETIC", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child_env.stdin.as_mut().unwrap().write_all(query_req.as_bytes()).unwrap();
+    let out_env = child_env.wait_with_output().unwrap();
+    assert!(out_env.status.success());
+    let s_env = String::from_utf8(out_env.stdout).unwrap();
+    assert!(!s_env.contains("ストラップ"), "BABELEA_DISABLE_PHONETIC=1 must suppress phonetic hit: {s_env}");
+
+    // 4) `--stigmergy-max-waves 1` caps Stigmergy to 1 wave even when max_waves=3 is requested.
+    let stig_req = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"babelea_stigmergy\",\"arguments\":{\"query\":\"ストラップ\",\"max_waves\":3}}}\n";
+    let mut child_w1 = Command::new(bin)
+        .args(["serve", bp.to_str().unwrap(), "--stigmergy-max-waves", "1"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child_w1.stdin.as_mut().unwrap().write_all(stig_req.as_bytes()).unwrap();
+    let out_w1 = child_w1.wait_with_output().unwrap();
+    assert!(out_w1.status.success());
+    let s_w1 = String::from_utf8(out_w1.stdout).unwrap();
+    assert!(s_w1.contains("\"waves_fired\":1"), "expected waves_fired capped at 1: {s_w1}");
+
+    let _ = std::fs::remove_file(&bp);
+}
+
+#[test]
 fn issue_45_eval_smoke_passes_and_blocks_regressions() {
     use std::process::Command;
 
@@ -948,10 +1032,14 @@ fn issue_45_eval_smoke_passes_and_blocks_regressions() {
     );
     assert!(String::from_utf8_lossy(&out_ok.stdout).contains("PASS (3/3)"));
 
+    // Regression failure & missing-assertion-field guard
     let cases_fail = std::env::temp_dir().join(format!("babelea_issue45_fail_{}.jsonl", std::process::id()));
     std::fs::write(
         &cases_fail,
-        "{\"query\":\"Strata vision images\",\"expect_top_contains\":\"NON_EXISTENT_NEEDLE\"}\n",
+        concat!(
+            "{\"query\":\"Strata vision images\",\"expect_top_contains\":\"NON_EXISTENT_NEEDLE\"}\n",
+            "{\"query\":\"Strata vision images\"}\n"
+        ),
     )
     .unwrap();
     let out_fail = Command::new(bin)
@@ -959,7 +1047,9 @@ fn issue_45_eval_smoke_passes_and_blocks_regressions() {
         .output()
         .unwrap();
     assert!(!out_fail.status.success(), "expected eval-smoke to fail on regression");
-    assert!(String::from_utf8_lossy(&out_fail.stderr).contains("FAIL (0/1)"));
+    let fail_err = String::from_utf8_lossy(&out_fail.stderr);
+    assert!(fail_err.contains("FAIL (0/2)"), "stderr={fail_err}");
+    assert!(fail_err.contains("no assertion fields specified"), "stderr={fail_err}");
 
     let _ = std::fs::remove_file(&bp);
     let _ = std::fs::remove_file(&cases_ok);

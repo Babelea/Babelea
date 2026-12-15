@@ -47,3 +47,19 @@ By default, storage is strictly isolated per Hermes profile at `$HERMES_HOME/bab
   ]
 }
 ```
+
+### Safe Upgrade & Feature Toggles (`babelea.json`)
+
+You can tune or safely fall back multi-wave / mount routing without downgrading the `babelea` binary:
+
+```json
+{
+  "prefetch_mode": "auto",
+  "stigmergy_max_waves": 3,
+  "recall_mounts": true
+}
+```
+
+- `prefetch_mode`: `"auto"` (default; uses `babelea_stigmergy` when `mounts` are configured, otherwise `babelea_session_turn`), `"session_turn"` (always stay on single-store `babelea_session_turn` during `prefetch`), or `"stigmergy"`.
+- `stigmergy_max_waves`: `1..5` (default `3`; set `1` to disable Wave 2+ blackboard relay).
+- `recall_mounts`: `true` (default) or `false` to restrict `babelea_recall` strictly to the primary store.

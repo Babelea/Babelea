@@ -77,6 +77,86 @@ pub struct PhoneticToken {
     pub byte_pos: usize,
 }
 
+/// Default cross-script phonetic score multiplier (kept strictly below same-df exact lexical BM25).
+pub const DEFAULT_PHONETIC_WEIGHT: f64 = 0.65;
+
+static RUNTIME_PHONETIC_DISABLED: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(0); // 0 = unset (check env), 1 = enabled, 2 = disabled
+static RUNTIME_PHONETIC_WEIGHT_BITS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(u64::MAX); // u64::MAX = unset (check env)
+static RUNTIME_STIGMERGY_MAX_WAVES_CAP: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0); // 0 = unset (check env)
+
+/// Process-wide override for disabling the cross-script Katakana <-> ASCII phonetic bridge.
+pub fn set_runtime_phonetic_disabled(disabled: bool) {
+    RUNTIME_PHONETIC_DISABLED.store(if disabled { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Process-wide override for the cross-script phonetic score multiplier (clamped to `0.0..=5.0`).
+pub fn set_runtime_phonetic_weight(weight: f64) {
+    let clamped = if weight.is_finite() {
+        weight.clamp(0.0, 5.0)
+    } else {
+        DEFAULT_PHONETIC_WEIGHT
+    };
+    RUNTIME_PHONETIC_WEIGHT_BITS.store(clamped.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Process-wide cap on Stigmergy multi-wave depth (clamped to `1..=5`).
+pub fn set_runtime_stigmergy_max_waves_cap(max_waves: usize) {
+    RUNTIME_STIGMERGY_MAX_WAVES_CAP.store(max_waves.clamp(1, 5), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Returns `true` when the cross-script phonetic bridge is disabled via CLI flag or
+/// `BABELEA_DISABLE_PHONETIC` (`1` / `true` / `yes` / `on`).
+pub fn phonetic_bridge_disabled() -> bool {
+    match RUNTIME_PHONETIC_DISABLED.load(std::sync::atomic::Ordering::Relaxed) {
+        2 => return true,
+        1 => return false,
+        _ => {}
+    }
+    std::env::var("BABELEA_DISABLE_PHONETIC")
+        .ok()
+        .is_some_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+}
+
+/// Returns the active cross-script phonetic score multiplier from CLI override,
+/// `BABELEA_PHONETIC_WEIGHT` env var, or [`DEFAULT_PHONETIC_WEIGHT`].
+pub fn phonetic_weight_multiplier() -> f64 {
+    let bits = RUNTIME_PHONETIC_WEIGHT_BITS.load(std::sync::atomic::Ordering::Relaxed);
+    if bits != u64::MAX {
+        return f64::from_bits(bits);
+    }
+    if let Ok(raw) = std::env::var("BABELEA_PHONETIC_WEIGHT") {
+        if let Ok(v) = raw.trim().parse::<f64>() {
+            if v.is_finite() {
+                return v.clamp(0.0, 5.0);
+            }
+        }
+    }
+    DEFAULT_PHONETIC_WEIGHT
+}
+
+/// Returns the active upper bound (`1..=5`) for Stigmergy multi-wave search from CLI override,
+/// `BABELEA_STIGMERGY_MAX_WAVES` env var, or `5`.
+pub fn stigmergy_max_waves_cap() -> usize {
+    let cap = RUNTIME_STIGMERGY_MAX_WAVES_CAP.load(std::sync::atomic::Ordering::Relaxed);
+    if cap != 0 {
+        return cap.clamp(1, 5);
+    }
+    if let Ok(raw) = std::env::var("BABELEA_STIGMERGY_MAX_WAVES") {
+        if let Ok(v) = raw.trim().parse::<usize>() {
+            return v.clamp(1, 5);
+        }
+    }
+    5
+}
+
 /// Returns `true` for all-uppercase ASCII acronyms (e.g. `EDINET`, `API`, `VNC`, `SQL`)
 /// whose consonant-only skeletons collide heavily with unrelated Katakana loanwords
 /// (such as `EDINET` -> `dnt` colliding with `アイデンティティ` -> `dnt`).
@@ -565,12 +645,13 @@ impl PhoneticBpackIndex {
         tombstone: Option<&Tombstone>,
         top_k: usize,
     ) -> Vec<BpackHit> {
-        if q_phon.is_empty() || top_k == 0 {
+        if q_phon.is_empty() || top_k == 0 || phonetic_bridge_disabled() {
             return Vec::new();
         }
         if self.use_bpack_section {
             return pack.search_phonetic_cross_script(q_phon, facet_filter, tombstone, top_k);
         }
+        let phon_mult = phonetic_weight_multiplier();
         let mut best_skel_weight: HashMap<(bool, &str), (f64, &Vec<u32>)> = HashMap::new();
         for qt in q_phon {
             let target_is_ascii = qt.is_katakana;
@@ -587,7 +668,7 @@ impl PhoneticBpackIndex {
                     let df = dense_ids.len().max(1) as f64;
                     let idf = ((self.num_docs + 1.0) / (df + 0.5)).log2().max(1.5);
                     let exact_bonus = if skel == &qt.skeleton { 1.0 } else { 0.8 };
-                    let weight = idf * 0.65 * exact_bonus;
+                    let weight = idf * phon_mult * exact_bonus;
                     best_skel_weight
                         .entry((target_is_ascii, skel.as_str()))
                         .and_modify(|(w, _)| {
