@@ -1027,3 +1027,80 @@ fn mcp_neveremem_decay_preserves_foreign_index_files_when_entries_dir_is_empty()
     let _ = std::fs::remove_file(format!("{}.lock", bpack_path.display()));
     let _ = std::fs::remove_dir_all(&sample_dir);
 }
+
+#[test]
+fn issue_37_stigmergy_confidence_gate_passes_through_unrelated_japanese_queries() {
+    use babelea::atomize::SentenceAtomizer;
+    use babelea::federated::PackDomain;
+    use babelea::ingest::ingest;
+
+    let tok = O200kTokenizer::new();
+    let mut store = Store::new();
+    let mut index = Index::new();
+    ingest(
+        &mut store,
+        &mut index,
+        &SentenceAtomizer,
+        &tok,
+        "本番ゲートウェイは東京リージョンの pay-gw-02 でポート 8080 にて稼働している。",
+        "ops",
+        20_100,
+    );
+    let p_main = temp_path("issue37_main", "bpack");
+    write_bpack(&p_main, &store, &index, &tok, &BuildOptions::default()).unwrap();
+
+    let mut sk_store = Store::new();
+    let mut sk_index = Index::new();
+    for stmt in [
+        "vuln-discovery-engine は静的解析とファジングで脆弱性を自動探索するスキルである。",
+        "プロンプト設計ガイド: システム指示は簡潔に構造化して記述すること。",
+        "Docker sidecar コンテナは localhost:5900 で VNC 接続を待ち受ける。",
+    ] {
+        ingest(
+            &mut sk_store,
+            &mut sk_index,
+            &SentenceAtomizer,
+            &tok,
+            stmt,
+            "skills",
+            20_100,
+        );
+    }
+    let p_skills = temp_path("issue37_skills", "bpack");
+    write_bpack(&p_skills, &sk_store, &sk_index, &tok, &BuildOptions::default()).unwrap();
+
+    let mut engine = OverlayEngine::open(&p_main, None).unwrap();
+    engine.add_peer_mount(
+        "skills",
+        PackDomain::General,
+        OverlayEngine::open(&p_skills, None).unwrap(),
+    );
+
+    // Unrelated casual Japanese prompts must cleanly passthrough without firing Wave 2-3 or injecting skills.
+    for casual in [
+        "今日は夕飯なに作ろうかな",
+        "美味しいコーヒーの淹れ方を教えて",
+    ] {
+        let res = engine.stigmergic_pack(&tok, casual, &[], 256, 24, 3);
+        assert!(
+            res.passthrough,
+            "casual query {casual:?} must passthrough, got slots={:?}",
+            res.slots
+        );
+        assert_eq!(res.waves_fired, 0, "casual query {casual:?} must not trigger waves");
+        assert!(res.slots.is_empty());
+        assert!(res.intrinsic_premise.is_empty());
+    }
+
+    // Genuine technical query targeting mounted skills must still retrieve accurately.
+    let hit = engine.stigmergic_pack(&tok, "Docker sidecar の VNC ポートは？", &[], 256, 24, 3);
+    assert!(!hit.passthrough, "genuine query should retrieve mounted skill fact");
+    assert!(
+        hit.intrinsic_premise.contains("5900"),
+        "expected sidecar port 5900 in premise, got: {}",
+        hit.intrinsic_premise
+    );
+
+    let _ = std::fs::remove_file(&p_main);
+    let _ = std::fs::remove_file(&p_skills);
+}

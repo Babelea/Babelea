@@ -774,7 +774,7 @@ impl FederatedMount {
                     &crate::reasoning::extract_phonetic_tokens(&dec),
                 )
             };
-            fh.routed_score += (unit_hits as f64) * 2.5 + (phon_hits as f64) * 2.5;
+            fh.routed_score += (unit_hits as f64) * 2.5 + (phon_hits as f64) * 0.75;
         }
         wave1_all.sort_by(|a, b| {
             b.routed_score
@@ -782,6 +782,18 @@ impl FederatedMount {
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
 
+        let w1_scored: Vec<(f64, Vec<TokenId>)> = wave1_all
+            .iter()
+            .take(6)
+            .map(|fh| (fh.routed_score, fh.tokens.clone()))
+            .collect();
+        let w1_conf = crate::pack::assess_hit_confidence(tokenizer, query, &w1_scored);
+        if w1_conf.top_score < 1.5
+            || (w1_conf.level == crate::pack::PackConfidence::Insufficient
+                && w1_conf.query_coverage < 0.25)
+        {
+            return (Vec::new(), 0, Vec::new(), Vec::new());
+        }
         let top_w1 = wave1_all[0].routed_score;
         let mut seen_keys: HashSet<(String, FactId)> = HashSet::new();
         let mut activated_shards: Vec<ShardWaveActivation> = Vec::new();
@@ -852,11 +864,14 @@ impl FederatedMount {
                 }
                 seen_keys.insert((fh.mount_name.clone(), fh.hit.fact_id));
                 let cross_bonus = if fh.mount_name != primary_mount {
-                    1.18
+                    1.05
                 } else {
                     1.00
                 };
-                fh.routed_score = (top_w1 * wave_decay * cross_bonus).max(fh.routed_score * 0.80);
+                let wave_cap = top_w1 * (0.95_f64.powi((wave - 1) as i32));
+                fh.routed_score = (top_w1 * wave_decay * cross_bonus)
+                    .max(fh.routed_score * 0.80)
+                    .min(wave_cap);
                 next_frontier.push((fh, decoded));
             }
 
