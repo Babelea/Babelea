@@ -943,14 +943,16 @@ fn mcp_rejects_out_of_bounds_compact_and_mem_repo_path_overrides() {
     let mut engine = OverlayEngine::open_or_create_with_wal(&bpack_path, None, None, &tok).unwrap();
     engine.set_mem_repo(mem_repo.clone());
 
+    let evil_target_json = evil_target.to_string_lossy().replace('\\', "\\\\");
+    let evil_repo_json = evil_repo.to_string_lossy().replace('\\', "\\\\");
     let reqs = format!(
         concat!(
             "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"babelea_compact\",\"arguments\":{{\"out_path\":\"{}\"}}}}}}\n",
             "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"babelea_neveremem_ingest\",\"arguments\":{{\"repo_dir\":\"{}\",\"text\":\"Injected fact.\"}}}}}}\n",
             "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"babelea_compact\",\"arguments\":{{}}}}}}\n"
         ),
-        evil_target.display(),
-        evil_repo.display()
+        evil_target_json,
+        evil_repo_json
     );
     let mut out = Vec::new();
     serve_stdio(&mut engine, &tok, Cursor::new(reqs.as_bytes()), &mut out).unwrap();
@@ -1003,18 +1005,20 @@ fn mcp_neveremem_decay_preserves_foreign_index_files_when_entries_dir_is_empty()
     std::fs::write(sample_dir.join("index.json"), orig_json).unwrap();
 
     let mut engine = OverlayEngine::open_or_create_with_wal(&bpack_path, None, None, &tok).unwrap();
+    engine.set_mem_repo(sample_dir.clone());
+    let sample_dir_json = sample_dir.to_string_lossy().replace('\\', "\\\\");
     let req = format!(
         "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"babelea_neveremem_decay\",\"arguments\":{{\"repo_dir\":\"{}\",\"today\":\"2026-02-01\"}}}}}}\n",
-        sample_dir.display()
+        sample_dir_json
     );
     let mut out = Vec::new();
     serve_stdio(&mut engine, &tok, Cursor::new(req.as_bytes()), &mut out).unwrap();
     let out_str = String::from_utf8(out).unwrap();
     let resp = parse_json(out_str.trim()).unwrap();
-    assert_ne!(
+    assert_eq!(
         resp.get("result").and_then(|r| r.get("isError")).and_then(|v| v.as_bool()),
-        Some(true),
-        "unexpected error: {out_str}"
+        Some(false),
+        "unexpected response: {out_str}"
     );
     assert_eq!(std::fs::read_to_string(sample_dir.join("INDEX.md")).unwrap(), orig_md);
     assert_eq!(std::fs::read_to_string(sample_dir.join("index.json")).unwrap(), orig_json);

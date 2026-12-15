@@ -3569,6 +3569,7 @@ impl OverlayEngine {
     /// Prepare an $O(S)$-shard-snapshot major compaction plan across all `.bpack` shards + `delta_store`
     /// (`0` BPE decodes on `.bpack` v2 facts, preserving 64-bit `.bsrc` spans and `AliasCsr`),
     /// running localized multi-shard `TAG_RELATION_CSR` derivation/retraction strictly when relation edges changed.
+    #[allow(clippy::type_complexity)]
     fn prepare_zero_retokenize_compaction<T: Tokenizer>(
         &self,
         tokenizer: &T,

@@ -15,8 +15,8 @@ Babelea shifts fact atomization, calendar date resolution, entity typing, contra
 
 - **Atomization (`src/atomize.rs`, `src/code.rs`)**: Splits prose (English & Japanese) into self-contained statements, or extracts symbol signatures, docstrings, imports, and caller-to-callee graph edges from **Rust, Python, TypeScript/JavaScript, and Go** files.
 - **Normalization & Calendar Resolution (`src/normalize.rs`, `src/resolve.rs`)**: Folds full-width forms, normalizes numbers, and resolves absolute and relative EN/JA date expressions against a reference `Day` into canonical dates and `[valid_from, valid_to)` intervals.
-- **Entity Typing & Auto-Supersession (`src/entities.rs`, `src/ingest.rs`)**: Extracts typed entities (`Person`, `Org`, `Place`, `Date`, `Number`, `CodeSymbol`) and predicate signatures, linking older facts via `superseded_by` and excluding them from active packs whenever a newer statement updates an active single-valued `(subject, predicate_frame)` with overlapping validity.
-- **Write-Time Relational Derivation (`src/derive.rs`)**: Computes bounded transitive `located-in` / `subclass-of` / `part-of` / `depends-on` closures and retracts derived conclusions automatically when any premise is superseded or removed.
+- **Entity Typing & Auto-Supersession (`src/entities.rs`, `src/ingest.rs`)**: Extracts typed entities (`Person`, `Organization`, `Place`, `Date`, `Number`, `Other` — including qualified `module::symbol` code paths) and predicate signatures, linking older facts via `superseded_by` and excluding them from active packs whenever a newer statement updates an active single-valued `(subject, predicate_frame)` with overlapping validity.
+- **Write-Time Relational Derivation (`src/derive.rs`)**: Computes bounded transitive `located-in` / `subclass-of` / `part-of` / `depends-on` closures and retracts derived conclusions automatically via well-founded reachability when any premise is superseded or removed.
 
 ## 3. Binary `.bpack` Format (`v1` / `v2`) & 3-Tier Multi-Shard LSM `OverlayEngine`
 
@@ -49,7 +49,7 @@ Babelea shifts fact atomization, calendar date resolution, entity typing, contra
 
 ## 6. Pure-IR `MemoryIndex`, `.bmem` v3 `mmap` LSM Shards & Evaluation Summary
 
-`MemoryIndex` (`src/memory.rs`) stores and indexes conversational turns using a 4-pass morphological stemmer, `CamelCase` splitter, CJK script-boundary bigrams, cross-script phonetic postings, BM25 + Per-Facet RRF, role-aware RM3 pseudo-relevance feedback, 1-hop/2-hop rare-stem expansion, and submodular saturation packing:
+`MemoryIndex` (`src/memory.rs`) stores and indexes conversational turns using a 4-pass morphological stemmer, `CamelCase` splitter, CJK script-boundary bigrams, cross-script phonetic postings, lightweight common abbreviation normalization, BM25 + Per-Facet RRF, role-aware RM3 pseudo-relevance feedback, 1-hop/2-hop rare-stem expansion, and submodular saturation packing:
 - **`.bmem` v3 `mmap` Shards (`MappedMemoryPack`, with `.bmem` v2 read compatibility)**: Provides $O(1)$ header-and-directory FNV-1a verification on `mmap` open, fixed-width 48-byte `TurnMetaV3` random access, pre-encoded 3-byte `u24` BPE `TokenArena` excerpts (`0` candidate-turn BPE re-encodings at query time), 64-Kbit 2-hash stem-and-phonetic Shard Bloom pruning, and zero-re-stem K-way binary merge (`merge_bmem_shards`).
 - **Zero-WAL-Bloat LSM Integration (`OverlayEngine`)**: `flush_memory_shard`, `set_auto_flush_memory`, `flush_delta_shard`, `compact_to_path`, and `start_async_compaction` flush live `L0` turns into `L1`/`L2+` `.bmem` v3 `mmap` shards tracked by `.bmanifest` (`BMAN v2`), shrinking `.bwal` back to its 8-byte header after flush while querying shards sparsely via `retrieve_and_pack_multi_shard`.
 

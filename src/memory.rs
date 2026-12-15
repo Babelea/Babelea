@@ -1714,6 +1714,7 @@ impl MemoryIndex {
         }
     }
 
+    #[allow(clippy::type_complexity)]
     fn encode_bmem_v3(&self, token_fn: Option<&dyn Fn(&MemoryTurn) -> Vec<TokenId>>) -> Vec<u8> {
         let mut bloom = [0u8; BMEM_SHARD_BLOOM_BYTES];
         let mut turn_metas = Vec::with_capacity(self.turns.len() * BMEM_TURN_META_BYTES);
@@ -2454,7 +2455,7 @@ impl MappedMemoryPack {
                 let count = meta.tok_len as usize;
                 if count > 0 {
                     let arena = self.section_slice(SEC_MEM_TOKEN_ARENA);
-                    if let Some(off) = usize::try_from(meta.tok_off).ok() {
+                    if let Ok(off) = usize::try_from(meta.tok_off) {
                         if self.is_u24_token_arena() {
                             if let Some(byte_start) = off.checked_mul(3) {
                                 if let Some(byte_end) = count.checked_mul(3).and_then(|n| byte_start.checked_add(n)) {
@@ -3808,7 +3809,7 @@ pub fn retrieve_and_pack_multi_shard<T: Tokenizer>(
             sc += cfg.temporal_weight;
         }
         if let Some((min_d, max_d, is_narrow)) = date_window {
-            let d = day as i64;
+            let d = day;
             if d >= min_d && d <= max_d {
                 let boost = if is_narrow {
                     cfg.date_window_weight * 1.4
