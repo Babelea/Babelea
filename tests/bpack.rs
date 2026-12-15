@@ -2003,3 +2003,125 @@ fn issue_33_exact_lexical_match_outranks_cross_script_phonetic_match_and_no_doub
 
     let _ = std::fs::remove_file(&bp);
 }
+
+
+#[test]
+fn issue_63_merge_v1_without_tokenizer_omits_phonetic_index_and_preserves_recall() {
+    use babelea::bpack::{merge_bpacks, merge_bpacks_with_tokenizer, write_bpack_v1, Tombstone};
+    use babelea::overlay::OverlayEngine;
+    use babelea::reasoning::{extract_phonetic_tokens, PhoneticBpackIndex};
+    use babelea::tokenizer::O200kTokenizer;
+
+    let tok = O200kTokenizer::new();
+    let mut s1 = Store::new();
+    let mut i1 = Index::new();
+    ingest(
+        &mut s1,
+        &mut i1,
+        &SentenceAtomizer,
+        &tok,
+        "Legacy PostgreSQL database listens on port 5432.",
+        "v1_pack",
+        19_900,
+    );
+    let p_v1 = temp_path("issue63_v1.bpack");
+    write_bpack_v1(&p_v1, &s1, &i1, &tok, &BuildOptions::default()).unwrap();
+    let pack_v1 = Bpack::open(&p_v1).unwrap();
+    assert!(!pack_v1.has_phonetic_index());
+
+    let mut s2 = Store::new();
+    let mut i2 = Index::new();
+    ingest(
+        &mut s2,
+        &mut i2,
+        &SentenceAtomizer,
+        &tok,
+        "Modern Redis cache expires keys after 600 seconds.",
+        "v2_pack",
+        20_100,
+    );
+    let p_v2 = temp_path("issue63_v2.bpack");
+    write_bpack(&p_v2, &s2, &i2, &tok, &BuildOptions::default()).unwrap();
+    let pack_v2 = Bpack::open(&p_v2).unwrap();
+    assert!(pack_v2.has_phonetic_index());
+
+    // 1) Merging a live v1 shard with tokenizer: None must omit TAG_PHONETIC_INDEX so fallback runs.
+    let p_notok = temp_path("issue63_notok.bpack");
+    merge_bpacks(
+        &[(&pack_v1, None), (&pack_v2, None)],
+        &p_notok,
+        &BuildOptions::default(),
+    )
+    .unwrap();
+    let m_notok = Bpack::open(&p_notok).unwrap();
+    assert!(
+        !m_notok.has_phonetic_index(),
+        "merged v2 output must not emit empty/incomplete TAG_PHONETIC_INDEX when live v1 facts were merged without tokenizer"
+    );
+
+    let q_phon = extract_phonetic_tokens("データベースのポート");
+    let pidx = PhoneticBpackIndex::build(&m_notok, &tok);
+    assert!(!pidx.is_zero_copy_section());
+    let ph_hits = pidx.search_cross_script(&m_notok, &q_phon, None, None, 4);
+    assert!(
+        ph_hits.iter().any(|h| tok.decode(&m_notok.fact_tokens(h.dense_id)).contains("PostgreSQL")),
+        "PhoneticBpackIndex fallback must recall v1 fact after tokenizer: None merge"
+    );
+
+    let engine = OverlayEngine::open(&p_notok, None).unwrap();
+    let (ov_hits, _) = engine.search(&tok, "データベースのポート", &[], None, 4);
+    assert!(
+        ov_hits.iter().any(|h| engine.hit_text(&tok, h).contains("PostgreSQL")),
+        "OverlayEngine::search must recall v1 fact via phonetic fallback without Shard Bloom false pruning"
+    );
+
+    // 2) Re-merging m_notok without tokenizer still omits TAG_PHONETIC_INDEX; with tokenizer upgrades it.
+    let p_remerge_notok = temp_path("issue63_remerge_notok.bpack");
+    merge_bpacks(&[(&m_notok, None)], &p_remerge_notok, &BuildOptions::default()).unwrap();
+    let m_remerge_notok = Bpack::open(&p_remerge_notok).unwrap();
+    assert!(!m_remerge_notok.has_phonetic_index());
+
+    let p_remerge_tok = temp_path("issue63_remerge_tok.bpack");
+    merge_bpacks_with_tokenizer(
+        &[(&m_notok, None)],
+        &p_remerge_tok,
+        Some(&tok),
+        &BuildOptions::default(),
+    )
+    .unwrap();
+    let m_remerge_tok = Bpack::open(&p_remerge_tok).unwrap();
+    assert!(m_remerge_tok.has_phonetic_index());
+    let pidx_up = PhoneticBpackIndex::build(&m_remerge_tok, &tok);
+    assert!(pidx_up.is_zero_copy_section());
+    let ph_up = pidx_up.search_cross_script(&m_remerge_tok, &q_phon, None, None, 4);
+    assert!(
+        ph_up.iter().any(|h| tok.decode(&m_remerge_tok.fact_tokens(h.dense_id)).contains("PostgreSQL")),
+        "upgrading with tokenizer must populate TAG_PHONETIC_INDEX for previously merged v1 facts"
+    );
+
+    // 3) If all v1 facts are tombstoned, tokenizer: None merge still produces complete TAG_PHONETIC_INDEX.
+    let mut dead_v1 = Tombstone::new(pack_v1.num_facts());
+    for d in 0..pack_v1.num_facts() {
+        dead_v1.mark_dead(d);
+    }
+    let p_dead_v1 = temp_path("issue63_dead_v1.bpack");
+    merge_bpacks(
+        &[(&pack_v1, Some(&dead_v1)), (&pack_v2, None)],
+        &p_dead_v1,
+        &BuildOptions::default(),
+    )
+    .unwrap();
+    let m_dead_v1 = Bpack::open(&p_dead_v1).unwrap();
+    assert!(m_dead_v1.has_phonetic_index());
+
+    for p in [
+        &p_v1,
+        &p_v2,
+        &p_notok,
+        &p_remerge_notok,
+        &p_remerge_tok,
+        &p_dead_v1,
+    ] {
+        let _ = std::fs::remove_file(p);
+    }
+}

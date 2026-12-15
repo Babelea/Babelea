@@ -2122,6 +2122,9 @@ impl Bpack {
         if self.header.num_facts == 0 || q_phon.is_empty() {
             return false;
         }
+        if !self.has_phonetic_index() {
+            return true;
+        }
         let bloom = self.section_slice(TAG_SHARD_BLOOM);
         if bloom.len() < SHARD_BLOOM_BYTES {
             return true;
@@ -4019,6 +4022,7 @@ fn merge_bpacks_core(
     let mut alias_payload: Vec<u8> = Vec::new();
     let mut v1_kata_phon: HashMap<String, Vec<u32>> = HashMap::new();
     let mut v1_ascii_phon: HashMap<String, Vec<u32>> = HashMap::new();
+    let mut phonetic_complete = true;
 
     let mut token_word_offset: u64 = 0;
     let mut next_new_dense: u32 = 0;
@@ -4159,7 +4163,25 @@ fn merge_bpacks_core(
 
         // Preserve 40-bit content Bloom directly on v2 shards; upgrade v1 shards cleanly
         // (including entity/predicate alias token sequences so Bloom stays zero-false-negative).
+        let needs_phonetic = !src_pack.has_phonetic_index();
         let content_bloom40 = if src_pack.has_content_bloom() {
+            if needs_phonetic {
+                if let Some(dec) = v1_decode_fn {
+                    src_pack.fact_tokens_into(winner.dense_id, &mut tok_scratch);
+                    if !tok_scratch.is_empty() {
+                        let decoded = dec(&tok_scratch);
+                        for pt in crate::reasoning::extract_phonetic_tokens(&decoded) {
+                            if pt.is_katakana {
+                                v1_kata_phon.entry(pt.skeleton).or_default().push(new_dense_id);
+                            } else {
+                                v1_ascii_phon.entry(pt.skeleton).or_default().push(new_dense_id);
+                            }
+                        }
+                    }
+                } else {
+                    phonetic_complete = false;
+                }
+            }
             wm.content_bloom40()
         } else if let Some(dec) = v1_decode_fn {
             src_pack.fact_tokens_into(winner.dense_id, &mut tok_scratch);
@@ -4167,11 +4189,13 @@ fn merge_bpacks_core(
                 0
             } else {
                 let decoded = dec(&tok_scratch);
-                for pt in crate::reasoning::extract_phonetic_tokens(&decoded) {
-                    if pt.is_katakana {
-                        v1_kata_phon.entry(pt.skeleton).or_default().push(new_dense_id);
-                    } else {
-                        v1_ascii_phon.entry(pt.skeleton).or_default().push(new_dense_id);
+                if needs_phonetic {
+                    for pt in crate::reasoning::extract_phonetic_tokens(&decoded) {
+                        if pt.is_katakana {
+                            v1_kata_phon.entry(pt.skeleton).or_default().push(new_dense_id);
+                        } else {
+                            v1_ascii_phon.entry(pt.skeleton).or_default().push(new_dense_id);
+                        }
                     }
                 }
                 crate::reasoning::compute_fact_content_bloom40(&decoded)
@@ -4184,6 +4208,9 @@ fn merge_bpacks_core(
             }
             bloom
         } else {
+            if needs_phonetic {
+                phonetic_complete = false;
+            }
             (1u64 << 40) - 1
         };
 
@@ -4290,53 +4317,65 @@ fn merge_bpacks_core(
         rel_csr.extend_from_slice(&e.pad.to_le_bytes());
     }
 
-    let mut kata_phon_map = v1_kata_phon;
-    let mut ascii_phon_map = v1_ascii_phon;
-    for (s, &(pack, _)) in inputs.iter().enumerate() {
-        if !pack.has_phonetic_index() {
-            continue;
+    let phonetic_sec = if phonetic_complete {
+        let mut kata_phon_map = v1_kata_phon;
+        let mut ascii_phon_map = v1_ascii_phon;
+        for (s, &(pack, _)) in inputs.iter().enumerate() {
+            if !pack.has_phonetic_index() {
+                continue;
+            }
+            let sec = pack.section_slice(TAG_PHONETIC_INDEX);
+            if sec.len() < 16 {
+                continue;
+            }
+            let Ok(kata_len) = usize::try_from(read_u64_le(sec, 0)) else {
+                continue;
+            };
+            let Ok(ascii_len) = usize::try_from(read_u64_le(sec, 8)) else {
+                continue;
+            };
+            let Some(kata_end) = 16usize.checked_add(kata_len) else {
+                continue;
+            };
+            let Some(ascii_end) = kata_end.checked_add(ascii_len) else {
+                continue;
+            };
+            if ascii_end > sec.len() {
+                continue;
+            }
+            if let Some(ksub) = ParsedPhoneticSub::parse(&sec[16..kata_end]) {
+                remap_phonetic_subtable_into(&ksub, &remap[s], &mut kata_phon_map);
+            }
+            if let Some(asub) = ParsedPhoneticSub::parse(&sec[kata_end..ascii_end]) {
+                remap_phonetic_subtable_into(&asub, &remap[s], &mut ascii_phon_map);
+            }
         }
-        let sec = pack.section_slice(TAG_PHONETIC_INDEX);
-        if sec.len() < 16 {
-            continue;
+        for list in kata_phon_map.values_mut() {
+            list.sort_unstable();
+            list.dedup();
         }
-        let Ok(kata_len) = usize::try_from(read_u64_le(sec, 0)) else {
-            continue;
-        };
-        let Ok(ascii_len) = usize::try_from(read_u64_le(sec, 8)) else {
-            continue;
-        };
-        let Some(kata_end) = 16usize.checked_add(kata_len) else {
-            continue;
-        };
-        let Some(ascii_end) = kata_end.checked_add(ascii_len) else {
-            continue;
-        };
-        if ascii_end > sec.len() {
-            continue;
+        for list in ascii_phon_map.values_mut() {
+            list.sort_unstable();
+            list.dedup();
         }
-        if let Some(ksub) = ParsedPhoneticSub::parse(&sec[16..kata_end]) {
-            remap_phonetic_subtable_into(&ksub, &remap[s], &mut kata_phon_map);
-        }
-        if let Some(asub) = ParsedPhoneticSub::parse(&sec[kata_end..ascii_end]) {
-            remap_phonetic_subtable_into(&asub, &remap[s], &mut ascii_phon_map);
-        }
-    }
-    for list in kata_phon_map.values_mut() {
-        list.sort_unstable();
-        list.dedup();
-    }
-    for list in ascii_phon_map.values_mut() {
-        list.sort_unstable();
-        list.dedup();
-    }
-    let phonetic_sec = encode_phonetic_section(&kata_phon_map, &ascii_phon_map);
+        let sec = encode_phonetic_section(&kata_phon_map, &ascii_phon_map);
+        Some((sec, kata_phon_map, ascii_phon_map))
+    } else {
+        None
+    };
     let merged_tok_keys = (0..(tok_dict.len() / 40)).map(|i| read_u64_le(&tok_dict, i * 40));
-    let shard_bloom = build_shard_bloom_from_maps(
-        merged_tok_keys,
-        kata_phon_map.keys(),
-        ascii_phon_map.keys(),
-    );
+    let shard_bloom = match &phonetic_sec {
+        Some((_, kata_phon_map, ascii_phon_map)) => build_shard_bloom_from_maps(
+            merged_tok_keys,
+            kata_phon_map.keys(),
+            ascii_phon_map.keys(),
+        ),
+        None => build_shard_bloom_from_maps(
+            merged_tok_keys,
+            std::iter::empty::<&String>(),
+            std::iter::empty::<&String>(),
+        ),
+    };
 
     // 6. Facet table & final `.bpack` v2 assembly.
     let mut facet_table = Vec::new();
@@ -4348,7 +4387,7 @@ fn merge_bpacks_core(
         facet_table.extend_from_slice(nb);
     }
 
-    let sections_data: Vec<(u32, Vec<u8>)> = vec![
+    let mut sections_data: Vec<(u32, Vec<u8>)> = vec![
         (TAG_FACT_META, fact_metas),
         (TAG_TOKEN_ARENA, token_arena),
         (TAG_TOKEN_DICT, tok_dict),
@@ -4361,9 +4400,11 @@ fn merge_bpacks_core(
         (TAG_RELATION_CSR, rel_csr),
         (TAG_STRING_POOL, string_pool),
         (TAG_FACET_TABLE, facet_table),
-        (TAG_PHONETIC_INDEX, phonetic_sec),
-        (TAG_SHARD_BLOOM, shard_bloom),
     ];
+    if let Some((sec, _, _)) = phonetic_sec {
+        sections_data.push((TAG_PHONETIC_INDEX, sec));
+    }
+    sections_data.push((TAG_SHARD_BLOOM, shard_bloom));
 
     let num_sections = sections_data.len() as u32;
     let dir_end = 64 + sections_data.len() * 24;
