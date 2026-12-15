@@ -410,16 +410,60 @@ fn err_response(id: JsonVal, code: i64, message: &str) -> JsonVal {
     ])
 }
 
+fn hex_id(id: u64) -> JsonVal {
+    JsonVal::Str(format!("0x{id:016x}"))
+}
+
+// Restrict the extended syntax to FactIds. Budgets, dates and counts
+// keep their existing numeric conversions.
+fn fact_id_arg(args: &JsonVal, key: &str) -> Result<Option<u64>, String> {
+    let Some(value) = args.get(key) else {
+        return Ok(None);
+    };
+    let id = match value {
+        JsonVal::UInt(id) => Some(*id),
+        JsonVal::Str(s) => {
+            if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+                if hex.len() <= 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    u64::from_str_radix(hex, 16).ok()
+                } else {
+                    None
+                }
+            } else if s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit()) {
+                s.parse().ok()
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    id.map(Some).ok_or_else(|| format!("invalid 64-bit FactId for '{key}'"))
+}
+
 fn tool_schema(name: &str, description: &str, props: Vec<(&str, &str, &str)>, required: &[&str]) -> JsonVal {
     let mut prop_map = BTreeMap::new();
     for (pname, ptype, pdesc) in props {
-        prop_map.insert(
-            pname.to_string(),
-            obj(vec![
-                ("type", JsonVal::Str(ptype.to_string())),
-                ("description", JsonVal::Str(pdesc.to_string())),
-            ]),
-        );
+        let mut fields = vec![("description", JsonVal::Str(pdesc.to_string()))];
+        match ptype {
+            "fact_id" => {
+                let integer = obj(vec![
+                    ("type", JsonVal::Str("integer".into())),
+                    ("minimum", JsonVal::UInt(0)),
+                    ("maximum", JsonVal::UInt(u64::MAX)),
+                ]);
+                let string = obj(vec![
+                    ("type", JsonVal::Str("string".into())),
+                    ("pattern", JsonVal::Str("^(0[xX][a-fA-F0-9]{1,16}|[0-9]{1,20})$".into())),
+                ]);
+                fields.push(("anyOf", JsonVal::Arr(vec![integer, string])));
+            }
+            "array" => {
+                fields.push(("type", JsonVal::Str("array".into())));
+                fields.push(("items", obj(vec![("type", JsonVal::Str("string".into()))])));
+            }
+            _ => fields.push(("type", JsonVal::Str(ptype.to_string()))),
+        }
+        prop_map.insert(pname.to_string(), obj(fields));
     }
     obj(vec![
         ("name", JsonVal::Str(name.to_string())),
@@ -494,14 +538,14 @@ fn tools_list_result() -> JsonVal {
                     ("text", "string", "Atomic fact text."),
                     ("pack", "string", "Pack/facet name (default 'live')."),
                     ("title", "string", "Optional fact title."),
-                    ("supersede_fact_id", "integer", "Optional base FactId to mark dead in .btomb."),
+                    ("supersede_fact_id", "fact_id", "Optional FactId to supersede. Use the hex string from fact_id_hex for exact 64-bit IDs."),
                 ],
                 &["text"],
             ),
             tool_schema(
                 "babelea_tombstone",
                 "Mark a fact ID dead in .btomb (or remove it from the live delta layer).",
-                vec![("fact_id", "integer", "FactId to tombstone.")],
+                vec![("fact_id", "fact_id", "FactId to tombstone. Use the hex string from fact_id_hex for exact 64-bit IDs.")],
                 &["fact_id"],
             ),
             tool_schema(
@@ -591,7 +635,7 @@ fn tools_list_result() -> JsonVal {
                     ("budget_tokens", "integer", "Total token budget across resident KV prefix + fleeting tail (default 256)."),
                     ("resident_ratio", "number", "Fraction of budget reserved for permanent append-only KV anchors (0.1..0.85, default 0.55)."),
                     ("top_k", "integer", "Candidate pool size (default 24)."),
-                    ("pin_fact_id", "integer", "Optional FactId to pin immediately into the session's monotonic resident KV prefix."),
+                    ("pin_fact_id", "fact_id", "Optional FactId to pin in the session. Use the hex string from fact_id_hex for exact 64-bit IDs."),
                 ],
                 &["query"],
             ),
@@ -721,6 +765,7 @@ fn dispatch_tool<T: Tokenizer>(
                         };
                         obj(vec![
                             ("fact_id", JsonVal::UInt(h.fact_id)),
+                            ("fact_id_hex", hex_id(h.fact_id)),
                             ("source", JsonVal::Str(src.to_string())),
                             ("score", JsonVal::Num((h.score * 1000.0).round() / 1000.0)),
                             ("text", JsonVal::Str(engine.hit_text(tokenizer, h))),
@@ -1019,7 +1064,7 @@ fn dispatch_tool<T: Tokenizer>(
                 .and_then(JsonVal::as_str)
                 .unwrap_or("live");
             let title = args.get("title").and_then(JsonVal::as_str);
-            let supersede_id = args.get("supersede_fact_id").and_then(JsonVal::as_u64);
+            let supersede_id = fact_id_arg(args, "supersede_fact_id")?;
             let auto_super = matches!(args.get("auto_supersede"), Some(JsonVal::Bool(true)));
             let (ids, auto_superseded) = if auto_super && supersede_id.is_none() {
                 engine
@@ -1033,6 +1078,14 @@ fn dispatch_tool<T: Tokenizer>(
             };
             Ok(obj(vec![
                 (
+                    "fact_ids_hex",
+                    JsonVal::Arr(ids.iter().copied().map(hex_id).collect()),
+                ),
+                (
+                    "superseded_ids_hex",
+                    JsonVal::Arr(auto_superseded.iter().copied().map(hex_id).collect()),
+                ),
+                (
                     "fact_ids",
                     JsonVal::Arr(ids.into_iter().map(JsonVal::UInt).collect()),
                 ),
@@ -1044,15 +1097,14 @@ fn dispatch_tool<T: Tokenizer>(
             ]))
         }
         "babelea_tombstone" | "babelea/tombstone" => {
-            let fact_id = args
-                .get("fact_id")
-                .and_then(JsonVal::as_u64)
-                .ok_or_else(|| "missing required integer 'fact_id'".to_string())?;
+            let fact_id = fact_id_arg(args, "fact_id")?
+                .ok_or_else(|| "missing required 'fact_id'".to_string())?;
             let removed = engine
                 .tombstone_fact(fact_id)
                 .map_err(|e| e.to_string())?;
             Ok(obj(vec![
                 ("fact_id", JsonVal::UInt(fact_id)),
+                ("fact_id_hex", hex_id(fact_id)),
                 ("tombstoned", JsonVal::Bool(removed)),
                 ("base_dead", JsonVal::Num(engine.stats().base_dead as f64)),
             ]))
@@ -1348,7 +1400,7 @@ fn dispatch_tool<T: Tokenizer>(
                 .and_then(JsonVal::as_f64)
                 .unwrap_or(0.55);
             let top_k = args.get("top_k").and_then(JsonVal::as_usize).unwrap_or(24);
-            if let Some(pin_id) = args.get("pin_fact_id").and_then(JsonVal::as_u64) {
+            if let Some(pin_id) = fact_id_arg(args, "pin_fact_id")? {
                 engine.pin_session_anchor(session_id, pin_id);
             }
             let res =
