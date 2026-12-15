@@ -1,8 +1,0 @@
-symptom	Which C structure is the link layer socket address holding protocol interface index and hardware address?	netpacket::packet::sockaddr_ll
-symptom	Which C membership type puts an interface into promiscuous mode receiving every frame?	netpacket::packet::PACKET_MR_PROMISC
-symptom	Which C packet type marks a frame received as a link layer broadcast?	netpacket::packet::PACKET_BROADCAST
-symptom	Which C socket option adds a packet socket membership such as promiscuous or multicast reception?	netpacket::packet::PACKET_ADD_MEMBERSHIP
-symptom	Which C socket option sets up a memory mapped ring buffer for receiving packets?	netpacket::packet::PACKET_RX_RING
-symptom	Which C socket option joins a fanout group distributing received packets across sockets?	netpacket::packet::PACKET_FANOUT
-symptom	Which C socket option reads packet socket statistics including dropped packet counts?	netpacket::packet::PACKET_STATISTICS
-symptom	Which C socket option prepends a virtual network header for offload metadata?	netpacket::packet::PACKET_VNET_HDR

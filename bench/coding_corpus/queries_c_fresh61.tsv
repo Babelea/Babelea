@@ -1,8 +1,0 @@
-symptom	Which C field macro gives the current hop limit a router advertisement tells hosts to use?	netinet::icmp6::nd_ra_curhoplimit
-symptom	Which C field macro says how long the sender of a router advertisement stays a default router?	netinet::icmp6::nd_ra_router_lifetime
-symptom	Which C field macro holds the router solicited and override flags of a neighbor advertisement?	netinet::icmp6::nd_na_flags_reserved
-symptom	Which C field macro gives the type of a router solicitation message?	netinet::icmp6::nd_rs_type
-symptom	Which C field macro reports the link maximum transmission unit in a packet too big message?	netinet::icmp6::icmp6_mtu
-symptom	Which C field macro holds the identifier of an echo request or reply?	netinet::icmp6::icmp6_id
-symptom	Which C field macro holds the sequence number of an echo request or reply?	netinet::icmp6::icmp6_seq
-symptom	Which C field macro gives the maximum response delay in a multicast listener discovery query?	netinet::icmp6::mld_maxdelay

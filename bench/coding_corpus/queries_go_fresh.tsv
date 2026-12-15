@@ -1,8 +1,0 @@
-symptom	How do I run an external command and capture its output in Go?	os/exec::Command
-symptom	How can I escape special characters so text is safe to put in HTML in Go?	html::EscapeString
-symptom	How do I list all files matching a pattern like *.txt in a directory in Go?	path/filepath::Glob
-symptom	How do I encode bytes as a base64 string in Go?	encoding/base64::StdEncoding
-symptom	How can I parse command line flags for my program in Go?	flag::Parse
-symptom	How do I measure how much time a piece of code takes to run in Go?	time::Since
-symptom	How do I check whether a slice contains a particular value in Go?	slices::Contains
-symptom	How do I write a string to a file in Go?	os::WriteFile

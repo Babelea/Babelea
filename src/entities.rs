@@ -307,7 +307,6 @@ struct Word {
     /// Byte offset of the word's first char.
     start: usize,
     text: String,
-    sentence_initial: bool,
 }
 
 fn words_of(text: &str) -> Vec<Word> {
@@ -325,19 +324,11 @@ fn words_of(text: &str) -> Vec<Word> {
     if let Some(s) = start.take() {
         spans.push((s, text.len()));
     }
-    let out = spans;
-    out.into_iter()
-        .map(|(s, e)| {
-            // Sentence-initial: nothing before, or the previous
-            // non-space char is a sentence terminator.
-            let before = text[..s].trim_end();
-            let sentence_initial = before.is_empty()
-                || before.ends_with(['.', '!', '?', '。', '．']);
-            Word {
-                start: s,
-                text: text[s..e].to_string(),
-                sentence_initial,
-            }
+    spans
+        .into_iter()
+        .map(|(s, e)| Word {
+            start: s,
+            text: text[s..e].to_string(),
         })
         .collect()
 }

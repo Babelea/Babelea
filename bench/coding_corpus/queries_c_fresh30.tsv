@@ -1,8 +1,0 @@
-symptom	Which C function allocates memory of a given size from the heap?	stdlib::malloc
-symptom	Which C function copies a block of memory between buffers?	string::memcpy
-symptom	Which C function opens a file and returns a stream for it?	stdio::fopen
-symptom	Which C function creates a new thread of execution?	pthread::pthread_create
-symptom	Which C function converts a string to an integer?	stdlib::atoi
-symptom	Which C function finds the length of a string?	string::strlen
-symptom	Which C function prints formatted output to standard output?	stdio::printf
-symptom	Which C function returns the current calendar time?	time::time

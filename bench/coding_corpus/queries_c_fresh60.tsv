@@ -1,8 +1,0 @@
-symptom	Which C clone flag makes the child share the same address space and memory as its parent?	sched::CLONE_VM
-symptom	Which C clone flag puts the child in a new network namespace with its own interfaces?	sched::CLONE_NEWNET
-symptom	Which C clone flag places the child in the same thread group as the parent?	sched::CLONE_THREAD
-symptom	Which C clone flag shares the open file descriptor table between parent and child?	sched::CLONE_FILES
-symptom	Which C scheduling policy is realtime first in first out until the task blocks or yields?	sched::SCHED_FIFO
-symptom	Which C scheduling policy is the default time sharing policy for ordinary processes?	sched::SCHED_OTHER
-symptom	Which C type is a bitmask set of processors used for processor affinity?	sched::cpu_set_t
-symptom	Which C structure holds the scheduling priority parameter for a policy?	sched::sched_param

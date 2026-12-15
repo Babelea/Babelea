@@ -1,8 +1,0 @@
-symptom	Which Java class reads and writes a file through a channel with a position?	java.nio.channels::FileChannel
-symptom	Which Java class encrypts and decrypts data with a cipher algorithm?	javax.crypto::Cipher
-symptom	Which Java class is a server socket accepting TLS connections?	javax.net.ssl::SSLServerSocket
-symptom	Which Java functional interface supplies a result without taking arguments?	java.util.function::Supplier
-symptom	Which Java class generates message digests such as SHA hashes?	java.security::MessageDigest
-symptom	Which Java class represents a path in a file system?	java.nio.file::Path
-symptom	Which Java class is an immutable sequence of characters?	java.lang::String
-symptom	Which Java class represents a uniform resource locator address?	java.net::URL

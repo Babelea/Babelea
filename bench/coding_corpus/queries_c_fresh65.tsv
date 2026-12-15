@@ -1,8 +1,0 @@
-symptom	Which C execution domain personality gives 32 bit Linux process behavior on a 64 bit kernel?	sys::personality::PER_LINUX32
-symptom	Which C execution domain personality emulates System V release 4 process behavior?	sys::personality::PER_SVR4
-symptom	Which C mask extracts the execution domain part of a personality value?	sys::personality::PER_MASK
-symptom	Which C execution domain personality emulates Solaris process behavior?	sys::personality::PER_SOLARIS
-symptom	Which C function sets or queries the execution domain personality of the calling process?	sys::personality::personality
-symptom	Which C personality flag disables address space layout randomization for the process?	sys::personality::ADDR_NO_RANDOMIZE
-symptom	Which C personality flag makes readable memory mappings also executable?	sys::personality::READ_IMPLIES_EXEC
-symptom	Which C personality flag makes uname report a 2.6 kernel release version?	sys::personality::UNAME26

@@ -1,8 +1,0 @@
-symptom	Which C macro is the ICMPv6 message type for an echo request ping?	netinet::icmp6::ICMP6_ECHO_REQUEST
-symptom	Which C macro is the ICMPv6 message type for a destination unreachable error?	netinet::icmp6::ICMP6_DST_UNREACH
-symptom	Which C macro is the ICMPv6 message type for a packet too big error?	netinet::icmp6::ICMP6_PACKET_TOO_BIG
-symptom	Which C macro is the neighbor discovery message type for a router advertisement?	netinet::icmp6::ND_ROUTER_ADVERT
-symptom	Which C macro is the neighbor discovery message type for a neighbor solicitation?	netinet::icmp6::ND_NEIGHBOR_SOLICIT
-symptom	Which C macro is the multicast listener discovery query message type?	netinet::icmp6::MLD_LISTENER_QUERY
-symptom	Which C struct is the header of an ICMPv6 message with type code and checksum?	netinet::icmp6::icmp6_hdr
-symptom	Which C macro is the ICMPv6 message type for time exceeded errors?	netinet::icmp6::ICMP6_TIME_EXCEEDED

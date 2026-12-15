@@ -1,8 +1,0 @@
-symptom	Which C interface flag puts a network device into mode receiving every packet regardless of destination?	net::if::IFF_PROMISC
-symptom	Which C interface flag says a network device can deliver packets to a group of hosts at once?	net::if::IFF_MULTICAST
-symptom	Which C interface flag marks a link joining exactly two endpoints?	net::if::IFF_POINTOPOINT
-symptom	Which C interface flag reports the physical link layer signal is present?	net::if::IFF_LOWER_UP
-symptom	Which C constant bounds the length of a network interface name including its terminator?	net::if::IFNAMSIZ
-symptom	Which C function converts a network interface name into its numeric index?	net::if::if_nametoindex
-symptom	Which C structure carries an interface name plus parameters for interface control requests?	net::if::ifreq
-symptom	Which C structure holds the buffer listing interface configurations?	net::if::ifconf

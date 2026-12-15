@@ -1,8 +1,0 @@
-symptom	Which C function initializes parsing of a received DNS message buffer?	arpa::nameser::ns_initparse
-symptom	Which C enum constant is the DNS response code meaning the queried domain name does not exist?	arpa::nameser::ns_r_nxdomain
-symptom	Which C macro is the socket type for a reliable byte stream connection?	sys::socket::SOCK_STREAM
-symptom	Which C macro is the address family for IPv4 internet sockets?	sys::socket::AF_INET
-symptom	Which C macro is the protocol number for TCP in an IP header?	netinet::in::IPPROTO_TCP
-symptom	Which C macro is the socket option allowing reuse of a local address?	sys::socket::SO_REUSEADDR
-symptom	Which C macro is the flag asking a socket send to not raise a signal on a broken pipe?	sys::socket::MSG_NOSIGNAL
-symptom	Which C structure holds an IPv4 socket address with port and address?	netinet::in::sockaddr_in

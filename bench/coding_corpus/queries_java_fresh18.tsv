@@ -1,8 +1,0 @@
-symptom	Which Java type is an atomic long for a thread-safe counter without locks?	java.util.concurrent.atomic::AtomicLong
-symptom	Which Java type is an object reference updated atomically for lock-free sharing between threads?	java.util.concurrent.atomic::AtomicReference
-symptom	Which Java type adds double values with low contention under frequent concurrent updates?	java.util.concurrent.atomic::DoubleAdder
-symptom	Which Java type is a reentrant mutual exclusion lock that the holding thread can acquire repeatedly?	java.util.concurrent.locks::ReentrantLock
-symptom	Which Java type allows many concurrent readers or one exclusive writer?	java.util.concurrent.locks::ReadWriteLock
-symptom	Which Java type parks and unparks threads as a building block for synchronizers?	java.util.concurrent.locks::LockSupport
-symptom	Which Java type is a condition variable associated with a lock for waiting and signalling?	java.util.concurrent.locks::Condition
-symptom	Which Java type pairs an object reference with an integer stamp to detect ABA changes?	java.util.concurrent.atomic::AtomicStampedReference

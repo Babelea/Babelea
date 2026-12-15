@@ -1,8 +1,0 @@
-symptom	Which Java class reads text from a character stream with buffering for efficient reading?	java.io::BufferedReader
-symptom	Which Java class writes bytes to a file?	java.io::FileOutputStream
-symptom	Which Java class reads bytes from a file?	java.io::FileInputStream
-symptom	Which Java class represents a file or directory path on disk?	java.io::File
-symptom	Which Java class writes formatted text representations to an output stream?	java.io::PrintStream
-symptom	Which Java class reads primitive data types from a binary input stream?	java.io::DataInputStream
-symptom	Which Java class writes objects to a stream for serialization?	java.io::ObjectOutputStream
-symptom	Which Java class reads characters from a string as a character stream?	java.io::StringReader

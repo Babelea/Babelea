@@ -1,8 +1,0 @@
-symptom	How do I stop an event from propagating to parent elements?	Event::stopPropagation
-symptom	How do I get an element by its id attribute?	Document::getElementById
-symptom	How do I add a CSS class to an element from JavaScript?	DOMTokenList::add
-symptom	How do I read the current page URL from JavaScript?	Location::href
-symptom	How do I prevent a form submission from reloading the page?	Event::preventDefault
-symptom	How do I get the layout width of an element including padding?	HTMLElement::offsetWidth
-symptom	How do I check whether the browser is currently online?	Navigator::onLine
-symptom	How do I select all elements matching a CSS selector?	ParentNode::querySelectorAll

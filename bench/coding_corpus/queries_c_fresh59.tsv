@@ -1,8 +1,0 @@
-symptom	Which SCSI status says an error occurred and sense data can be fetched?	scsi::scsi::CHECK_CONDITION
-symptom	Which SCSI status says the device task queue is full so retry later?	scsi::scsi::QUEUE_FULL
-symptom	Which SCSI sense key says the medium changed or the device was reset?	scsi::scsi::UNIT_ATTENTION
-symptom	Which SCSI sense key says a command parameter was invalid?	scsi::scsi::ILLEGAL_REQUEST
-symptom	Which SCSI message resets the target device and clears its tasks?	scsi::scsi::BUS_DEVICE_RESET
-symptom	Which SCSI message saves the current data pointers before disconnecting?	scsi::scsi::SAVE_POINTERS
-symptom	Which SCSI queue tag gives a queued task no ordering guarantee?	scsi::scsi::SIMPLE_QUEUE_TAG
-symptom	Which SCSI message rejects an unsupported message from the other side?	scsi::scsi::MESSAGE_REJECT

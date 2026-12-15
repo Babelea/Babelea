@@ -1,8 +1,0 @@
-symptom	Which C++ class represents a thread of execution?	std::thread
-symptom	Which C++ class template is a dynamic array container?	std::vector
-symptom	Which C++ class template is an ordered associative container of key value pairs?	std::map
-symptom	Which C++ class template holds an optional value that may be absent?	std::optional
-symptom	Which C++ class template owns a heap object exclusively?	std::unique_ptr
-symptom	Which C++ class is the wall clock time of the system?	std::chrono::system_clock
-symptom	Which C++ class template wraps a callable object?	std::function
-symptom	Which C++ class is a lock that can be locked and unlocked manually?	std::unique_lock

@@ -1,8 +1,0 @@
-symptom	How can I check whether a piece of text ends with a given ending in Go?	strings::HasSuffix
-symptom	How do I list the entries inside a folder in Go?	os::ReadDir
-symptom	How can I write a string into an output stream in Go?	io::WriteString
-symptom	How do I sort a slice of strings alphabetically in Go?	sort::Strings
-symptom	How can I interpret a piece of text as a true-or-false value in Go?	strconv::ParseBool
-symptom	How do I cut a byte slice into pieces around a separator in Go?	bytes::Split
-symptom	How can I build a formatted error value in Go?	fmt::Errorf
-symptom	How do I find the position where a smaller piece of text first appears in a larger one in Go?	strings::Index

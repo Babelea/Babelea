@@ -1,8 +1,0 @@
-symptom	Which Java class formats dates and times for a locale with a pattern?	java.text::SimpleDateFormat
-symptom	Which Java class compares strings according to locale collation rules?	java.text::Collator
-symptom	Which Java class formats numbers as currency or percent for a locale?	java.text::NumberFormat
-symptom	Which Java class normalizes Unicode text into composed or decomposed form?	java.text::Normalizer
-symptom	Which Java class finds word sentence and line boundaries in text?	java.text::BreakIterator
-symptom	Which Java interface reads file attributes such as size and modification time?	java.nio.file.attribute::BasicFileAttributes
-symptom	Which Java class represents a timestamp of a file attribute?	java.nio.file.attribute::FileTime
-symptom	Which Java class converts POSIX file permission sets to and from strings?	java.nio.file.attribute::PosixFilePermissions

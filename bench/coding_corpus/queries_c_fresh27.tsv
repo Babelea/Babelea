@@ -1,8 +1,0 @@
-symptom	Which C function flushes file data and metadata to storage?	unistd::fsync
-symptom	Which C function returns the name of the host machine?	unistd::gethostname
-symptom	Which C function changes the root directory of the process?	unistd::chroot
-symptom	Which C function detaches the process to run in the background?	unistd::daemon
-symptom	Which C function creates a pipe with flags such as close on exec?	unistd::pipe2
-symptom	Which C function checks file access permission relative to a directory descriptor?	unistd::faccessat
-symptom	Which C function fills a buffer with random bytes from the kernel?	unistd::getentropy
-symptom	Which C function creates a new session and process group?	unistd::setsid

@@ -1,8 +1,0 @@
-symptom	Which Java type parses X.509 certificates and certificate revocation lists from encoded data?	java.security.cert::CertificateFactory
-symptom	Which Java type represents a certificate revocation list naming certificates that are no longer trusted?	java.security.cert::X509CRL
-symptom	Which Java type validates a certification path chain of certificates up to a trust anchor?	java.security.cert::CertPathValidator
-symptom	Which Java exception is thrown when a certificate has expired and is no longer valid?	java.security.cert::CertificateExpiredException
-symptom	Which Java type is the utility class for copying moving reading and writing files?	java.nio.file::Files
-symptom	Which Java type represents a file or directory location in a file system?	java.nio.file::Path
-symptom	Which Java type watches a directory for file creation modification and deletion events?	java.nio.file::WatchService
-symptom	Which Java exception is thrown when a file does not exist at the given path?	java.nio.file::NoSuchFileException

@@ -1,8 +1,0 @@
-symptom	How can I add up all the numbers in a sequence in C++?	std::accumulate
-symptom	How do I flip the order of elements in a sequence in C++?	std::reverse
-symptom	How can I count how many times a value appears in a sequence in C++?	std::count
-symptom	How do I apply an operation to every element and collect the results in C++?	std::transform
-symptom	How can I make sure only one thread at a time runs a piece of code in C++?	std.mutex::lock
-symptom	How do I create a nested folder path including any missing parents in C++?	std::filesystem::create_directories
-symptom	How can I turn a number into its text form in C++?	std::to_string
-symptom	How do I find the largest element in a sequence in C++?	std::max_element

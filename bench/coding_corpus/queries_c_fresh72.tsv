@@ -1,8 +1,0 @@
-symptom	Which spawn attribute flag resets the child effective user and group ids to the real ids?	spawn::POSIX_SPAWN_RESETIDS
-symptom	Which spawn attribute flag makes the child start in a new session?	spawn::POSIX_SPAWN_SETSID
-symptom	Which spawn attribute flag sets the child signal mask from the attributes?	spawn::POSIX_SPAWN_SETSIGMASK
-symptom	Which spawn attribute flag asks for the child to be created with vfork?	spawn::POSIX_SPAWN_USEVFORK
-symptom	Which C function sets the signal mask a spawned child starts with in the attributes?	spawn::posix_spawnattr_setsigmask
-symptom	Which C function adds changing the working directory by path before exec to a spawn file actions list?	spawn::posix_spawn_file_actions_addchdir_np
-symptom	Which C type holds the attributes that control how a spawned child starts?	spawn::posix_spawnattr_t
-symptom	Which C structure holds the scheduling priority parameter for a process?	spawn::sched_param

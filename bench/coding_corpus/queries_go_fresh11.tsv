@@ -1,8 +1,0 @@
-symptom	Which field of an image rectangle holds its top-left corner point in Go?	image.Rectangle::Min
-symptom	Which field of an image rectangle holds its bottom-right corner point in Go?	image.Rectangle::Max
-symptom	Which field of a certificate name holds the country names in Go?	crypto/x509/pkix.Name::Country
-symptom	Which field of a certificate name holds the common name in Go?	crypto/x509/pkix.Name::CommonName
-symptom	Which field of an x509 certificate holds the start of its validity period in Go?	crypto/x509.Certificate::NotBefore
-symptom	Which field of an XML name holds the namespace URL in Go?	encoding/xml.Name::Space
-symptom	Which field of an XML name holds the local element name in Go?	encoding/xml.Name::Local
-symptom	Which field of an RGBA color holds the red channel value in Go?	image/color.RGBA::R

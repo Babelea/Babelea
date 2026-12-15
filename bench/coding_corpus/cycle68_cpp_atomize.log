@@ -1,1 +1,0 @@
-{"patch": "coding-cpp-stdlib-v20.1.0", "headers": 124, "facts": 13393, "subjects": 5029, "stats": {"deprecated": 46, "types": 756, "members": 4051, "functions": 2306, "variables": 377, "aliases": 1019, "alias_owner_regs": 38931}}

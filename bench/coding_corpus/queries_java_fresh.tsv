@@ -1,8 +1,0 @@
-symptom	How do I reverse the order of characters in a string in Java?	java.lang.StringBuilder::reverse
-symptom	How can I count how many times a value occurs in a collection in Java?	java.util.Collections::frequency
-symptom	How do I copy a file to another location in Java?	java.nio.file.Files::copy
-symptom	How can I turn a date written as text into a date object in Java?	java.time.LocalDate::parse
-symptom	How do I make all the letters in a string capital letters in Java?	java.lang.String::toUpperCase
-symptom	How can I generate a universally unique identifier in Java?	java.util.UUID::randomUUID
-symptom	How do I pause the current thread for a while in Java?	java.lang.Thread::sleep
-symptom	How can I remove duplicate values from a list in Java?	java.util.HashSet::HashSet

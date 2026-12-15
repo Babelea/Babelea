@@ -1,8 +1,0 @@
-named	What does io.ReadWriter.Read return?	io.ReadWriter::Read
-named	What does io.ReadCloser.Close close?	io.ReadCloser::Close
-named	What does bufio.ReadWriter.Flush flush?	bufio.ReadWriter::Flush
-named	What does io.ByteScanner.ReadByte return?	io.ByteScanner::ReadByte
-named	What does container/heap.Interface.Len return?	container/heap.Interface::Len
-named	What does hash.Hash32.Reset reset?	hash.Hash32::Reset
-named	What does image/draw.Image.At return?	image/draw.Image::At
-named	What does io/fs.ReadDirFile.Read return?	io/fs.ReadDirFile::Read

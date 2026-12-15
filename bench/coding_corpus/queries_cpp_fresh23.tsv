@@ -1,8 +1,0 @@
-symptom	Which C++ class template is a double ended queue of elements?	std::deque
-symptom	Which C++ class template is a hash table of key value pairs?	std::unordered_map
-symptom	Which C++ class template shares ownership of a heap object by reference counting?	std::shared_ptr
-symptom	Which C++ class template is an ordered set of unique elements?	std::set
-symptom	Which C++ class is a mutex that can be locked by one thread at a time?	std::mutex
-symptom	Which C++ function sorts a range of elements into ascending order?	std::sort
-symptom	Which C++ class represents a sequence of characters as text?	std::string
-symptom	Which C++ class template is a fixed size array of elements?	std::array

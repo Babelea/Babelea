@@ -1,8 +1,0 @@
-symptom	Which C function queries a DNS name server for a record?	resolv::res_query
-symptom	Which C function expands a compressed DNS domain name?	resolv::dn_expand
-symptom	Which C function searches DNS using the resolver search list?	resolv::res_search
-symptom	Which C resolver option rotates among name servers?	resolv::RES_ROTATE
-symptom	Which C function builds a DNS query message packet?	resolv::res_mkquery
-symptom	Which C function compresses a DNS domain name into a message?	resolv::dn_comp
-symptom	Which C resolver option enables EDNS0 extensions?	resolv::RES_USE_EDNS0
-symptom	Which C function initializes the DNS resolver state?	resolv::res_init

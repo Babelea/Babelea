@@ -1,8 +1,0 @@
-symptom	Which C macro is the tape operation to rewind the tape to the beginning?	sys::mtio::MTREW
-symptom	Which C macro is the tape operation to move forward over file marks?	sys::mtio::MTFSF
-symptom	Which C macro is the tape operation to write an end of file mark?	sys::mtio::MTWEOF
-symptom	Which C macro is the ioctl to get magnetic tape drive status?	sys::mtio::MTIOCGET
-symptom	Which C macro is the ioctl to perform a magnetic tape operation?	sys::mtio::MTIOCTOP
-symptom	Which C struct holds magnetic tape drive status returned by ioctl?	sys::mtio::mtget
-symptom	Which C macro tests whether the tape is at the beginning of tape?	sys::mtio::GMT_BOT
-symptom	Which C macro is the tape operation to set the block size?	sys::mtio::MTSETBLK

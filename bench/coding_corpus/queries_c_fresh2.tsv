@@ -1,8 +1,0 @@
-symptom	How do I fill a byte buffer with a repeated value in C?	memset
-symptom	How can I write formatted output to a file stream in C?	fprintf
-symptom	How do I read a single character from standard input in C?	getchar
-symptom	How do I get the absolute value of an integer in C?	abs
-symptom	How do I raise a number to a power in C?	pow
-symptom	How can I check whether a character is a decimal digit in C?	isdigit
-symptom	How do I look up the value of an environment variable in C?	getenv
-symptom	How do I close a file stream and flush its buffer in C?	fclose

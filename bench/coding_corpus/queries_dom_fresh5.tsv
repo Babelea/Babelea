@@ -1,8 +1,0 @@
-symptom	How do I detach a child element from its parent in the browser DOM?	Node::removeChild
-symptom	How can I build a lightweight container to assemble nodes before inserting them in the browser DOM?	Document::createDocumentFragment
-symptom	How do I read the value of an attribute on an element in the browser DOM?	Element::getAttribute
-symptom	How can I change the current history entry without adding a new one in the browser?	History::replaceState
-symptom	How do I get the path part of the current page address in the browser?	Location::pathname
-symptom	How can I get the main content element of the page in the browser DOM?	Document::body
-symptom	How do I find the full height of an element's scrollable content in the browser DOM?	Element::scrollHeight
-symptom	How can I delete an attribute from an element in the browser DOM?	Element::removeAttribute

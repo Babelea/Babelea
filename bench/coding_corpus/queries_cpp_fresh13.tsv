@@ -1,8 +1,0 @@
-symptom	Which C++ standard library function prints formatted text to standard output using brace placeholders?	std::print
-symptom	Which C++ standard library function prints formatted text and a newline to standard output?	std::println
-symptom	Which type do I specialize to teach the C++ standard library how to render my own type in a format string?	std::formatter
-symptom	Which C++ standard library function builds a formatted string from brace placeholders and arguments?	std::format
-symptom	How do I send formatted output to a chosen output stream in the C++ standard library?	std::print
-symptom	Which C++ standard library type represents a date and time point on the system clock?	std::chrono::system_clock
-symptom	Which C++ standard library container stores key value pairs sorted by key?	std::map
-symptom	Which C++ standard library function sorts a range of elements into ascending order?	std::sort

@@ -1,8 +1,0 @@
-symptom	Which epoll event bit reports data is available to read from the descriptor?	sys::epoll::EPOLLIN
-symptom	Which epoll event bit reports a hang up where the peer closed the connection?	sys::epoll::EPOLLHUP
-symptom	Which epoll event bit reports the peer shut down its writing side of the connection?	sys::epoll::EPOLLRDHUP
-symptom	Which epoll event bit reports urgent priority data is available to read?	sys::epoll::EPOLLPRI
-symptom	Which epoll flag requests edge triggered notification instead of level triggered reporting?	sys::epoll::EPOLLET
-symptom	Which epoll control operation adds a descriptor to the interest list?	sys::epoll::EPOLL_CTL_ADD
-symptom	Which epoll flag disables the descriptor after one event until it is rearmed?	sys::epoll::EPOLLONESHOT
-symptom	Which epoll type carries user data such as a pointer or descriptor returned with an event?	sys::epoll::epoll_data_t

@@ -1,8 +1,0 @@
-symptom	How do I compute the natural logarithm of a number in Python?	math::log
-symptom	How can I pick several distinct items at random from a list in Python?	random::sample
-symptom	How do I iterate over every combination of items from two lists in Python?	itertools::product
-symptom	How can I write an object as JSON into a file in Python?	json::dump
-symptom	How do I check whether a whole string matches a pattern in Python?	re::fullmatch
-symptom	How can I substitute one piece of text for another inside a string in Python?	str::replace
-symptom	How do I add an item to the end of a list in Python?	list::append
-symptom	How can I get all the keys of a dictionary in Python?	dict::keys

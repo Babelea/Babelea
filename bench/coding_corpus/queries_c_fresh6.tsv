@@ -1,8 +1,0 @@
-symptom	How do I put a terminal into raw mode so keystrokes arrive immediately without echo or line editing in C?	cfmakeraw
-symptom	How do I pin my process to run only on specific CPU cores in C?	sched_setaffinity
-symptom	How do I voluntarily give up the CPU so other runnable threads can run in C?	sched_yield
-symptom	How do I get the magnitude, the absolute value, of a complex number in C?	cabs
-symptom	How do I flip the sign of the imaginary part of a complex number in C?	conj
-symptom	How do I convert a bounded multibyte string into wide characters in C?	mbsnrtowcs
-symptom	How do I find how many terminal columns a wide character occupies when printed in C?	wcwidth
-symptom	How do I compute the length of the hypotenuse from two float sides without undue overflow in C?	hypotf

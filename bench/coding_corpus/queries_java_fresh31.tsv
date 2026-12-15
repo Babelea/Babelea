@@ -1,8 +1,0 @@
-symptom	Which Java class creates dynamic proxy instances implementing interfaces reflectively?	java.lang.reflect::Proxy
-symptom	Which Java class specifies elliptic curve parameters for a key?	java.security.spec::ECParameterSpec
-symptom	Which Java class is a secure socket using TLS over a TCP connection?	javax.net.ssl::SSLSocket
-symptom	Which Java functional interface takes one argument and produces a result?	java.util.function::Function
-symptom	Which Java class makes HTTP requests over a URL connection?	java.net::HttpURLConnection
-symptom	Which Java class generates pairs of public and private keys?	java.security::KeyPairGenerator
-symptom	Which Java interface watches a directory for file changes?	java.nio.file::WatchService
-symptom	Which Java class holds a separate variable value for each thread?	java.lang::ThreadLocal

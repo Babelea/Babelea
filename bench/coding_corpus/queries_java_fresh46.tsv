@@ -1,8 +1,0 @@
-symptom	Which Java class provides selector and channel implementations for a platform?	java.nio.channels.spi::SelectorProvider
-symptom	Which Java class provides asynchronous channel group implementations?	java.nio.channels.spi::AsynchronousChannelProvider
-symptom	Which Java abstract class implements a selector for multiplexed channel readiness?	java.nio.channels.spi::AbstractSelector
-symptom	Which Java provider class supplies locale sensitive string collator instances?	java.text.spi::CollatorProvider
-symptom	Which Java provider class supplies locale sensitive date format instances?	java.text.spi::DateFormatProvider
-symptom	Which Java class holds the rules for time zone offset transitions?	java.time.zone::ZoneRules
-symptom	Which Java class represents a single time zone offset transition instant?	java.time.zone::ZoneOffsetTransition
-symptom	Which Java class provides time zone rules lookup by zone id?	java.time.zone::ZoneRulesProvider

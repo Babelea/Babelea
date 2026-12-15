@@ -1,8 +1,0 @@
-symptom	Which Java class provides arbitrary precision signed decimal arithmetic?	java.math::BigDecimal
-symptom	Which Java enum specifies how a decimal value is rounded to fewer digits?	java.math::RoundingMode
-symptom	Which Java class is a compiled regular expression pattern for matching text?	java.util.regex::Pattern
-symptom	Which Java class performs match operations of a pattern against input text?	java.util.regex::Matcher
-symptom	Which Java interface is a Diffie Hellman public key?	javax.crypto.interfaces::DHPublicKey
-symptom	Which Java interface is a password based encryption key?	javax.crypto.interfaces::PBEKey
-symptom	Which Java class is a memory mapped file buffer backed by a file region?	java.nio::MappedByteBuffer
-symptom	Which Java provider class supplies internet address resolver implementations?	java.net.spi::InetAddressResolverProvider

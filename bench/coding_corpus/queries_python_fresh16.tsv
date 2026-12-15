@@ -1,8 +1,0 @@
-named	What does logging.RootLogger.fatal do when called on the root logger?	logging.RootLogger::fatal
-named	What does smtplib.SMTP_SSL.vrfy check on an SMTP server?	smtplib.SMTP_SSL::vrfy
-named	What does turtle.Turtle.getpen return for a turtle?	turtle.Turtle::getpen
-named	What does xmlrpc.server.ServerHTMLDoc.escape do to text for an HTML page?	xmlrpc.server.ServerHTMLDoc::escape
-named	What does turtle.Turtle.backward do to the turtle position?	turtle.Turtle::backward
-named	What does tkinter.ttk.Combobox.select_range select in the entry field?	tkinter.ttk.Combobox::select_range
-named	What does turtle.Turtle.width set or return for the pen?	turtle.Turtle::width
-named	What does tkinter.OptionMenu.grid do to place the menu widget?	tkinter.OptionMenu::grid

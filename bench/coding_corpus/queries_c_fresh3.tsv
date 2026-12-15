@@ -1,8 +1,0 @@
-symptom	How do I convert epoch seconds into broken-down local time in C?	localtime
-symptom	How can I convert epoch seconds into broken-down UTC time in C?	gmtime
-symptom	How do I read the next entry name from an open directory in C?	readdir
-symptom	How can I get the current locale formatting conventions in C?	localeconv
-symptom	How do I install a handler that runs when a signal arrives in C?	signal
-symptom	How can I look up a user account record by login name in C?	getpwnam
-symptom	How do I terminate a program immediately without flushing stdio buffers in C?	_Exit
-symptom	How can I save a jump point that also saves the signal mask in C?	sigsetjmp

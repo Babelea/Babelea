@@ -1,6 +1,0 @@
-bench/swe_bench/instances/django__django-11211 facts=48575
-bench/swe_bench/instances/sympy__sympy-13877 facts=95665
-bench/swe_bench/instances/sphinx-doc__sphinx-7590 facts=22862
-bench/swe_bench/instances/astropy__astropy-13977 facts=42068
-bench/swe_bench/instances/pallets__flask-5014 facts=2038
-bench/swe_bench/instances/psf__requests-1921 facts=3298

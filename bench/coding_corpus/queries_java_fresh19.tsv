@@ -1,8 +1,0 @@
-symptom	Which Java type builds a mutable sequence of characters efficiently by appending pieces?	java.lang::StringBuilder
-symptom	Which Java type is a hash table map from keys to values allowing one null key?	java.util::HashMap
-symptom	Which Java type is a container that may or may not hold a non-null value instead of returning null?	java.util::Optional
-symptom	Which Java type represents a universally unique identifier generated randomly?	java.util::UUID
-symptom	Which Java type gives each thread its own separate copy of a variable?	java.lang::ThreadLocal
-symptom	Which Java type compares two objects to impose a custom ordering for sorting?	java.util::Comparator
-symptom	Which Java type encodes binary data as base64 text and decodes it back?	java.util::Base64
-symptom	Which Java type parses text input into tokens such as integers and lines from a stream?	java.util::Scanner

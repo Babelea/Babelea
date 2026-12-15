@@ -1,8 +1,0 @@
-symptom	Which C syslog priority marks a panic where the system is unusable?	syslog::LOG_EMERG
-symptom	Which C syslog priority is for ordinary events that are still worth singling out?	syslog::LOG_NOTICE
-symptom	Which C syslog macro builds a mask enabling one severity and every more urgent one?	syslog::LOG_UPTO
-symptom	Which C syslog macro pulls the severity portion out of a combined facility and severity value?	syslog::LOG_PRI
-symptom	Which C syslog facility is reserved for sensitive authentication messages with restricted access?	syslog::LOG_AUTHPRIV
-symptom	Which C syslog option stamps each log message with the process identifier?	syslog::LOG_PID
-symptom	Which C function opens the connection to the system logger and sets the program identity?	syslog::openlog
-symptom	Which C function restricts which severities actually get logged by installing a mask?	syslog::setlogmask

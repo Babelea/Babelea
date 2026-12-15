@@ -1,8 +1,0 @@
-symptom	Which constant do I pass to signal.signal to handle Ctrl-C interrupts in Python?	signal.Signals::SIGINT
-symptom	Which address family constant do I use for an IPv4 socket in Python?	socket.AddressFamily::AF_INET
-symptom	Which flag makes a regular expression match case-insensitively in Python?	re.RegexFlag::IGNORECASE
-symptom	Which enum member represents January when working with calendar months in Python?	calendar.Month::JANUARY
-symptom	Which enum member represents Monday in the calendar module in Python?	calendar.Day::MONDAY
-symptom	Which constant restores the default handler for a signal in Python?	signal.Handlers::SIG_DFL
-symptom	Which address family constant do I use for an IPv6 socket in Python?	socket.AddressFamily::AF_INET6
-symptom	Which flag makes the dot in a regular expression match newline characters too in Python?	re.RegexFlag::DOTALL

@@ -1,8 +1,0 @@
-named	What does collections.OrderedDict.get return when the key is missing?	collections.OrderedDict::get
-named	What does bool.bit_length return for a boolean value?	bool::bit_length
-named	What does pathlib.Path.match test the path against?	pathlib.Path::match
-named	What does datetime.datetime.weekday return for a datetime?	datetime.datetime::weekday
-named	What does queue.LifoQueue.get remove and return from the queue?	queue.LifoQueue::get
-named	What does enum.StrEnum.upper return for a string enum member?	enum.StrEnum::upper
-named	What does pathlib.PosixPath.exists return for a path?	pathlib.PosixPath::exists
-named	What does http.cookies.SimpleCookie.output return?	http.cookies.SimpleCookie::output

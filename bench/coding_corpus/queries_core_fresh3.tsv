@@ -1,8 +1,0 @@
-symptom	I need the shortest distance between every pair of cities in a weighted road network. Which algorithm computes all pairs at once?	floyd-warshall
-symptom	In a directed graph I need the groups of nodes where every node can reach every other node in the group. What are those groups called?	strongly-connected-components
-symptom	Searching for a pattern in a long text keeps rescanning characters after each mismatch. Which matching algorithm never moves the text pointer backwards?	kmp-string-matching
-symptom	I need to count how many distinct users visited today, approximately, in a few kilobytes of memory. What sketch estimates that?	hyperloglog
-symptom	A stream of unknown length is flowing by and I want a uniform random sample of fixed size from everything seen so far. What method is that?	reservoir-sampling
-symptom	Instead of storing current state, I want to store every change as an immutable record and rebuild state by replaying them. What pattern is that?	event-sourcing
-symptom	Replicas accept writes independently and I need to tell whether one version happened before another or they conflict. What clock tracks that?	vector-clock
-symptom	A cluster must agree on one leader and a replicated log even when some machines crash. Which consensus algorithm is designed to be understandable?	raft-consensus

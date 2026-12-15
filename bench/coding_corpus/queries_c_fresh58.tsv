@@ -1,8 +1,0 @@
-symptom	Which C resource limit caps how many open file descriptors a process may hold?	sys::resource::RLIMIT_NOFILE
-symptom	Which C resource limit bounds the main thread stack size?	sys::resource::RLIMIT_STACK
-symptom	Which C resource limit caps the size of a core dump file?	sys::resource::RLIMIT_CORE
-symptom	Which C value means a resource limit has no limit at all?	sys::resource::RLIM_INFINITY
-symptom	Which C function reports processor time and page fault statistics for a process?	sys::resource::getrusage
-symptom	Which C usage selector covers terminated child processes that were waited for?	sys::resource::RUSAGE_CHILDREN
-symptom	Which C function reads or sets the resource limits of another process given its identifier?	sys::resource::prlimit
-symptom	Which C function reads the scheduling priority of a process or process group?	sys::resource::getpriority

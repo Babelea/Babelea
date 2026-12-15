@@ -1,8 +1,0 @@
-symptom	I need to find every occurrence of thousands of different keywords in one pass over a long text. Which algorithm scans the text once for all patterns at the same time?	aho-corasick
-symptom	How does a sender avoid flooding a network path when packets start getting lost, slowing down and then probing for more bandwidth?	tcp-congestion-control
-symptom	A malicious site makes my logged-in browser submit a form to my bank without me clicking anything there. What is this attack called?	csrf
-symptom	How should I store user passwords so that a leaked database does not reveal them and brute force stays expensive?	password-hashing
-symptom	I need to answer many substring searches over one fixed large text. Which sorted list of all its suffixes makes that fast?	suffix-array
-symptom	After a fork, parent and child share memory pages until one of them writes to a page. What is this sharing mechanism called?	copy-on-write
-symptom	How do a browser and server agree on encryption keys and verify the server identity before sending HTTP over an encrypted connection?	tls-handshake
-symptom	User input pasted into a database query string lets an attacker change what the query does. What is this vulnerability called?	sql-injection

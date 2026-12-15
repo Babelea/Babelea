@@ -1,8 +1,0 @@
-symptom	Which legacy values constant gives the number of bits in a byte?	values::BITSPERBYTE
-symptom	Which legacy values constant gives the number of bits in a pointer?	values::PTRBITS
-symptom	Which legacy values constant gives the number of bits in a double?	values::DOUBLEBITS
-symptom	Which legacy values constant gives the number of bits in a short integer?	values::SHORTBITS
-symptom	Which legacy values constant gives the largest value an int can hold?	values::MAXINT
-symptom	Which legacy values constant gives the smallest value a long can hold?	values::MINLONG
-symptom	Which legacy values constant is the sign bit mask of an int?	values::HIBITS
-symptom	Which legacy values constant gives the maximum exponent of a float?	values::FMAXEXP

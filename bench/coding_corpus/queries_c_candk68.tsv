@@ -1,4 +1,0 @@
-named	What does strncpy do when the source is shorter than the limit in C?	strncpy
-symptom	How do I compare two blocks of memory byte by byte in C?	memcmp
-symptom	Which function converts a string to a double precision number in C?	strtod
-constraint	Does abs return the absolute value of an integer in C?	abs

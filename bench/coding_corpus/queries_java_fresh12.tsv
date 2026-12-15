@@ -1,8 +1,0 @@
-symptom	Which map gives the short time zone IDs like EST to their full zone names in Java?	java.time.ZoneId::SHORT_IDS
-symptom	Which annotation element records the version since which an API has been deprecated in Java?	java.lang.Deprecated::since
-symptom	Which annotation element says a deprecated API is intended for removal in a future release in Java?	java.lang.Deprecated::forRemoval
-symptom	Which method installs a security manager for the application in Java?	java.lang.System::setSecurityManager
-symptom	Which access flag constant represents the public modifier on a class or member in Java?	java.lang.reflect.AccessFlag::PUBLIC
-symptom	Which access flag constant represents the final modifier on a class or member in Java?	java.lang.reflect.AccessFlag::FINAL
-symptom	Which constant selects the two-letter ISO country code form in Java locales?	java.util.Locale.IsoCountryCode::PART1_ALPHA2
-symptom	Which constant selects the three-letter ISO country code form in Java locales?	java.util.Locale.IsoCountryCode::PART1_ALPHA3

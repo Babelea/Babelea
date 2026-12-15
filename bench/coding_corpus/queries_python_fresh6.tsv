@@ -1,8 +1,0 @@
-symptom	How can I find out which folder my program is currently running in with Python?	os::getcwd
-symptom	How do I read structured data from an open file handle in Python?	json::load
-symptom	How can I get a random fraction between zero and one in Python?	random::random
-symptom	How do I get the current moment as seconds since the epoch in Python?	time::time
-symptom	How can I walk through every match of a pattern in a text one by one in Python?	re::finditer
-symptom	How do I list every way to choose a few items from a group without regard to order in Python?	itertools::combinations
-symptom	How can I raise a number to a power in Python?	math::pow
-symptom	How do I sort a list in place from smallest to largest in Python?	list::sort

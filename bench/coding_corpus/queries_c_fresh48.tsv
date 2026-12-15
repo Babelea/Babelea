@@ -1,8 +1,0 @@
-symptom	Which C type is the smallest signed integer type with at least 32 bits?	stdint::int_least32_t
-symptom	Which C type is the fastest unsigned integer type with at least 8 bits?	stdint::uint_fast8_t
-symptom	Which C macro gives the maximum value of a signed 64 bit integer?	stdint::INT64_MAX
-symptom	Which C macro gives the maximum value of an unsigned 32 bit integer?	stdint::UINT32_MAX
-symptom	Which C macro gives the minimum value of the widest signed integer type?	stdint::INTMAX_MIN
-symptom	Which C macro gives the maximum value of a wide character type?	stdint::WCHAR_MAX
-symptom	Which C macro expands a constant to a signed 32 bit integer literal type?	stdint::INT32_C
-symptom	Which C macro gives the maximum value of the atomic signal integer type?	stdint::SIG_ATOMIC_MAX

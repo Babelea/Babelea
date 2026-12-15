@@ -1,8 +1,0 @@
-named	What does io.BytesIO.write write into the in-memory buffer?	_io._BufferedIOBase::write
-named	What does io.StringIO.write write into the in-memory text buffer?	_io._TextIOBase::write
-named	What does io.TextIOWrapper.flush flush to the underlying stream?	_io._IOBase::flush
-named	What does io.BufferedRandom.read1 read from the buffered stream?	_io._BufferedIOBase::read1
-named	What does ctypes.c_float.value hold for the C float?	_ctypes._SimpleCData::value
-named	What does ssl.SSLContext.load_cert_chain load for the TLS context?	_ssl._SSLContext::load_cert_chain
-named	What does email.policy.Compat32.clone clone for the email policy?	email._policybase._PolicyBase::clone
-named	What does io.FileIO.write write to the raw file stream?	_io._RawIOBase::write

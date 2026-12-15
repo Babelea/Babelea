@@ -1,8 +1,0 @@
-symptom	Which C quota flag indicates the reported amount of disk space currently consumed can be trusted?	sys::quota::QIF_SPACE
-symptom	Which C quota flag says the ceilings on disk block consumption are meaningful?	sys::quota::QIF_BLIMITS
-symptom	Which C quota info flag marks the leniency window for exceeding block limits as meaningful?	sys::quota::IIF_BGRACE
-symptom	Which C quota flag covers both consumed space and consumed file entries together?	sys::quota::QIF_USAGE
-symptom	Which C quota command switches enforcement of disk limits on for a mounted filesystem?	sys::quota::Q_QUOTAON
-symptom	Which C quota command fetches one identity's ceilings together with what it has consumed?	sys::quota::Q_GETQUOTA
-symptom	Which C function issues disk limit operations to the kernel?	sys::quota::quotactl
-symptom	Which C structure carries one identity's ceilings, consumption and leniency deadlines?	sys::quota::dqblk

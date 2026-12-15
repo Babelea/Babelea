@@ -1,8 +1,0 @@
-symptom	Which C++ class template is a dynamically sized contiguous array container?	std::vector
-symptom	Which C++ class template is an ordered associative container mapping keys to values?	std::map
-symptom	Which C++ class represents a sequence of characters as a string?	std::string
-symptom	Which C++ class template holds a value that may or may not be present?	std::optional
-symptom	Which C++ class template is a hash table associative container mapping keys to values?	std::unordered_map
-symptom	Which C++ class template manages a heap object with exclusive ownership?	std::unique_ptr
-symptom	Which C++ class template manages a heap object with shared reference counted ownership?	std::shared_ptr
-symptom	Which C++ class represents a separate thread of execution?	std::thread

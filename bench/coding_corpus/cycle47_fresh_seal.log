@@ -1,5 +1,0 @@
-queries_java_fresh7.tsv 6126c5b540fa94ff2d9c9434cbeda6270619ee1f61c76a553e3cdc2755644d35 n= 8 disjoint= True ['java.lang.String::substring', 'java.lang.Math::ceil', 'java.util.Arrays::toString', 'java.util.List::subList', 'java.nio.file.Files::createDirectories', 'java.util.Map::containsKey', 'java.time.LocalDate::plusYears', 'java.lang.String::equalsIgnoreCase']
-queries_c_fresh3.tsv 3d98008501249ae400721d91d44409c6b5a582528a556c7c38c83a00c88f599d n= 8 disjoint= True ['localtime', 'gmtime', 'readdir', 'localeconv', 'signal', 'getpwnam', '_Exit', 'sigsetjmp']
-java fresh7 subjects in patch: [True, True, True, True, True, True, True, True]
-c fresh3 subjects in current patch (expect absent): [False, False, False, False, False, False, False, False]
-sealed before any gloss authoring or measurement, cycle 47

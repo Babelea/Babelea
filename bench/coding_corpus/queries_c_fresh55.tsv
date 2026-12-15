@@ -1,8 +1,0 @@
-symptom	Which C clock adjustment flag changes how fast the kernel clock ticks relative to real time?	sys::timex::ADJ_FREQUENCY
-symptom	Which C clock adjustment flag sets the gap between atomic time and UTC?	sys::timex::ADJ_TAI
-symptom	Which C clock adjustment flag says the correction value is given in billionths of a second?	sys::timex::ADJ_NANO
-symptom	Which C clock adjustment flag applies a single one-off correction to the clock?	sys::timex::ADJ_OFFSET_SINGLESHOT
-symptom	Which C clock status flag warns that the system clock is not in sync?	sys::timex::STA_UNSYNC
-symptom	Which C clock state value means an extra leap second is about to be added?	sys::timex::TIME_INS
-symptom	Which C function tunes the kernel clock discipline parameters?	sys::timex::adjtimex
-symptom	Which C structure carries clock tuning modes, corrections and status together?	sys::timex::timex

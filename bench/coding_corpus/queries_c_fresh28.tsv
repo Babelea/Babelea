@@ -1,8 +1,0 @@
-symptom	Which C function manipulates file descriptor flags and file locks?	fcntl::fcntl
-symptom	Which C function opens a file relative to a directory descriptor?	fcntl::openat
-symptom	Which C function sends a signal to the calling thread itself?	signal::raise
-symptom	Which C function initializes a signal set to empty?	signal::sigemptyset
-symptom	Which C function waits for a signal while replacing the signal mask?	signal::sigsuspend
-symptom	Which C function locks a mutex for exclusive access?	pthread::pthread_mutex_lock
-symptom	Which C function waits on a condition variable releasing its mutex?	pthread::pthread_cond_wait
-symptom	Which C function marks a thread so its resources are freed on exit?	pthread::pthread_detach

@@ -1,8 +1,0 @@
-symptom	How do I turn all the letters of a string into capital letters in Go?	strings::ToUpper
-symptom	How can I strip given characters from both ends of a string in Go?	strings::Trim
-symptom	How do I format a floating-point number as text in Go?	strconv::FormatFloat
-symptom	How can I make a time value from seconds since the epoch in Go?	time::Unix
-symptom	How do I find where a value would be inserted in a sorted list in Go?	sort::Search
-symptom	How can I glue several byte slices together with a separator in Go?	bytes::Join
-symptom	How do I get the absolute value of a floating-point number in Go?	math::Abs
-symptom	How can I print a line of text to standard output in Go?	fmt::Println

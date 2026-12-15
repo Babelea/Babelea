@@ -1,8 +1,0 @@
-symptom	How can I find out where an element sits on the page and how big it is in the browser?	Element::getBoundingClientRect
-symptom	How do I create a piece of plain text to insert into the page in the browser?	Document::createTextNode
-symptom	How can I move forward to the next page in the browser history?	History::forward
-symptom	How do I send the browser to a different web address from script?	Location::assign
-symptom	How can I walk up from an element to the nearest ancestor matching a selector in the browser?	Element::closest
-symptom	How do I find how tall the visible part of the browser window is?	Window::innerHeight
-symptom	How can I trigger a click on a button from script in the browser?	HTMLElement::click
-symptom	How do I get the parent node that contains a given node in the browser?	Node::parentNode

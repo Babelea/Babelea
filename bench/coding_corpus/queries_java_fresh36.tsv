@@ -1,8 +1,0 @@
-symptom	Which Java class is a typed reference to a method that can be invoked dynamically?	java.lang.invoke::MethodHandle
-symptom	Which Java class represents the type signature of a method handle?	java.lang.invoke::MethodType
-symptom	Which Java class holds a target method handle at a dynamic call site?	java.lang.invoke::CallSite
-symptom	Which Java class provides access to variables with atomic and ordering semantics?	java.lang.invoke::VarHandle
-symptom	Which Java interface is an RSA public key?	java.security.interfaces::RSAPublicKey
-symptom	Which Java interface is an elliptic curve private key?	java.security.interfaces::ECPrivateKey
-symptom	Which Java interface is a DSA public key?	java.security.interfaces::DSAPublicKey
-symptom	Which Java interface is an X25519 or X448 private key?	java.security.interfaces::XECPrivateKey

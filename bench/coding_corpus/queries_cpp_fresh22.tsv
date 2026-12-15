@@ -1,8 +1,0 @@
-symptom	Which C++ class template is a dynamic array that grows as elements are added?	std::vector
-symptom	Which C++ class template is an ordered map of key value pairs?	std::map
-symptom	Which C++ class template owns a heap object exclusively and deletes it on destruction?	std::unique_ptr
-symptom	Which C++ class represents a thread of execution?	std::thread
-symptom	Which C++ class template locks a mutex for the scope of a block?	std::lock_guard
-symptom	Which C++ class template holds a value that may be absent?	std::optional
-symptom	Which C++ class template holds one value chosen from several types?	std::variant
-symptom	Which C++ function searches a range for a given value?	std::find

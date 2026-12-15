@@ -1,8 +1,0 @@
-symptom	How do I check whether a string has no characters in Java?	java.lang.String::isEmpty
-symptom	How can I round a number down to the nearest whole number in Java?	java.lang.Math::floor
-symptom	How do I add a number of months to a date in Java?	java.time.LocalDate::plusMonths
-symptom	How can I convert an integer to its text form in Java?	java.lang.Integer::toString
-symptom	How do I look up a map value with a fallback when the key is absent in Java?	java.util.Map::getOrDefault
-symptom	How can I resolve a relative path against a base path in Java?	java.nio.file.Path::resolve
-symptom	How do I find the largest element of a collection in Java?	java.util.Collections::max
-symptom	How can I check whether a path points to a directory in Java?	java.nio.file.Files::isDirectory

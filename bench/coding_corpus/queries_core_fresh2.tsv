@@ -1,8 +1,0 @@
-symptom	I need shortest paths in a graph where some edges have negative weights but no negative cycle. Which algorithm handles that?	bellman-ford
-symptom	I need to connect all points with the cheapest possible total cable length and no cycles. What structure am I looking for?	minimum-spanning-tree
-symptom	My range sum queries and point updates on an array are both too slow. What data structure speeds up both?	segment-tree
-symptom	Two users edit the same record and the second save must fail instead of silently overwriting the first. What technique is that?	optimistic-locking
-symptom	The database must survive a crash without losing committed changes, by recording changes before applying them. What mechanism is that?	write-ahead-log
-symptom	One database server cannot hold all the rows, so I want to split them across machines by key. What is this called?	database-sharding
-symptom	Reads from a copy of the database sometimes return stale data right after a write. What is this delay called?	replication-lag
-symptom	I need to verify that a large file copy is intact by comparing a tree of hashes of its chunks. What structure is that?	merkle-tree

@@ -1,8 +1,0 @@
-symptom	How do I replace every occurrence of a substring with another string in Go?	strings::ReplaceAll
-symptom	How can I convert an integer into its decimal string form in Go?	strconv::Itoa
-symptom	How do I join directory and file names into one path in Go?	path/filepath::Join
-symptom	How can I parse a web address into its parts in Go?	net/url::Parse
-symptom	How do I find out how large a file is in Go?	os::Stat
-symptom	How can I make an operation give up after a deadline in Go?	context::WithTimeout
-symptom	How do I read input line by line from a stream in Go?	bufio::NewScanner
-symptom	How can I write a value as JSON directly to an output stream in Go?	encoding/json::NewEncoder

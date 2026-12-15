@@ -1,8 +1,0 @@
-symptom	I need a fixed-size buffer for the most recent samples where new values overwrite the oldest ones in place. What data structure is that?	circular-buffer
-symptom	How does a search engine answer which documents contain a word without scanning every document? What index maps each term to the documents containing it?	inverted-index
-symptom	How can links between web pages be turned into an importance score for each page, where a link from an important page counts more?	pagerank
-symptom	How does a runtime automatically reclaim memory of objects that are no longer reachable, without the programmer freeing them?	garbage-collection
-symptom	How do I run many short background tasks on a bounded set of reusable worker threads instead of starting a new thread per task?	thread-pool
-symptom	How does encryption work when the same secret key is used both to encrypt and to decrypt the data?	symmetric-encryption
-symptom	How do I represent arbitrary binary bytes as printable ASCII text, for example inside JSON or email?	base64-encoding
-symptom	Which balanced tree variant keeps all records in linked leaf nodes so range scans are fast, as used in database indexes?	b-plus-tree

@@ -1,4 +1,0 @@
-rows=40 pin_prompt_replication=40/40
-cf evidence tokens: present=40 mean=997.0
-pin evidence tokens: present=40 mean=995.8
-patch_prompts_cf.jsonl sha256=63da7e14572e9a41399da598e384d0dd2818884236686ed5a2fb9e0adfacf812

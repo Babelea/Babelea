@@ -1,8 +1,0 @@
-symptom	Which C struct is the IPv4 packet header with source and destination addresses?	netinet::ip::iphdr
-symptom	Which C macro is the IPv4 fragment flag meaning do not fragment?	netinet::ip::IP_DF
-symptom	Which C macro is the IPv4 fragment flag meaning more fragments follow?	netinet::ip::IP_MF
-symptom	Which C macro is the type of service bit requesting low delay?	netinet::ip::IPTOS_LOWDELAY
-symptom	Which C macro is the IPv4 option type for record route?	netinet::ip::IPOPT_RR
-symptom	Which C macro is the IPv4 option type for internet timestamp?	netinet::ip::IPOPT_TIMESTAMP
-symptom	Which C macro is the maximum IPv4 packet size?	netinet::ip::IP_MAXPACKET
-symptom	Which C macro is the expedited forwarding differentiated services code point?	netinet::ip::IPTOS_DSCP_EF

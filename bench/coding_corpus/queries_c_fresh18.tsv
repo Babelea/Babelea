@@ -1,8 +1,0 @@
-symptom	Which C macro is the telnet option for echoing input back to the sender?	arpa::telnet::TELOPT_ECHO
-symptom	Which C macro is the legacy DNS packet size constant?	arpa::nameser::NS_PACKETSZ
-symptom	Which C macro is the socket type for unreliable datagram messages?	sys::socket::SOCK_DGRAM
-symptom	Which C macro is the protocol number for UDP in an IP header?	netinet::in::IPPROTO_UDP
-symptom	Which C macro is the socket option setting the receive buffer size?	sys::socket::SO_RCVBUF
-symptom	Which C macro is the TCP socket option disabling Nagle delay?	netinet::tcp::TCP_NODELAY
-symptom	Which C enum constant is the DNS record type for mail exchange?	arpa::nameser::ns_t_mx
-symptom	Which C macro is the address family for IPv6 internet sockets?	sys::socket::AF_INET6

@@ -1,8 +1,0 @@
-symptom	Which C function allocates memory aligned to a specified boundary?	stdlib::posix_memalign
-symptom	Which C function creates a temporary file with extra open flags?	stdlib::mkostemp
-symptom	Which C function reallocates an array checking multiplication overflow?	stdlib::reallocarray
-symptom	Which C function reads an environment variable ignoring setuid programs?	stdlib::secure_getenv
-symptom	Which C function reports the system load average?	stdlib::getloadavg
-symptom	Which C function sorts an array with a comparator taking extra context?	stdlib::qsort_r
-symptom	Which C function removes every variable from the environment?	stdlib::clearenv
-symptom	Which C function grants access to a pseudoterminal slave?	stdlib::grantpt

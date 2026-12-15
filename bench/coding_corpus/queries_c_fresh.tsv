@@ -1,8 +1,0 @@
-symptom	How can I release heap memory I no longer need in C?	free
-symptom	How do I compare two strings for equality in C?	strcmp
-symptom	How can I read a whole line of text from a file in C?	fgets
-symptom	How do I generate a pseudo-random number in C?	rand
-symptom	How can I write formatted text into a buffer without overflowing it in C?	snprintf
-symptom	How do I grow a heap allocation to a bigger size in C?	realloc
-symptom	How can I find a character inside a string in C?	strchr
-symptom	How do I compute the square root of a number in C?	sqrt

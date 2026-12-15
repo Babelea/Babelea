@@ -1,8 +1,0 @@
-symptom	How do I compute a fixed-size fingerprint hash of some bytes in Java, for example to check a file has not changed?	java.security.MessageDigest::digest
-symptom	How do I encrypt or decrypt the final block of data and get the resulting bytes in Java?	javax.crypto.Cipher::doFinal
-symptom	How do I get a formatter that prints money amounts with the right currency symbol and grouping for a locale in Java?	java.text.NumberFormat::getCurrencyInstance
-symptom	How do I percent-encode a value so it can go safely into an HTML form or query string in Java?	java.net.URLEncoder::encode
-symptom	How does a TCP server wait for and pick up the next incoming client connection in Java?	java.net.ServerSocket::accept
-symptom	How do I call a method reflectively on an object when I only have its reflective handle in Java?	java.lang.reflect.Method::invoke
-symptom	How do I fill a byte array with unpredictable random bytes suitable for a security token in Java?	java.security.SecureRandom::nextBytes
-symptom	How do I compare two strings in the ordering rules of a language, where accented letters sort near their base letters, in Java?	java.text.Collator::compare

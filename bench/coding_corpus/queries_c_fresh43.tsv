@@ -1,8 +1,0 @@
-symptom	Which C macro requests a permission event before a file is opened with fanotify?	sys::fanotify::FAN_OPEN_PERM
-symptom	Which C macro reports a file closed after being opened for writing in fanotify?	sys::fanotify::FAN_CLOSE_WRITE
-symptom	Which C macro adds a fanotify mark to a filesystem object?	sys::fanotify::FAN_MARK_ADD
-symptom	Which C macro sets close on exec for the fanotify group file descriptor?	sys::fanotify::FAN_CLOEXEC
-symptom	Which C function creates a fanotify notification group?	sys::fanotify::fanotify_init
-symptom	Which C function adds removes or modifies a fanotify mark?	sys::fanotify::fanotify_mark
-symptom	Which C macro reports that the fanotify event queue overflowed?	sys::fanotify::FAN_Q_OVERFLOW
-symptom	Which C macro denies access in a fanotify permission response?	sys::fanotify::FAN_DENY

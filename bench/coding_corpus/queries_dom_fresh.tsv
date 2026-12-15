@@ -1,8 +1,0 @@
-symptom	How can I play a sound file in the browser?	HTMLAudioElement
-symptom	How do I draw a filled rectangle on a canvas?	CanvasRect::fillRect
-symptom	How can I open a new browser tab from JavaScript?	open
-symptom	How do I change the page title from JavaScript?	Document::title
-symptom	How can I check whether the user prefers a dark color scheme?	Window::matchMedia
-symptom	How do I send data to a server reliably when the page is unloading?	Navigator::sendBeacon
-symptom	How can I make the user's phone vibrate from a web page?	Navigator::vibrate
-symptom	How do I read the contents of a file that the user selected?	FileReader::readAsText

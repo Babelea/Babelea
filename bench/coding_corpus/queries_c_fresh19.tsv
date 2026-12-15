@@ -1,8 +1,0 @@
-symptom	Which C macro is the special directory descriptor meaning the current working directory for relative paths?	fcntl::AT_FDCWD
-symptom	Which C macro is the access mode opening a file for reading only?	fcntl::O_RDONLY
-symptom	Which C macro is the access mode opening a file for both reading and writing?	fcntl::O_RDWR
-symptom	Which C macro tests whether a file exists in an access check?	fcntl::F_OK
-symptom	Which C macro is the permission bit for owner read access to a file?	fcntl::S_IRUSR
-symptom	Which C macro seeks relative to the current file position?	fcntl::SEEK_CUR
-symptom	Which C function changes file descriptor flags and advisory locking?	fcntl::fcntl
-symptom	Which C struct describes a file lock region for advisory locking?	fcntl::flock

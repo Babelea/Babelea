@@ -1,8 +1,0 @@
-symptom	How can I get the magnitude of a number ignoring its sign in Java?	java.lang.Math::abs
-symptom	How do I delete a file from disk in Java?	java.nio.file.Files::delete
-symptom	How can I swap every occurrence of one piece of text for another in Java?	java.lang.String::replace
-symptom	How do I take an element out of a list by its position in Java?	java.util.ArrayList::remove
-symptom	How can I get the current time of day from the system clock in Java?	java.time.LocalTime::now
-symptom	How do I convert a piece of text into a floating-point number in Java?	java.lang.Double::parseDouble
-symptom	How can I check whether a piece of text begins with a given prefix in Java?	java.lang.String::startsWith
-symptom	How do I reorder the items of a list randomly in Java?	java.util.Collections::shuffle

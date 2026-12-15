@@ -1,59 +1,7 @@
 /target
-__pycache__/
-*.pyc
-
-# Fetched upstream sources (re-fetchable via bench fetch_*.py)
-bench/coding_corpus/*-src/
-bench/coding_corpus/ts-lib*/
-bench/coding_corpus/typeshed-src/
-
-# Coding-corpus pricing artifacts: generated facts.tsv patches
-# (regenerable from the atomizers + alias scripts in bench/)
-bench/coding_corpus/out-*/
-
-# SWE-bench raw material: cloned repos, instance checkouts,
-# gold/subset/prompt packs (never ingest gold/test material;
-# also kept out of git). Scripts, READMEs, score logs and the
-# small result/score files stay tracked.
-bench/swe_bench/repos/
-bench/swe_bench/instances/
-bench/swe_bench/instances2/
-bench/swe_bench/data/
-bench/swe_bench/cycle2*/
-bench/swe_bench/gold*.json
-bench/swe_bench/subset*.jsonl
-bench/swe_bench/patch_prompts*.jsonl
-bench/swe_bench/hybrid*_packs.jsonl
-bench/swe_bench/localization.txt
-bench/swe_bench/hybrid.txt
-
-# Large derived corpora / model weights / pack dumps
-bench/llama-local/
-bench/external/*.jsonl
-bench/external/*.tsv
-bench/production/aliases.jsonl
-bench/production/entities.jsonl.gz
-bench/production2/aliases.jsonl
-bench/production3/aliases.jsonl
-bench/production/band*/
-bench/production2/band*/
-bench/production3/band*/
-bench/coding/*.jsonl
-bench/coding/*.tmp
-bench/emergence/*.jsonl
-bench/swe/facts.jsonl
-bench/swe/packs.jsonl
-bench/swe/units.jsonl
-bench/swe/fatrag/
-bench/swe_py/facts.tsv
-bench/swe_py/packs.jsonl
-bench/swe_py/units.jsonl
-bench/swe_py/http/
-*.gguf
-
-# Virtualenvs / temp resolved-test environments / binaries
-.venv/
-venv*/
-.tmp*/
-*.parquet
-*.so
+*.bpack
+*.btomb
+*.bwal
+*.bmem
+*.bsrc
+.DS_Store

@@ -1,8 +1,0 @@
-symptom	Which IGMP message type asks hosts to report their multicast group membership?	netinet::igmp::IGMP_MEMBERSHIP_QUERY
-symptom	Which IGMP message type does a host send when leaving a multicast group under version 2?	netinet::igmp::IGMP_V2_LEAVE_GROUP
-symptom	Which IGMP message type marks a protocol independent multicast message?	netinet::igmp::IGMP_PIM
-symptom	Which IGMP message type is the older name for a host leaving a multicast group?	netinet::igmp::IGMP_HOST_LEAVE_MESSAGE
-symptom	Which IGMP constant gives the minimum length of an IGMP message header?	netinet::igmp::IGMP_MINLEN
-symptom	Which IGMP host state means a report is pending while a delay timer runs?	netinet::igmp::IGMP_DELAYING_MEMBER
-symptom	Which IGMP value marks that the querier router on an interface speaks version 1?	netinet::igmp::IGMP_v1_ROUTER
-symptom	Which IGMP struct holds the message type, checksum, and group address of a message header?	netinet::igmp::igmp

@@ -1,8 +1,0 @@
-symptom	How do I copy a portion of a list into a new list without changing the original in TypeScript?	Array::slice
-symptom	How can I find the position where a piece of text first appears inside a string in TypeScript?	String::indexOf
-symptom	How do I turn all the letters of a string into capital letters in TypeScript?	String::toUpperCase
-symptom	How can I format a number so it always shows exactly two digits after the decimal point in TypeScript?	Number::toFixed
-symptom	How do I get a list of all the values stored in an object in TypeScript?	Object::values
-symptom	How can I glue the items of a list together into one string with commas between them in TypeScript?	Array::join
-symptom	How do I round a number up to the next whole number in TypeScript?	Math::ceil
-symptom	How can I merge two lists into a single new list in TypeScript?	Array::concat

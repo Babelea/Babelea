@@ -1,8 +1,0 @@
-symptom	Which C function retrieves a locale information item by category constant?	langinfo::nl_langinfo
-symptom	Which C locale item names the character encoding codeset of the locale?	langinfo::CODESET
-symptom	Which C locale item gives the decimal point character for numbers?	langinfo::RADIXCHAR
-symptom	Which C locale item gives the format string for date and time together?	langinfo::D_T_FMT
-symptom	Which C locale item gives the thousands separator character for numbers?	langinfo::THOUSEP
-symptom	Which C locale item gives the abbreviated name of the first day of the week?	langinfo::ABDAY_1
-symptom	Which C locale item gives the full name of the first month of the year?	langinfo::MON_1
-symptom	Which C locale item gives the expression matching an affirmative yes response?	langinfo::YESEXPR

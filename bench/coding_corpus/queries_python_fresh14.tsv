@@ -1,8 +1,0 @@
-named	What does tkinter.ttk.Button.winfo_width return for a button widget?	tkinter.ttk.Button::winfo_width
-named	What does email.mime.application.MIMEApplication.preamble hold in a MIME message?	email.mime.application.MIMEApplication::preamble
-named	What does http.server.ThreadingHTTPServer.service_actions do while serving?	http.server.ThreadingHTTPServer::service_actions
-named	What does mailbox.MMDF.popitem remove from the mailbox?	mailbox.MMDF::popitem
-named	What does selectors.EpollSelector.get_key return for a file object?	selectors.EpollSelector::get_key
-named	What does urllib.error.HTTPError.writelines write to the response?	urllib.error.HTTPError::writelines
-named	What does wsgiref.handlers.CGIHandler.os_environ hold for a CGI request?	wsgiref.handlers.CGIHandler::os_environ
-named	What does calendar.Day.name return for a day of the week?	calendar.Day::name

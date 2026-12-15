@@ -1,8 +1,0 @@
-symptom	Which Java class controls the lifetime of off heap memory allocations?	java.lang.foreign::Arena
-symptom	Which Java class represents a contiguous region of memory outside the heap?	java.lang.foreign::MemorySegment
-symptom	Which Java class performs authentication of a subject through login modules?	javax.security.auth.login::LoginContext
-symptom	Which Java exception signals that authentication failed during login?	javax.security.auth.login::FailedLoginException
-symptom	Which Java annotation says how long an annotation is kept?	java.lang.annotation::Retention
-symptom	Which Java annotation says which program elements an annotation may apply to?	java.lang.annotation::Target
-symptom	Which Java class is a symbolic descriptor of a class constant?	java.lang.constant::ClassDesc
-symptom	Which Java class is a symbolic descriptor of a method type?	java.lang.constant::MethodTypeDesc

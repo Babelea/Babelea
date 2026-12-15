@@ -1,8 +1,0 @@
-symptom	How can I pick the smaller of two numbers in Java?	java.lang.Math::min
-symptom	How do I turn all the letters of a string into small letters in Java?	java.lang.String::toLowerCase
-symptom	How can I find the position where a piece of text first appears inside a string in Java?	java.lang.String::indexOf
-symptom	How do I make a new folder on disk in Java?	java.nio.file.Files::createDirectory
-symptom	How can I look up a value in a sorted array quickly in Java?	java.util.Arrays::binarySearch
-symptom	How do I read a configuration value that the runtime was started with in Java?	java.lang.System::getProperty
-symptom	How can I compute the date a few days after a given date in Java?	java.time.LocalDate::plusDays
-symptom	How do I check whether an optional container actually holds a value in Java?	java.util.Optional::isPresent

@@ -1,8 +1,0 @@
-symptom	How can I put an array of numbers into increasing order in Java?	java.util.Arrays::sort
-symptom	How do I check whether a piece of text includes a smaller piece inside it in Java?	java.lang.String::contains
-symptom	How can I find the number that multiplied by itself gives 144 in Java?	java.lang.Math::sqrt
-symptom	How do I duplicate a file to a new location in Java?	java.nio.file.Files::copy
-symptom	How can I strip surrounding whitespace from both ends of text in Java?	java.lang.String::strip
-symptom	How do I fail immediately if a value I was handed is missing in Java?	java.util.Objects::requireNonNull
-symptom	How can I interpret a written calendar date in Java?	java.time.LocalDate::parse
-symptom	How do I pause the current thread for a while in Java?	java.lang.Thread::sleep

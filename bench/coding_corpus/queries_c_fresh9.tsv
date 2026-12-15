@@ -1,8 +1,0 @@
-symptom	Which TCP socket option disables Nagle's algorithm so small writes are sent immediately without delay in C?	TCP_NODELAY
-symptom	Which TCP socket option sets how long a connection stays idle before keepalive probes start in C?	TCP_KEEPIDLE
-symptom	Which TCP socket option holds back partial frames until the application uncorks the socket in C?	TCP_CORK
-symptom	Which TCP socket option requests immediate acknowledgements instead of delayed ACK in C?	TCP_QUICKACK
-symptom	Which TCP socket option retrieves connection state and statistics such as round trip time in C?	TCP_INFO
-symptom	Which TCP socket option enables sending data in the opening SYN packet to cut a round trip in C?	TCP_FASTOPEN
-symptom	Which TCP socket option sets the maximum segment size announced to the peer in C?	TCP_MAXSEG
-symptom	Which TCP socket option bounds how long transmitted data may remain unacknowledged before the connection is dropped in C?	TCP_USER_TIMEOUT

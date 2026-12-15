@@ -1,8 +1,0 @@
-symptom	Which C ioctl command pushes a module onto a STREAMS stream?	stropts::I_PUSH
-symptom	Which C ioctl command pops the top module off a STREAMS stream?	stropts::I_POP
-symptom	Which C ioctl command flushes the read and write queues of a stream?	stropts::I_FLUSH
-symptom	Which C ioctl command sends a file descriptor through a STREAMS pipe?	stropts::I_SENDFD
-symptom	Which C function tests whether a file descriptor is a STREAMS stream?	stropts::isastream
-symptom	Which C structure describes a buffer for stream getmsg and putmsg data?	stropts::strbuf
-symptom	Which C macro flushes both the read queue and the write queue of a stream?	stropts::FLUSHRW
-symptom	Which C macro is the signal event for a high priority message arriving on a stream?	stropts::S_HIPRI

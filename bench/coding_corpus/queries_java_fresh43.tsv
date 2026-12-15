@@ -1,8 +1,0 @@
-symptom	Which Java class buffers character input for efficient reading of text lines?	java.io::BufferedReader
-symptom	Which Java class represents a client socket endpoint for TCP communication?	java.net::Socket
-symptom	Which Java class provides utility methods to operate on files and directories?	java.nio.file::Files
-symptom	Which Java class represents a date without a time zone such as a birthday?	java.time::LocalDate
-symptom	Which Java class represents an amount of time between two instants?	java.time::Duration
-symptom	Which Java interface is a sequence of elements supporting aggregate operations?	java.util.stream::Stream
-symptom	Which Java functional interface accepts one argument and produces a result?	java.util.function::Function
-symptom	Which Java class builds a mutable sequence of characters efficiently?	java.lang::StringBuilder

@@ -1,8 +1,0 @@
-named	What does collections.Counter.get return when the key is missing?	dict::get
-named	What does bool.to_bytes return for a boolean value?	int::to_bytes
-named	What does enum.StrEnum.title return for a string enum member?	str::title
-named	What does traceback.StackSummary.append add to the summary?	list::append
-named	What does pathlib.PosixPath.match test the path against?	pathlib.PurePath::match
-named	What does asyncio.transports.Transport.close close?	asyncio.transports.BaseTransport::close
-named	What does socketserver.ThreadingTCPServer.server_activate activate?	socketserver.BaseServer::server_activate
-named	What does email.message.EmailMessage.get return for a header name?	email.message.Message::get

@@ -1,6 +1,0 @@
-budget=500
-coding-core-v1: 431 statements, 7663 statement tokens (o200k, titles excluded)
-
-thread 'main' (86408) panicked at examples/coding_corpus_bench.rs:269:10:
-called `Result::unwrap()` on an `Err` value: Os { code: 2, kind: NotFound, message: "No such file or directory" }
-note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace

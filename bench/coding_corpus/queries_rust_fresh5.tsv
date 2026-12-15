@@ -1,8 +1,0 @@
-symptom	How can I transform each item of a sequence into a new value in Rust?	Iterator::map
-symptom	How do I accumulate a sequence into a single value starting from an initial value in Rust?	Iterator::fold
-symptom	How can I delete an entry from a map by its key in Rust?	HashMap::remove
-symptom	How do I delete a file from disk in Rust?	fs::remove_file
-symptom	How can I read the command-line arguments my program was started with in Rust?	env::args
-symptom	How do I convert a piece of text to all lowercase letters in Rust?	str::to_lowercase
-symptom	How can I find a value quickly in a sequence that is already sorted in Rust?	slice::binary_search
-symptom	How do I express a span of time as a number of milliseconds in Rust?	Duration::from_millis

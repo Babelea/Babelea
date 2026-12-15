@@ -1,8 +1,0 @@
-symptom	Which C++ class is a mutual exclusion lock protecting shared data?	std::mutex
-symptom	Which C++ class waits for a notification from another thread?	std::condition_variable
-symptom	Which C++ class template retrieves a value produced asynchronously?	std::future
-symptom	Which C++ class template provides lock free atomic operations on a value?	std::atomic
-symptom	Which C++ class represents a path in a file system?	std::filesystem::path
-symptom	Which C++ class matches text against a regular expression pattern?	std::regex
-symptom	Which C++ class is a monotonic clock that never goes backward?	std::chrono::steady_clock
-symptom	Which C++ class template is an ordered container of unique keys?	std::set

@@ -1,8 +1,0 @@
-symptom	Which Java type computes a cryptographic hash digest such as SHA-256 of input bytes?	java.security::MessageDigest
-symptom	Which Java type generates cryptographically strong random numbers for keys and tokens?	java.security::SecureRandom
-symptom	Which Java type generates a public and private key pair for asymmetric cryptography?	java.security::KeyPairGenerator
-symptom	Which Java type creates and verifies digital signatures over data?	java.security::Signature
-symptom	Which Java type listens on a port and accepts incoming TCP client connections?	java.net::ServerSocket
-symptom	Which Java type represents an IP address and resolves host names to addresses?	java.net::InetAddress
-symptom	Which Java type encodes text for HTML form submission percent-encoding special characters?	java.net::URLEncoder
-symptom	Which Java type manages storing and sending HTTP cookies for URL connections?	java.net::CookieManager

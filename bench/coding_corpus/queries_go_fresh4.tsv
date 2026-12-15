@@ -1,8 +1,0 @@
-symptom	How can I build up a long piece of text by appending many small pieces efficiently in Go?	strings::Builder
-symptom	How do I put a bunch of whole numbers into increasing order in Go?	sort::Ints
-symptom	How can I find the number that multiplied by itself gives 144 in Go?	math::Sqrt
-symptom	How do I create a nested folder path including any missing parents in Go?	os::MkdirAll
-symptom	How can I check whether a piece of text begins with a given word in Go?	strings::HasPrefix
-symptom	How do I turn a whole number into its decimal text form in Go?	strconv::FormatInt
-symptom	How can I interpret a written date and time according to a layout in Go?	time::Parse
-symptom	How do I check whether a sequence of raw bytes contains a smaller sequence in Go?	bytes::Contains

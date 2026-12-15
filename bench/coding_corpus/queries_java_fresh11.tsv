@@ -1,8 +1,0 @@
-symptom	How do I create an object reflectively through a constructor handle, passing arguments I only have at runtime, in Java?	java.lang.reflect.Constructor::newInstance
-symptom	How do I read the value of a field reflectively from an object when I only have the field handle in Java?	java.lang.reflect.Field::get
-symptom	How do I write a value into a field reflectively on an object when I only have the field handle in Java?	java.lang.reflect.Field::set
-symptom	How do I allocate an array reflectively when the component type and size are only known at runtime in Java?	java.lang.reflect.Array::newInstance
-symptom	How do I check whether a member is declared public or static from its modifier bits in Java?	java.lang.reflect.Modifier::isPublic
-symptom	How do I create a dynamic proxy that intercepts every method call on an interface in Java?	java.lang.reflect.Proxy::newProxyInstance
-symptom	How do I ask a reflective method handle what parameter types it expects in Java?	java.lang.reflect.Method::getParameterTypes
-symptom	How do I find how many elements a reflective array object holds when I do not know its type in Java?	java.lang.reflect.Array::getLength

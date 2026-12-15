@@ -1,4 +1,0 @@
-named	What does Element.getAttribute return for a missing attribute?	Element::getAttribute
-symptom	Which method creates a new element node in the browser document?	Document::createElement
-symptom	How do I stop an event from bubbling up to parent elements in the browser?	Event::stopPropagation
-constraint	Does Node.appendChild move a node that is already in the document?	Node::appendChild

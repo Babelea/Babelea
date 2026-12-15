@@ -1,8 +1,0 @@
-symptom	Which Java functional interface tests one argument and returns a boolean?	java.util.function::Predicate
-symptom	Which Java functional interface performs an operation on one argument without a result?	java.util.function::Consumer
-symptom	Which Java class buffers character output for efficient writing of text?	java.io::BufferedWriter
-symptom	Which Java class waits for incoming TCP client connections?	java.net::ServerSocket
-symptom	Which Java class provides collectors that accumulate stream elements into a list or map?	java.util.stream::Collectors
-symptom	Which Java class computes a cryptographic hash digest of data?	java.security::MessageDigest
-symptom	Which Java class encrypts and decrypts data with a cryptographic algorithm?	javax.crypto::Cipher
-symptom	Which Java class reads raw bytes from a file as an input stream?	java.io::FileInputStream

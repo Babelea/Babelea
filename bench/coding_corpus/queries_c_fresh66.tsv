@@ -1,8 +1,0 @@
-symptom	Which C mathematical constant gives pi the ratio of a circle circumference to its diameter?	math::M_PI
-symptom	Which C mathematical constant gives the square root of two?	math::M_SQRT2
-symptom	Which C constant expression evaluates to positive infinity as a float value?	math::INFINITY
-symptom	Which C constant expression evaluates to a quiet not a number float value?	math::NAN
-symptom	Which C floating point classification code marks a subnormal value smaller than the smallest normal?	math::FP_SUBNORMAL
-symptom	Which C value does ilogb return when its argument is zero?	math::FP_ILOGB0
-symptom	Which C bit in math_errhandling means math errors are reported through errno?	math::MATH_ERRNO
-symptom	Which C variable holds the sign of the gamma function result from lgamma?	math::signgam

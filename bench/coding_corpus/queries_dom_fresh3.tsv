@@ -1,8 +1,0 @@
-symptom	How can I set an attribute value on an element from JavaScript?	Element::setAttribute
-symptom	How do I add a newly created node as the last child of another node in the browser?	Node::appendChild
-symptom	How can I create a new element node for a given tag name in the browser?	Document::createElement
-symptom	How do I show a modal message dialog to the user from a web page?	Window::alert
-symptom	How can I navigate to the previous page in the browser history from JavaScript?	History::back
-symptom	How do I reload the current page from JavaScript?	Location::reload
-symptom	How can I read text from the system clipboard on a web page?	Clipboard::readText
-symptom	How do I scroll the window to a particular position from JavaScript?	Window::scrollTo

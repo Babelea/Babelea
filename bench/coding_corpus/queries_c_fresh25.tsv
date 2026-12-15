@@ -1,8 +1,0 @@
-symptom	Which C macro is the SCSI command that asks a device for its identity and capabilities?	scsi::scsi::INQUIRY
-symptom	Which C macro is the SCSI command that checks whether a unit is ready?	scsi::scsi::TEST_UNIT_READY
-symptom	Which C macro is the SCSI command that reads the capacity of a disk?	scsi::scsi::READ_CAPACITY
-symptom	Which C macro is the SCSI command that requests sense data after an error?	scsi::scsi::REQUEST_SENSE
-symptom	Which C macro is the SCSI command that starts or stops a unit?	scsi::scsi::START_STOP
-symptom	Which C macro is the SCSI peripheral type for a direct access disk device?	scsi::scsi::TYPE_DISK
-symptom	Which C macro is the SCSI status returned when a command ends with a check condition?	scsi::scsi::CHECK_CONDITION
-symptom	Which C macro is the SCSI command that flushes cached data to the medium?	scsi::scsi::SYNCHRONIZE_CACHE

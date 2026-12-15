@@ -1,8 +1,0 @@
-symptom	Which formatted message classification value marks the source as firmware?	fmtmsg::MM_FIRM
-symptom	Which formatted message classification value marks the source as the operating system?	fmtmsg::MM_OPSYS
-symptom	Which formatted message classification value marks the condition as not recoverable?	fmtmsg::MM_NRECOV
-symptom	Which formatted message classification value asks for display on the system console?	fmtmsg::MM_CONSOLE
-symptom	Which formatted message severity value marks a halt condition that stops the application?	fmtmsg::MM_HALT
-symptom	Which formatted message return value says console display failed?	fmtmsg::MM_NOCON
-symptom	Which formatted message null value stands for no tag argument?	fmtmsg::MM_NULLTAG
-symptom	Which C function displays a formatted message built from a classification label severity text action and tag?	fmtmsg::fmtmsg

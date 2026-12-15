@@ -1,4 +1,0 @@
-named	What does ns_get16 read from a DNS message in C?	ns_get16
-named	What does adjtimex adjust in the kernel clock in C?	adjtimex
-named	What does duplocale duplicate in C?	duplocale
-named	What does usleep suspend the calling thread for in C?	usleep

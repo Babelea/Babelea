@@ -1,8 +1,0 @@
-symptom	Which socket option lets a C server bind to a local address still in TIME_WAIT after restart?	SO_REUSEADDR
-symptom	Which socket option enables periodic keepalive probes on an idle TCP connection in C?	SO_KEEPALIVE
-symptom	Which recv flag peeks at incoming data without removing it from the socket queue in C?	MSG_PEEK
-symptom	Which socket type gives unreliable connectionless datagram delivery like UDP in C?	SOCK_DGRAM
-symptom	Which address family is used for local Unix domain sockets named by filesystem paths in C?	AF_UNIX
-symptom	Which socket option sets a timeout on blocking receive calls in C?	SO_RCVTIMEO
-symptom	Which ancillary message type passes open file descriptors between processes over a Unix socket in C?	SCM_RIGHTS
-symptom	Which shutdown argument closes only the writing half of a socket connection in C?	SHUT_WR

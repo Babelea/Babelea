@@ -1,8 +1,0 @@
-symptom	Which C macro makes a memory mapping private copy on write not shared with other processes?	sys::mman::MAP_PRIVATE
-symptom	Which C macro makes a memory mapping shared so writes are visible to other processes and the file?	sys::mman::MAP_SHARED
-symptom	Which C macro maps anonymous memory not backed by any file?	sys::mman::MAP_ANONYMOUS
-symptom	Which C macro is the memory protection flag allowing pages to be read?	sys::mman::PROT_READ
-symptom	Which C macro is the memory protection flag allowing pages to be written?	sys::mman::PROT_WRITE
-symptom	Which C macro is the memory protection flag allowing pages to be executed as code?	sys::mman::PROT_EXEC
-symptom	Which C macro advises the kernel that mapped pages are no longer needed and can be dropped?	sys::mman::MADV_DONTNEED
-symptom	Which C macro forces a memory mapping at exactly the requested address replacing existing mappings?	sys::mman::MAP_FIXED

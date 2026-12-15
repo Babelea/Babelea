@@ -1,8 +1,0 @@
-symptom	Which C++ function writes formatted text into an output iterator destination?	std::format_to
-symptom	Which C++ type holds type erased formatting arguments for a runtime format string?	std::format_args
-symptom	Which C++ function packages arguments so they can be passed to a formatting function later?	std::make_format_args
-symptom	Which C++ type checks a format string against argument types at compile time?	std::format_string
-symptom	Which C++ function formats values with a locale specific grouping and decimal point?	std::format
-symptom	Which C++ function prints formatted text to a file stream object?	std::print
-symptom	Which C++ struct specialization teaches formatting for a user defined type?	std::formatter
-symptom	Which C++ function formats using a format string only known at runtime?	std::vformat

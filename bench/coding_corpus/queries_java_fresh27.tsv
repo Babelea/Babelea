@@ -1,8 +1,0 @@
-symptom	Which Java class represents a constructor that can be invoked reflectively to create instances?	java.lang.reflect::Constructor
-symptom	Which Java class decodes access modifier bits such as public static and final?	java.lang.reflect::Modifier
-symptom	Which Java class represents one formal parameter of a method or constructor?	java.lang.reflect::Parameter
-symptom	Which Java interface represents a type variable declared by a generic class or method?	java.lang.reflect::TypeVariable
-symptom	Which Java interface represents a wildcard type argument with upper and lower bounds?	java.lang.reflect::WildcardType
-symptom	Which Java interface marks elements whose runtime annotations can be read?	java.lang.reflect::AnnotatedElement
-symptom	Which Java class is the base for suppressing access checks on reflected members?	java.lang.reflect::AccessibleObject
-symptom	Which Java class represents one component of a record class?	java.lang.reflect::RecordComponent

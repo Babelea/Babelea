@@ -1,8 +1,0 @@
-symptom	Which Java type is a thread pool service that executes tasks asynchronously?	java.util.concurrent::ExecutorService
-symptom	Which Java type is a thread-safe hash map for concurrent access?	java.util.concurrent::ConcurrentHashMap
-symptom	Which Java type is a queue that blocks producers and consumers when full or empty?	java.util.concurrent::BlockingQueue
-symptom	Which Java type represents a future result of an asynchronous computation that can be chained?	java.util.concurrent::CompletableFuture
-symptom	Which Java type lets threads wait until a count of events reaches zero?	java.util.concurrent::CountDownLatch
-symptom	Which Java type limits concurrent access with a set of permits?	java.util.concurrent::Semaphore
-symptom	Which Java type is an atomic integer for a thread-safe counter?	java.util.concurrent.atomic::AtomicInteger
-symptom	Which Java type schedules tasks to run after a delay or periodically?	java.util.concurrent::ScheduledExecutorService

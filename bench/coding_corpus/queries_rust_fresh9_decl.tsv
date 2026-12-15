@@ -1,8 +1,0 @@
-named	What does String::lines return?	str::lines
-named	What does PathBuf::is_dir check?	Path::is_dir
-named	What does OsString::to_str return?	OsStr::to_str
-named	What does CString::to_str return?	CStr::to_str
-named	What does Vec::first return?	slice::first
-named	What does String::find return?	str::find
-named	What does Vec::last return?	slice::last
-named	What does CString::count_bytes return?	CStr::count_bytes

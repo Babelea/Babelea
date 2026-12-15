@@ -1,8 +1,0 @@
-symptom	Which address family is used for IPv6 internet protocol networking in C?	AF_INET6
-symptom	Which protocol family is used for raw link layer packet access in C?	PF_PACKET
-symptom	Which socket option allows a server to bind the same port in several processes for load balancing in C?	SO_REUSEPORT
-symptom	Which socket option sets the size of the send buffer in C?	SO_SNDBUF
-symptom	Which message flag suppresses the SIGPIPE signal when writing to a closed socket in C?	MSG_NOSIGNAL
-symptom	Which address family is used for Bluetooth wireless networking in C?	AF_BLUETOOTH
-symptom	Which socket type gives sequenced reliable packet records with boundaries preserved in C?	SOCK_SEQPACKET
-symptom	Which shutdown argument closes both reading and writing halves of a socket in C?	SHUT_RDWR

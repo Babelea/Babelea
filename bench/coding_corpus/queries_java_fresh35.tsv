@@ -1,8 +1,0 @@
-symptom	Which Java functional interface transforms one argument into a result?	java.util.function::Function
-symptom	Which Java class computes a message authentication code with a secret key?	javax.crypto::Mac
-symptom	Which Java class is a channel for a stream oriented connecting socket?	java.nio.channels::SocketChannel
-symptom	Which Java class represents a client endpoint of a TCP connection?	java.net::Socket
-symptom	Which Java class represents a thread of execution in a program?	java.lang::Thread
-symptom	Which Java class buffers character input for efficient reading of text?	java.io::BufferedReader
-symptom	Which Java class generates cryptographically strong random numbers?	java.security::SecureRandom
-symptom	Which Java interface is a sequence of elements supporting aggregate operations?	java.util.stream::Stream

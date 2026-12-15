@@ -1,8 +1,0 @@
-symptom	How do I run a value-producing task in the background and collect its result later in Java?	java.util.concurrent.CompletableFuture::supplyAsync
-symptom	How can one thread wait until several other threads have each signalled they are finished in Java?	java.util.concurrent.CountDownLatch::await
-symptom	How do I add two exact decimal amounts, like money, without binary floating point rounding in Java?	java.math.BigDecimal::add
-symptom	How can I find the first byte position where two files differ in Java?	java.nio.file.Files::mismatch
-symptom	How do I limit how many threads may enter a section at the same time using permits in Java?	java.util.concurrent.Semaphore::acquire
-symptom	How can many threads increment one shared counter safely and each see the new value in Java?	java.util.concurrent.atomic.AtomicInteger::incrementAndGet
-symptom	How do I clean redundant dot and dot-dot elements out of a file path in Java?	java.nio.file.Path::normalize
-symptom	How do I create a thread pool that reuses a fixed number of worker threads in Java?	java.util.concurrent.Executors::newFixedThreadPool

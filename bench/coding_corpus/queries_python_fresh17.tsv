@@ -1,8 +1,0 @@
-symptom	Which http.HTTPStatus member represents a 404 response when the requested page does not exist in Python?	http.HTTPStatus::NOT_FOUND
-symptom	Which http.HTTPStatus member should a server return when a client is rate limited and sends too many requests in Python?	http.HTTPStatus::TOO_MANY_REQUESTS
-symptom	Which http.HTTPMethod member is used for a partial update of a resource in Python?	http.HTTPMethod::PATCH
-symptom	Which ssl.VerifyMode member makes a TLS server require and validate a client certificate in Python?	ssl.VerifyMode::CERT_REQUIRED
-symptom	Which ssl.Options flag disables the old SSL version 3 protocol on a TLS context in Python?	ssl.Options::OP_NO_SSLv3
-symptom	Which ssl.TLSVersion member sets the lowest TLS version a context will accept in Python?	ssl.TLSVersion::MINIMUM_SUPPORTED
-symptom	Which ssl.VerifyFlags flag turns on strict X.509 certificate verification checks in Python?	ssl.VerifyFlags::VERIFY_X509_STRICT
-symptom	Which ssl.AlertDescription member reports that the peer certificate has expired during a TLS handshake in Python?	ssl.AlertDescription::ALERT_DESCRIPTION_CERTIFICATE_EXPIRED

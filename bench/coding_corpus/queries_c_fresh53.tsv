@@ -1,8 +1,0 @@
-symptom	Which C mount flag mirrors an existing directory at another location?	sys::mount::MS_BIND
-symptom	Which C mount flag attaches a filesystem so files cannot be modified?	sys::mount::MS_RDONLY
-symptom	Which C mount flag prevents privileged setuid programs from taking effect?	sys::mount::MS_NOSUID
-symptom	Which C mount flag changes the options of a filesystem that is already attached?	sys::mount::MS_REMOUNT
-symptom	Which C mount flag stops mount changes from propagating to other namespaces?	sys::mount::MS_PRIVATE
-symptom	Which C unmount flag lazily disconnects a busy mount point?	sys::mount::MNT_DETACH
-symptom	Which C block device ioctl returns the capacity of a disk in bytes?	sys::mount::BLKGETSIZE64
-symptom	Which C function unmounts a filesystem while taking extra option flags?	sys::mount::umount2

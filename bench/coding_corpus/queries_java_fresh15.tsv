@@ -1,8 +1,0 @@
-symptom	Which Java type represents a date without a time or time zone?	java.time::LocalDate
-symptom	Which Java type represents a time of day without a date?	java.time::LocalTime
-symptom	Which Java type represents an amount of time measured in seconds and nanoseconds?	java.time::Duration
-symptom	Which Java type represents a period of years months and days between dates?	java.time::Period
-symptom	Which Java type represents a moment on the timeline in UTC?	java.time::Instant
-symptom	Which Java type is a sequence of elements supporting aggregate operations like filter and map?	java.util.stream::Stream
-symptom	Which Java type is a stream of primitive int values?	java.util.stream::IntStream
-symptom	Which Java type identifies a time zone region such as Europe Paris?	java.time::ZoneId

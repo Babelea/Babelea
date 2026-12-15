@@ -1,8 +1,0 @@
-symptom	How do I extract the part of a text between two positions in Java?	java.lang.String::substring
-symptom	How can I round a fractional number up to the next whole number in Java?	java.lang.Math::ceil
-symptom	How do I turn the elements of an array into printable text in Java?	java.util.Arrays::toString
-symptom	How can I get a view over a range of elements in a list in Java?	java.util.List::subList
-symptom	How do I create nested folders that do not exist yet in Java?	java.nio.file.Files::createDirectories
-symptom	How can I test whether a map holds a given key in Java?	java.util.Map::containsKey
-symptom	How do I move a date forward by a number of years in Java?	java.time.LocalDate::plusYears
-symptom	How can I compare two texts ignoring letter case in Java?	java.lang.String::equalsIgnoreCase

@@ -1,8 +1,0 @@
-symptom	How do I reverse the order of elements in place in Rust?	slice::reverse
-symptom	How do I check whether a string starts with a given prefix in Rust?	str::starts_with
-symptom	How do I join a list of strings with a separator in Rust?	slice::join
-symptom	How do I create a directory including all parent directories in Rust?	fs::create_dir_all
-symptom	How do I make the current thread sleep for a while in Rust?	thread::sleep
-symptom	How do I find the largest element of an iterator in Rust?	Iterator::max
-symptom	How do I convert a vector of bytes into a string, checking it is valid UTF-8?	String::from_utf8
-symptom	How do I add an element to the front of a double-ended queue in Rust?	VecDeque::push_front

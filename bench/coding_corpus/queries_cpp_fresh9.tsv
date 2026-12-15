@@ -1,8 +1,0 @@
-symptom	How do I lazily iterate over only the elements of a range that satisfy a predicate, without copying them into a new container, in C++?	std::ranges::views::filter
-symptom	How do I iterate over two ranges in lockstep, getting pairs of corresponding elements, in C++?	std::ranges::views::zip
-symptom	How do I split a range into pieces separated by a delimiter value, lazily, in C++?	std::ranges::views::split
-symptom	How do I reduce a whole range to a single accumulated value starting from a seed, in C++?	std::ranges::fold_left
-symptom	How do I round a duration down to a coarser unit such as whole seconds in C++?	std::chrono::floor
-symptom	How do I find the local time zone of the machine my program runs on in C++?	std::chrono::current_zone
-symptom	How do I wait for an asynchronous result only up to a timeout and check whether it became ready in C++?	std.future::wait_for
-symptom	How do I chain a fallible step onto an optional value only when it holds something in C++?	std.optional::and_then

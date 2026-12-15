@@ -1,8 +1,0 @@
-symptom	How do I convert a string of digits into an integer value in Python?	int
-symptom	How do I turn an object into its string representation in Python?	str
-symptom	How do I create an immutable sequence of bytes from a string with an encoding in Python?	bytes
-symptom	How do I define an enumeration of named values in Python?	enum::Enum
-symptom	How do I create a mutable sequence of bytes that can be modified in place in Python?	bytearray
-symptom	How do I get a floating point number from a string in Python?	float
-symptom	How do I create a set of unique elements from an iterable in Python?	set
-symptom	How do I check whether a value is an instance of a class in Python?	isinstance

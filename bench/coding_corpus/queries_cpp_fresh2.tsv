@@ -1,8 +1,0 @@
-symptom	How can I find the smallest element in a sequence in C++?	std::min_element
-symptom	How do I set every element in a range to the same value in C++?	std::fill
-symptom	How can I keep a value within a lower and upper bound in C++?	std::clamp
-symptom	How do I delete a file from disk in C++?	std::filesystem::remove
-symptom	How can I remove all elements from a growable array in C++?	std.vector::clear
-symptom	How do I exchange the values held by two variables in C++?	std::swap
-symptom	How can I check whether a value is present in a sequence that is already sorted in C++?	std::binary_search
-symptom	How do I reorder the elements of a sequence randomly in C++?	std::shuffle

@@ -1,8 +1,0 @@
-symptom	Which C function creates or opens a System V shared memory segment identified by a key?	sys::shm::shmget
-symptom	Which C function attaches a System V shared memory segment into the calling process address space?	sys::shm::shmat
-symptom	Which C attach flag maps a shared memory segment read only?	sys::shm::SHM_RDONLY
-symptom	Which C control command locks a shared memory segment in memory so it is not swapped out?	sys::shm::SHM_LOCK
-symptom	Which C flag allocates a shared memory segment backed by huge pages?	sys::shm::SHM_HUGETLB
-symptom	Which C huge page size option requests two megabyte pages for a shared memory segment?	sys::shm::SHM_HUGE_2MB
-symptom	Which C flag creates a shared memory segment without reserving swap space for it?	sys::shm::SHM_NORESERVE
-symptom	Which C shift position holds the huge page size encoding in shared memory creation flags?	sys::shm::SHM_HUGE_SHIFT

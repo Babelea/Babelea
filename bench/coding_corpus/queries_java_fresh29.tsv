@@ -1,8 +1,0 @@
-symptom	Which Java class is a bounded blocking queue backed by an array?	java.util.concurrent::ArrayBlockingQueue
-symptom	Which Java class represents an asynchronous computation that can be chained and combined in stages?	java.util.concurrent::CompletableFuture
-symptom	Which Java class lets threads wait until a set of operations in other threads completes?	java.util.concurrent::CountDownLatch
-symptom	Which Java class lets a set of threads wait for each other at a common barrier point?	java.util.concurrent::CyclicBarrier
-symptom	Which Java class lets two threads swap objects at a synchronization point?	java.util.concurrent::Exchanger
-symptom	Which Java class controls access with a set of permits that threads acquire and release?	java.util.concurrent::Semaphore
-symptom	Which Java blocking queue has no capacity and hands elements directly from producer to consumer?	java.util.concurrent::SynchronousQueue
-symptom	Which Java class generates random numbers isolated per thread for concurrent use?	java.util.concurrent::ThreadLocalRandom

@@ -1,8 +1,0 @@
-symptom	How can I find the first element in a range that satisfies a condition in C++?	std::find_if
-symptom	How do I pick the larger of two values in C++?	std::max
-symptom	How can I rename a file on disk in C++?	std::filesystem::rename
-symptom	How do I remove an element from a vector at a given position in C++?	std.vector::erase
-symptom	How can I compute the square root of a number in C++?	std::sqrt
-symptom	How do I hand over ownership of a value without copying it in C++?	std::move
-symptom	How can I raise a number to a power in C++?	std::pow
-symptom	How do I copy elements from one range into another in C++?	std::copy
