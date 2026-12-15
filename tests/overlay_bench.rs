@@ -200,7 +200,7 @@ fn mcp_jsonrpc_serve_stdio_end_to_end() {
         .and_then(|r| r.get("tools"))
         .and_then(|t| t.as_arr())
         .unwrap();
-    assert_eq!(tools.len(), 13);
+    assert_eq!(tools.len(), 16);
 
     let r3 = parse_json(lines[2]).unwrap();
     let q_text = r3
@@ -565,4 +565,186 @@ fn v050_cross_script_phonetics_3hop_possessive_u4_and_mcp_reason_end_to_end() {
 
     let _ = std::fs::remove_file(&bpack_path);
     let _ = std::fs::remove_dir_all(&mem_repo);
+}
+
+#[test]
+fn preexisting_memory_l1_l2_l3_and_stigmergy_mcp_end_to_end() {
+    use babelea::federated::PackDomain;
+
+    let tok = O200kTokenizer::try_new().expect("o200k tokenizer");
+
+    let mut store_ops = Store::new();
+    let mut index_ops = Index::new();
+    ingest_raw_facts(
+        &mut store_ops,
+        &mut index_ops,
+        &tok,
+        &[
+            raw("本番環境は東京リージョン ap-northeast-1 で稼働している。"),
+            raw("User profile cache expires in 300 seconds."),
+            raw("決済APIの担当者は高橋である。"),
+            raw("高橋の内線番号は4512番である。"),
+            raw("charge_stripe_gateway routes outbound traffic to pay-gw-02 with a 3000ms deadline."),
+        ],
+        "ops",
+        20000,
+    );
+    let p_ops = temp_path("l1234_ops", "bpack");
+    write_bpack(&p_ops, &store_ops, &index_ops, &tok, &BuildOptions::default()).unwrap();
+
+    let mut store_code = Store::new();
+    let mut index_code = Index::new();
+    ingest_raw_facts(
+        &mut store_code,
+        &mut index_code,
+        &tok,
+        &[
+            raw("fn handle_checkout calls charge_stripe_gateway and write_audit_log."),
+            raw("fn verify_jwt enforces RS256 signature check."),
+        ],
+        "code",
+        20000,
+    );
+    let p_code = temp_path("l1234_code", "bpack");
+    write_bpack(&p_code, &store_code, &index_code, &tok, &BuildOptions::default()).unwrap();
+
+    let mut store_inc = Store::new();
+    let mut index_inc = Index::new();
+    ingest_raw_facts(
+        &mut store_inc,
+        &mut index_inc,
+        &tok,
+        &[raw("昨日の深夜障害で handle_checkout がタイムアウトエラーを出した。")],
+        "incidents",
+        20000,
+    );
+    let p_inc = temp_path("l1234_inc", "bpack");
+    write_bpack(&p_inc, &store_inc, &index_inc, &tok, &BuildOptions::default()).unwrap();
+
+    let mut engine = OverlayEngine::open(&p_ops, None).unwrap();
+    engine.add_peer_mount(
+        "code_ast",
+        PackDomain::Code,
+        OverlayEngine::open(&p_code, None).unwrap(),
+    );
+    engine.add_peer_mount(
+        "incidents",
+        PackDomain::Memory,
+        OverlayEngine::open(&p_inc, None).unwrap(),
+    );
+
+    let input = [
+        // Turn 1 (L1+L2): Ask about 本番環境 -> seen=1
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"babelea_session_turn","arguments":{"session_id":"u1","query":"本番環境はどのリージョンですか？"}}}"#,
+        // Turn 2 (L1+L2): Ask about 本番環境 again -> seen=2 -> promotes to Monotonic Resident KV Prefix!
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"babelea_session_turn","arguments":{"session_id":"u1","query":"本番環境の稼働リージョンを教えて"}}}"#,
+        // Turn 3 (L1+L2): Unrelated topic -> tail is Silent (0 tail tokens), YET Resident KV Prefix stays 100% intact!
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"babelea_session_turn","arguments":{"session_id":"u1","query":"美味しいコーヒーの淹れ方は？"}}}"#,
+        // Turn 4 (L1+L2): Chained possessive U4 trap -> KnownUnknownBoundary (preserves Resident KV Prefix + 高橋/4512番 + boundary note!)
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"babelea_session_turn","arguments":{"session_id":"u1","query":"決済APIの担当者の自宅住所はどこですか？"}}}"#,
+        // Call 5 (L3): Pre-conscious mid-thought stream mentions `cache` -> surfaces unseen 300 seconds fact (via babela_preconscious alias too)!
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"babela_preconscious","arguments":{"session_id":"u1","stream_text":"<think>Let me check user profile cache expiration policy..."}}}"#,
+        // Call 6 (L3): Duplicate thought chunk -> triggered=false, 0 delta tokens!
+        r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"babelea_preconscious","arguments":{"session_id":"u1","stream_text":"<think>Let me check user profile cache expiration policy..."}}}"#,
+        // Call 7 (Item 4): Multi-Wave Stigmergic Blackboard relays incidents (`handle_checkout`) -> code_ast (`charge_stripe_gateway`) -> primary ops (`pay-gw-02`, `3000ms`)!
+        r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"babelea_stigmergy","arguments":{"query":"昨日の深夜障害の接続先ノードと制限時間は？","max_waves":3}}}"#,
+    ]
+    .join("
+")
+        + "
+";
+
+    let mut out = Vec::new();
+    serve_stdio(&mut engine, &tok, Cursor::new(input.as_bytes()), &mut out).unwrap();
+    let out_str = String::from_utf8(out).unwrap();
+    let lines: Vec<&str> = out_str.lines().collect();
+    assert_eq!(lines.len(), 7, "output:
+{out_str}");
+
+    let sc = |idx: usize| -> babelea::serve::JsonVal {
+        parse_json(lines[idx])
+            .unwrap()
+            .get("result")
+            .and_then(|r| r.get("structuredContent"))
+            .unwrap()
+            .clone()
+    };
+
+    let s1 = sc(0);
+    assert_eq!(s1.get("epistemic_mode").and_then(|v| v.as_str()), Some("intrinsic"));
+    assert!(s1
+        .get("premise_text")
+        .and_then(|v| v.as_str())
+        .unwrap()
+        .contains("東京リージョン"));
+
+    let s3 = sc(2);
+    assert_eq!(
+        s3.get("epistemic_mode").and_then(|v| v.as_str()),
+        Some("silent"),
+        "s3: {s3:?}"
+    );
+    assert_eq!(s3.get("fleeting_tail_text").and_then(|v| v.as_str()), Some(""));
+    assert!(
+        s3.get("resident_prefix_text")
+            .and_then(|v| v.as_str())
+            .unwrap()
+            .contains("東京リージョン"),
+        "resident KV prefix must survive unrelated topic switch: {s3:?}"
+    );
+
+    let s4 = sc(3);
+    assert_eq!(
+        s4.get("epistemic_mode").and_then(|v| v.as_str()),
+        Some("known_unknown_boundary"),
+        "s4: {s4:?}"
+    );
+    assert_eq!(s4.get("prefix_reused").and_then(|v| v.as_bool()), Some(true));
+    let p4 = s4.get("premise_text").and_then(|v| v.as_str()).unwrap();
+    assert!(
+        p4.contains("東京リージョン")
+            && p4.contains("高橋")
+            && p4.contains("4512番")
+            && p4.contains("自宅住所"),
+        "p4: {p4}"
+    );
+
+    let s5 = sc(4);
+    assert_eq!(
+        s5.get("triggered").and_then(|v| v.as_bool()),
+        Some(true),
+        "s5: {s5:?}"
+    );
+    assert!(s5
+        .get("delta_premise")
+        .and_then(|v| v.as_str())
+        .unwrap()
+        .contains("300 seconds"));
+
+    let s6 = sc(5);
+    assert_eq!(
+        s6.get("triggered").and_then(|v| v.as_bool()),
+        Some(false),
+        "s6: {s6:?}"
+    );
+    assert_eq!(s6.get("delta_tokens").and_then(|v| v.as_u64()), Some(0));
+
+    let s7 = sc(6);
+    assert_eq!(
+        s7.get("waves_fired").and_then(|v| v.as_u64()),
+        Some(3),
+        "s7: {s7:?}"
+    );
+    let prem7 = s7.get("intrinsic_premise").and_then(|v| v.as_str()).unwrap();
+    assert!(
+        prem7.contains("handle_checkout")
+            && prem7.contains("charge_stripe_gateway")
+            && prem7.contains("pay-gw-02")
+            && prem7.contains("3000ms"),
+        "prem7: {prem7}"
+    );
+
+    let _ = std::fs::remove_file(&p_ops);
+    let _ = std::fs::remove_file(&p_code);
+    let _ = std::fs::remove_file(&p_inc);
 }

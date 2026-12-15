@@ -269,15 +269,18 @@ pub struct SessionTurnOutput {
     pub prefix_tokens: Vec<TokenId>,
     /// Query-specific dynamic tail token sequence.
     pub tail_tokens: Vec<TokenId>,
-    /// True if `prefix_tokens` is non-empty and byte-identical to the previous turn's prefix.
+    /// Number of leading tokens in `prefix_tokens` identical to the previous turn's prefix.
+    pub shared_prefix_tokens: usize,
+    /// True if `prefix_tokens` is non-empty and extends (or equals) the previous turn's prefix
+    /// without invalidating any prior cached KV prefix tokens.
     pub prefix_reused: bool,
     /// Underlying selected pack.
     pub pack: Pack,
 }
 
-/// Stateful multi-turn packer that preserves a stable KV-cache prefix across turns
-/// while applying recency decay to previously emitted dynamic facts so novel evidence
-/// surfaces in the dynamic tail.
+/// Stateful multi-turn packer that preserves a monotonically growing append-only KV-cache
+/// resident prefix across turns (even across topic switches) while applying recency decay
+/// to previously emitted dynamic facts so novel evidence surfaces in the dynamic tail.
 #[derive(Clone, Debug)]
 pub struct SessionPacker {
     stable_anchors: Vec<crate::fact::FactId>,
@@ -285,6 +288,8 @@ pub struct SessionPacker {
     seen_counts: std::collections::HashMap<crate::fact::FactId, usize>,
     recency_decay: f64,
     anchor_promotion_hits: usize,
+    monotonic_resident: bool,
+    resident_budget_ratio: f64,
     last_prefix_tokens: Vec<TokenId>,
 }
 
@@ -296,6 +301,8 @@ impl SessionPacker {
             seen_counts: std::collections::HashMap::new(),
             recency_decay: 0.65,
             anchor_promotion_hits: 2,
+            monotonic_resident: true,
+            resident_budget_ratio: 0.55,
             last_prefix_tokens: Vec::new(),
         }
     }
@@ -307,6 +314,18 @@ impl SessionPacker {
 
     pub fn with_anchor_promotion_hits(mut self, hits: usize) -> Self {
         self.anchor_promotion_hits = hits.max(1);
+        self
+    }
+
+    /// Toggle monotonic append-only resident prefix retention across topic switches (default `true`).
+    pub fn with_monotonic_resident(mut self, enabled: bool) -> Self {
+        self.monotonic_resident = enabled;
+        self
+    }
+
+    /// Fraction of `cfg.budget_tokens` reserved as ceiling for permanent resident KV anchors (default `0.55`).
+    pub fn with_resident_budget_ratio(mut self, ratio: f64) -> Self {
+        self.resident_budget_ratio = ratio.clamp(0.10, 0.90);
         self
     }
 
@@ -356,15 +375,129 @@ impl SessionPacker {
         candidates: &[(crate::fact::FactId, f64)],
         cfg: &crate::pack::PackConfig,
     ) -> SessionTurnOutput {
+        let delim = tokenizer.delimiter();
+        // Evict anchors that were superseded or removed from `store`.
+        self.stable_anchors.retain(|id| {
+            store
+                .get(*id)
+                .is_some_and(|f| f.superseded_by.is_none())
+        });
+
+        let resident_cap = ((cfg.budget_tokens as f64) * self.resident_budget_ratio).round() as usize;
+
+        if self.monotonic_resident {
+            // 1) Monotonic Resident KV Slab: emit all active pinned/promoted anchors in
+            // strict append-only order even if the current turn's query switched topics.
+            let mut prefix_ids = Vec::new();
+            let mut prefix_tokens = Vec::new();
+            for &id in &self.stable_anchors {
+                if let Some(f) = store.get(id) {
+                    let dc = if prefix_tokens.is_empty() { 0 } else { 1 };
+                    if prefix_tokens.len() + dc + f.block.tokens.len() <= resident_cap.max(f.block.tokens.len()).min(cfg.budget_tokens) {
+                        if dc == 1 {
+                            prefix_tokens.push(delim);
+                        }
+                        prefix_tokens.extend_from_slice(&f.block.tokens);
+                        prefix_ids.push(id);
+                    }
+                }
+            }
+            let anchor_set: std::collections::HashSet<crate::fact::FactId> =
+                prefix_ids.iter().copied().collect();
+
+            // 2) Fleeting Tail Slab: pack novel query-specific facts in the remaining budget.
+            let tail_candidates: Vec<(crate::fact::FactId, f64)> = self
+                .rerank_for_turn(candidates)
+                .into_iter()
+                .filter(|(id, _)| !anchor_set.contains(id))
+                .collect();
+            let delim_between = if prefix_tokens.is_empty() { 0 } else { 1 };
+            let tail_budget = cfg
+                .budget_tokens
+                .saturating_sub(prefix_tokens.len() + delim_between);
+
+            let tail_pack = if tail_budget > 0 && !tail_candidates.is_empty() {
+                let mut tail_cfg = *cfg;
+                tail_cfg.budget_tokens = tail_budget;
+                crate::pack::pack(store, index, tokenizer, query_tokens, &tail_candidates, &tail_cfg)
+            } else {
+                Pack {
+                    facts: Vec::new(),
+                    total_tokens: 0,
+                }
+            };
+
+            let mut tail_tokens = Vec::new();
+            for &id in &tail_pack.facts {
+                if let Some(f) = store.get(id) {
+                    if !tail_tokens.is_empty() {
+                        tail_tokens.push(delim);
+                    }
+                    tail_tokens.extend_from_slice(&f.block.tokens);
+                }
+            }
+
+            let shared_prefix_tokens = self
+                .last_prefix_tokens
+                .iter()
+                .zip(prefix_tokens.iter())
+                .take_while(|(a, b)| a == b)
+                .count();
+            let prefix_reused = !self.last_prefix_tokens.is_empty()
+                && prefix_tokens.starts_with(&self.last_prefix_tokens);
+            let cur_prefix_len = prefix_tokens.len();
+            self.last_prefix_tokens = prefix_tokens.clone();
+
+            let mut tokens = Vec::with_capacity(prefix_tokens.len() + tail_tokens.len() + 1);
+            tokens.extend_from_slice(&prefix_tokens);
+            if !prefix_tokens.is_empty() && !tail_tokens.is_empty() {
+                tokens.push(delim);
+            }
+            tokens.extend_from_slice(&tail_tokens);
+
+            // Promote recurring tail facts into `stable_anchors` only if they fit in `resident_cap`,
+            // guaranteeing future turns never drop earlier anchors due to budget overflow.
+            let mut projected_prefix_len = cur_prefix_len;
+            for &id in &tail_pack.facts {
+                let cnt = self.seen_counts.entry(id).or_insert(0);
+                *cnt += 1;
+                if *cnt >= self.anchor_promotion_hits
+                    && !self.stable_anchors.contains(&id)
+                    && self.stable_anchors.len() < self.max_anchors
+                {
+                    if let Some(f) = store.get(id) {
+                        let dc = if projected_prefix_len == 0 { 0 } else { 1 };
+                        if projected_prefix_len + dc + f.block.tokens.len() <= resident_cap {
+                            projected_prefix_len += dc + f.block.tokens.len();
+                            self.stable_anchors.push(id);
+                        }
+                    }
+                }
+            }
+
+            let mut all_facts = prefix_ids;
+            all_facts.extend_from_slice(&tail_pack.facts);
+            let combined_pack = Pack {
+                total_tokens: tokens.len(),
+                facts: all_facts,
+            };
+
+            return SessionTurnOutput {
+                tokens,
+                prefix_tokens,
+                tail_tokens,
+                shared_prefix_tokens,
+                prefix_reused,
+                pack: combined_pack,
+            };
+        }
+
+        // Legacy non-monotonic mode (`monotonic_resident == false`)
         let reranked = self.rerank_for_turn(candidates);
         let packed = crate::pack::pack(store, index, tokenizer, query_tokens, &reranked, cfg);
 
         let anchor_set: std::collections::HashSet<crate::fact::FactId> =
             self.stable_anchors.iter().copied().collect();
-        let delim = tokenizer.delimiter();
-
-        // Emit pinned/promoted anchors strictly in append-only order so existing
-        // LLM Prefix / KV-Cache entries are never invalidated when new anchors are promoted.
         let packed_set: std::collections::HashSet<crate::fact::FactId> =
             packed.facts.iter().copied().collect();
         let prefix_ids: Vec<crate::fact::FactId> = self
@@ -373,7 +506,6 @@ impl SessionPacker {
             .copied()
             .filter(|id| packed_set.contains(id))
             .collect();
-
         let tail_ids: Vec<crate::fact::FactId> = packed
             .facts
             .iter()
@@ -390,7 +522,6 @@ impl SessionPacker {
                 prefix_tokens.extend_from_slice(&f.block.tokens);
             }
         }
-
         let mut tail_tokens = Vec::new();
         for id in &tail_ids {
             if let Some(f) = store.get(*id) {
@@ -400,7 +531,12 @@ impl SessionPacker {
                 tail_tokens.extend_from_slice(&f.block.tokens);
             }
         }
-
+        let shared_prefix_tokens = self
+            .last_prefix_tokens
+            .iter()
+            .zip(prefix_tokens.iter())
+            .take_while(|(a, b)| a == b)
+            .count();
         let prefix_reused = !self.last_prefix_tokens.is_empty()
             && prefix_tokens.starts_with(&self.last_prefix_tokens);
         self.last_prefix_tokens = prefix_tokens.clone();
@@ -412,7 +548,6 @@ impl SessionPacker {
         }
         tokens.extend_from_slice(&tail_tokens);
 
-        // Update seen counts and promote recurring facts into stable anchors.
         for &id in &packed.facts {
             let cnt = self.seen_counts.entry(id).or_insert(0);
             *cnt += 1;
@@ -428,6 +563,7 @@ impl SessionPacker {
             tokens,
             prefix_tokens,
             tail_tokens,
+            shared_prefix_tokens,
             prefix_reused,
             pack: packed,
         }
@@ -532,5 +668,40 @@ mod tests {
         // Verify recency decay lowered f2's score relative to an unseen fact.
         let reranked = sp.rerank_for_turn(&[(f2, 5.0), (f3, 5.0)]);
         assert_eq!(reranked.len(), 2);
+    }
+
+    #[test]
+    fn l2_monotonic_resident_session_packer_preserves_kv_prefix_across_topic_switches() {
+        let tok = O200kTokenizer::new();
+        let mut store = Store::new();
+        let mut index = Index::new();
+        let f_core = ingest(&mut store, &mut index, &SentenceAtomizer, &tok, "Production runs in Tokyo region.", "p", 1)[0];
+        let f_rec = ingest(&mut store, &mut index, &SentenceAtomizer, &tok, "Cache TTL is 300 seconds.", "p", 2)[0];
+        let f_other = ingest(&mut store, &mut index, &SentenceAtomizer, &tok, "Billing service uses Stripe.", "p", 3)[0];
+
+        let mut sp = SessionPacker::new(6);
+        sp.pin_anchor(f_core);
+        let cfg = PackConfig {
+            budget_tokens: 200,
+            min_top_score: 0.0,
+            ..PackConfig::default()
+        };
+
+        // Turn 1: asks about cache -> prefix=[f_core], tail=[f_rec] (seen=1)
+        let t1 = sp.pack_and_serialize(&store, &index, &tok, &tok.encode_text("Cache TTL"), &[(f_rec, 8.0)], &cfg);
+        assert_eq!(t1.prefix_tokens, store.get(f_core).unwrap().block.tokens);
+
+        // Turn 2: asks about cache again -> prefix=[f_core] (reused!), f_rec hits seen=2 and promotes!
+        let t2 = sp.pack_and_serialize(&store, &index, &tok, &tok.encode_text("Cache TTL"), &[(f_rec, 8.0)], &cfg);
+        assert!(t2.prefix_reused);
+        assert_eq!(t2.shared_prefix_tokens, t1.prefix_tokens.len());
+
+        // Turn 3: switches topic completely to Billing (`candidates` has ONLY `f_other`, neither `f_core` nor `f_rec`!)
+        // Monotonic resident KV slab MUST retain `[f_core, delim, f_rec]` at exact byte positions!
+        let t3 = sp.pack_and_serialize(&store, &index, &tok, &tok.encode_text("Billing Stripe"), &[(f_other, 9.0)], &cfg);
+        assert!(t3.prefix_reused, "KV prefix must survive topic switch");
+        assert!(t3.prefix_tokens.starts_with(&t2.prefix_tokens));
+        assert!(t3.prefix_tokens.len() > t2.prefix_tokens.len(), "f_rec promoted to append-only prefix");
+        assert_eq!(tok.decode(&t3.tail_tokens), "Billing service uses Stripe.");
     }
 }

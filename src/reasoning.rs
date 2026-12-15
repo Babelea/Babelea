@@ -1917,6 +1917,347 @@ fn normalize_slice(a: &mut [f32]) {
     }
 }
 
+// ============================================================================
+// 6. L1 Intrinsic Epistemic Premise & U4 Known-Unknown Boundary Renderer
+// ============================================================================
+
+/// Epistemic injection mode determining how Babelea presents knowledge so it behaves as the
+/// language model's own pre-existing memory rather than an external RAG snippet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EpistemicMode {
+    /// Query has no grounded relation to stored memory (`SPEC.md §2.8`): inject 0 tokens so
+    /// the model speaks naturally from its parametric weights without meta-refusals.
+    Silent,
+    /// Unlabeled declarative world-state prose (`premise_text`) with zero meta-tags.
+    Intrinsic,
+    /// Queried entity exists in memory, but the specific target attribute is absent (`U4` trap):
+    /// separates verified `known_facts` from a natural `unknown_boundary` note.
+    KnownUnknownBoundary,
+}
+
+impl EpistemicMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            EpistemicMode::Silent => "silent",
+            EpistemicMode::Intrinsic => "intrinsic",
+            EpistemicMode::KnownUnknownBoundary => "known_unknown_boundary",
+        }
+    }
+}
+
+/// Rendered pre-existing memory state ready for system/pre-turn injection without RAG framing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IntrinsicPremise {
+    pub mode: EpistemicMode,
+    pub premise_text: String,
+    pub known_facts: Vec<String>,
+    pub unknown_boundary: Option<String>,
+}
+
+/// Strips structural / bi-temporal / Markdown markers (`[CURRENT ...]`, `(supersedes [PAST ...])`,
+/// `<|endoftext|>`, `根拠:`, list bullets) from a raw slot so it reads as an intrinsic premise.
+pub fn clean_premise_sentence(raw: &str) -> String {
+    let mut s = raw.replace("<|endoftext|>", " ").trim().to_string();
+    if let Some(sup_idx) = s.find(" (supersedes [PAST") {
+        s.truncate(sup_idx);
+        s = s.trim().to_string();
+    }
+    loop {
+        let before = s.as_str();
+        if let Some(rest) = before.strip_prefix("[CURRENT ") {
+            if let Some(close) = rest.find(']') {
+                s = rest[close + 1..].trim().to_string();
+                continue;
+            }
+        }
+        if let Some(rest) = before.strip_prefix("[PAST ") {
+            if let Some(close) = rest.find(']') {
+                s = rest[close + 1..].trim().to_string();
+                continue;
+            }
+        }
+        let mut stripped = false;
+        for tag in ["[CURRENT]", "[PAST]", "根拠:", "記憶:", "- ", "* ", "・"] {
+            if let Some(rest) = s.strip_prefix(tag) {
+                s = rest.trim().to_string();
+                stripped = true;
+                break;
+            }
+        }
+        if !stripped {
+            break;
+        }
+    }
+    if s.is_empty() {
+        return s;
+    }
+    let ends_punct = s.ends_with('。')
+        || s.ends_with('.')
+        || s.ends_with('！')
+        || s.ends_with('!')
+        || s.ends_with('？')
+        || s.ends_with('?');
+    if !ends_punct {
+        if contains_cjk_or_kana(&s) {
+            s.push('。');
+        } else {
+            s.push('.');
+        }
+    }
+    s
+}
+
+/// Joins cleaned premise sentences seamlessly (`""` after `。` in Japanese, `" "` in ASCII).
+pub fn join_premise_sentences(sentences: &[String]) -> String {
+    let mut out = String::new();
+    for sent in sentences {
+        let t = sent.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if !out.is_empty() && !out.ends_with('。') && !out.ends_with('！') && !out.ends_with('？') {
+            out.push(' ');
+        }
+        out.push_str(t);
+    }
+    out
+}
+
+fn filter_query_connected_slots(query: &str, slots: &[String]) -> Vec<String> {
+    let q_units = extract_content_units(query);
+    let q_phons = extract_phonetic_tokens(query);
+    let q_keys = crate::repack::extract_keys(query);
+    let q_low = query.to_ascii_lowercase();
+
+    let mut hop1_indices = Vec::new();
+    let mut bridges = Vec::new();
+
+    for (idx, sl) in slots.iter().enumerate() {
+        let sl_low = sl.to_ascii_lowercase();
+        let sl_phons = extract_phonetic_tokens(sl);
+        let direct_hit = q_units
+            .iter()
+            .any(|u| sl.contains(u.as_str()) || sl_low.contains(&u.to_ascii_lowercase()))
+            || (!q_phons.is_empty() && count_cross_script_phonetic_hits(&q_phons, &sl_phons) > 0)
+            || q_keys.iter().any(|k| k.len() >= 3 && sl_low.contains(&k.to_ascii_lowercase()));
+        if direct_hit {
+            hop1_indices.push(idx);
+            for b in extract_rhs_bridge_entities(sl, query) {
+                if !bridges.iter().any(|x: &String| x.eq_ignore_ascii_case(&b)) {
+                    bridges.push(b);
+                }
+            }
+        }
+    }
+
+    if hop1_indices.is_empty() {
+        return slots
+            .iter()
+            .take(4)
+            .map(|s| clean_premise_sentence(s))
+            .filter(|s| !s.is_empty())
+            .collect();
+    }
+
+    // Expand 2nd & 3rd hop bridge-connected slots among packed candidates
+    let mut keep: Vec<bool> = vec![false; slots.len()];
+    for &i in &hop1_indices {
+        keep[i] = true;
+    }
+    for _hop in 0..2 {
+        let mut next_bridges = Vec::new();
+        for (idx, sl) in slots.iter().enumerate() {
+            if keep[idx] {
+                continue;
+            }
+            let sl_low = sl.to_ascii_lowercase();
+            let hit_b = bridges.iter().any(|b| {
+                fact_lhs_mentions_entity(sl, b)
+                    || (b.len() >= 4 && sl_low.contains(&b.to_ascii_lowercase()))
+            });
+            if hit_b {
+                keep[idx] = true;
+                for nb in extract_rhs_bridge_entities(sl, query) {
+                    if !q_low.contains(&nb.to_ascii_lowercase())
+                        && !bridges.iter().any(|x| x.eq_ignore_ascii_case(&nb))
+                        && !next_bridges.iter().any(|x: &String| x.eq_ignore_ascii_case(&nb))
+                    {
+                        next_bridges.push(nb);
+                    }
+                }
+            }
+        }
+        if next_bridges.is_empty() {
+            break;
+        }
+        bridges.extend(next_bridges);
+    }
+
+    let mut cleaned = Vec::new();
+    for (idx, sl) in slots.iter().enumerate() {
+        if keep[idx] {
+            let c = clean_premise_sentence(sl);
+            if !c.is_empty() && !cleaned.contains(&c) {
+                cleaned.push(c);
+            }
+        }
+    }
+    cleaned
+}
+
+fn describe_unknown_boundary(query: &str, abstain_reason: Option<&str>) -> String {
+    let is_ja = contains_cjk_or_kana(query);
+    if abstain_reason == Some("missing_possessive_target_attribute") {
+        if is_ja {
+            let topic = extract_topic_prefix(query);
+            let head = topic.trim_end_matches(['は', 'が']).trim();
+            if let Some(no_idx) = head.rfind('の') {
+                let subj_x = head[..no_idx].trim();
+                let attr_y = head[no_idx + 'の'.len_utf8()..].trim();
+                if !subj_x.is_empty() && !attr_y.is_empty() {
+                    return format!("{subj_x}の{attr_y}に関する記憶は保持していない。");
+                }
+            }
+            return "質問された対象属性に関する記憶は保持していない。".to_string();
+        } else {
+            let ql = query.trim().trim_end_matches('?').to_ascii_lowercase();
+            if let Some(rest) = ql
+                .strip_prefix("what is the ")
+                .or_else(|| ql.strip_prefix("where is the "))
+            {
+                if let Some((attr_y, subj_x)) = rest.split_once(" of ") {
+                    return format!(
+                        "No memory is held regarding the {} of {}.",
+                        attr_y.trim(),
+                        subj_x.trim()
+                    );
+                }
+            }
+            return "No memory is held regarding that specific target attribute.".to_string();
+        }
+    }
+
+    // Interrogative missing-attribute boundary (price / time / phone)
+    let ql = query.to_ascii_lowercase();
+    if is_ja {
+        let topic = extract_topic_prefix(query);
+        let subj = topic.trim_end_matches(['は', 'が']).trim();
+        let attr_label = if query.contains("いくら")
+            || query.contains("何円")
+            || query.contains("値段")
+            || query.contains("料金")
+            || query.contains("費用")
+            || query.contains("コスト")
+        {
+            "価格・料金"
+        } else if query.contains("電話番号") {
+            "電話番号"
+        } else if query.contains("いつ")
+            || query.contains("何時")
+            || query.contains("何日")
+            || query.contains("有効期限")
+        {
+            "日時・期限"
+        } else {
+            "該当項目"
+        };
+        if !subj.is_empty() {
+            format!("{subj}の{attr_label}に関する記憶は保持していない。")
+        } else {
+            format!("{attr_label}に関する記憶は保持していない。")
+        }
+    } else {
+        let attr_en = if ql.contains("how much") || ql.contains("price") || ql.contains("cost") || ql.contains("fee") {
+            "price or cost"
+        } else if ql.contains("phone") || ql.contains("telephone") {
+            "phone number"
+        } else if ql.starts_with("when ") || ql.contains("what time") || ql.contains("expiration") {
+            "date or schedule"
+        } else {
+            "requested attribute"
+        };
+        format!("No memory is held regarding the {attr_en}.")
+    }
+}
+
+/// Renders retrieved `slots` + [` crate::pack::ConfidenceReport `] + [`PackReasoningResult`]
+/// into an unlabeled pre-existing world-state premise (`IntrinsicPremise`).
+pub fn render_intrinsic_premise(
+    query: &str,
+    slots: &[String],
+    confidence: &crate::pack::ConfidenceReport,
+    reasoning: &PackReasoningResult,
+) -> IntrinsicPremise {
+    if slots.is_empty() {
+        return IntrinsicPremise {
+            mode: EpistemicMode::Silent,
+            premise_text: String::new(),
+            known_facts: Vec::new(),
+            unknown_boundary: None,
+        };
+    }
+
+    let is_attr_boundary = matches!(
+        reasoning.abstain_reason,
+        Some("missing_possessive_target_attribute") | Some("missing_interrogative_attribute")
+    );
+
+    if is_attr_boundary {
+        let known_facts = filter_query_connected_slots(query, slots);
+        if known_facts.is_empty() {
+            return IntrinsicPremise {
+                mode: EpistemicMode::Silent,
+                premise_text: String::new(),
+                known_facts: Vec::new(),
+                unknown_boundary: None,
+            };
+        }
+        let boundary = describe_unknown_boundary(query, reasoning.abstain_reason);
+        let mut combined = known_facts.clone();
+        combined.push(boundary.clone());
+        let premise_text = join_premise_sentences(&combined);
+        return IntrinsicPremise {
+            mode: EpistemicMode::KnownUnknownBoundary,
+            premise_text,
+            known_facts,
+            unknown_boundary: Some(boundary),
+        };
+    }
+
+    if confidence.level == crate::pack::PackConfidence::Insufficient || reasoning.abstain {
+        return IntrinsicPremise {
+            mode: EpistemicMode::Silent,
+            premise_text: String::new(),
+            known_facts: Vec::new(),
+            unknown_boundary: None,
+        };
+    }
+
+    let mut known_facts = filter_query_connected_slots(query, slots);
+    if let Some(ref syn) = reasoning.best_synthesis {
+        let clean_syn = clean_premise_sentence(syn);
+        if !clean_syn.is_empty() && !known_facts.contains(&clean_syn) {
+            known_facts.push(clean_syn);
+        }
+    }
+    if known_facts.is_empty() {
+        return IntrinsicPremise {
+            mode: EpistemicMode::Silent,
+            premise_text: String::new(),
+            known_facts: Vec::new(),
+            unknown_boundary: None,
+        };
+    }
+
+    let premise_text = join_premise_sentences(&known_facts);
+    IntrinsicPremise {
+        mode: EpistemicMode::Intrinsic,
+        premise_text,
+        known_facts,
+        unknown_boundary: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2031,5 +2372,52 @@ mod tests {
         let other = make_seq(11.0, -4.0, 50, 1.4);
         let scores = compute_whitened_span_maxsim(&q, &[wrong, right, other]);
         assert!(scores[1] > scores[0] && scores[1] > scores[2]);
+    }
+
+    #[test]
+    fn l1_intrinsic_premise_handles_silent_intrinsic_and_known_unknown_boundary() {
+        let tok = crate::tokenizer::O200kTokenizer::new();
+
+        // 1. Unrelated query -> Silent (0 tokens, empty premise)
+        let unrelated_slots = vec!["バッチ処理ワーカーはクラスタ k8s-batch-east で動いている。".to_string()];
+        let unrelated_hits = vec![(0.5, tok.encode_text(&unrelated_slots[0]))];
+        let q_unrel = "美味しいパスタの茹で時間は何分ですか？";
+        let conf_unrel = crate::pack::assess_hit_confidence(&tok, q_unrel, &unrelated_hits);
+        let r_unrel = reason_over_pack(q_unrel, &unrelated_slots);
+        let p_unrel = render_intrinsic_premise(q_unrel, &unrelated_slots, &conf_unrel, &r_unrel);
+        assert_eq!(p_unrel.mode, EpistemicMode::Silent);
+        assert!(p_unrel.premise_text.is_empty());
+
+        // 2. Chained possessive U4 trap -> KnownUnknownBoundary (preserves 高橋 + 内線4512番, notes 自宅住所 missing)
+        let trap_slots = vec![
+            "決済APIの担当者は高橋である。".to_string(),
+            "高橋の内線番号は4512番である。".to_string(),
+            "博物館の入館料は8ドルである。".to_string(),
+        ];
+        let trap_hits: Vec<(f64, Vec<u32>)> = trap_slots
+            .iter()
+            .map(|s| (5.0, tok.encode_text(s)))
+            .collect();
+        let q_trap = "決済APIの担当者の自宅住所はどこですか？";
+        let conf_trap = crate::pack::assess_hit_confidence(&tok, q_trap, &trap_hits);
+        let r_trap = reason_over_pack(q_trap, &trap_slots);
+        let p_trap = render_intrinsic_premise(q_trap, &trap_slots, &conf_trap, &r_trap);
+        assert_eq!(p_trap.mode, EpistemicMode::KnownUnknownBoundary);
+        assert!(p_trap.premise_text.contains("高橋"));
+        assert!(p_trap.premise_text.contains("4512番"));
+        assert!(!p_trap.premise_text.contains("博物館"), "unrelated filler excluded: {}", p_trap.premise_text);
+        assert!(p_trap.unknown_boundary.as_deref().unwrap().contains("自宅住所"));
+
+        // 3. Transition-tagged slot -> stripped to clean unlabeled world-state prose
+        let tagged = vec![
+            "[CURRENT 2026-12-14] 本番環境は東京リージョンで稼働している。 (supersedes [PAST 2026-10-01] 本番環境は大阪リージョンで稼働している。)".to_string(),
+        ];
+        let hits_ok = vec![(6.0, tok.encode_text(&tagged[0]))];
+        let q_ok = "本番環境はどのリージョンですか？";
+        let conf_ok = crate::pack::assess_hit_confidence(&tok, q_ok, &hits_ok);
+        let r_ok = reason_over_pack(q_ok, &tagged);
+        let p_ok = render_intrinsic_premise(q_ok, &tagged, &conf_ok, &r_ok);
+        assert_eq!(p_ok.mode, EpistemicMode::Intrinsic);
+        assert_eq!(p_ok.premise_text, "本番環境は東京リージョンで稼働している。");
     }
 }

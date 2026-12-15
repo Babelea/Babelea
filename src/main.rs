@@ -5,7 +5,7 @@
 //! - `babelea export <input.bfacts|input.txt> <out.bpack> [--pack NAME]`
 //! - `babelea inspect <file.bpack>`
 //! - `babelea query-pack <file.bpack> <query> [--top-k N] [--budget N] [--facet NAME] [--tombstone FILE] [--dedup] [--multihop] [--reason] [--profile FILE] [--show-pack]`
-//! - `babelea serve <file.bpack> [--tombstone FILE] [--wal FILE] [--auto-compact N] [--mem-repo DIR]`
+//! - `babelea serve <file.bpack> [--tombstone FILE] [--wal FILE] [--auto-compact N] [--mem-repo DIR] [--mount [domain:]name=FILE]`
 //! - `babelea pipe <file.bpack> [--budget N] [--top-k N] [--bsrc FILE] [--gate] [--dedup] [--multihop] [--reason] [--emit-slots] [--profile FILE]`
 //! - `babelea sync <dir> <file.bpack> [--manifest FILE]`
 //! - `babelea tune <file.bpack> --queries <bench.jsonl> [--budget N] [--rounds R] [-o|--out tuning.json]`
@@ -383,6 +383,25 @@ fn query_pack<T: Tokenizer>(
     }
 }
 
+fn parse_mount_spec(spec: &str) -> (String, babelea::federated::PackDomain, String) {
+    use babelea::federated::PackDomain;
+    let Some((lhs, path)) = spec.split_once('=') else {
+        eprintln!("invalid --mount '{spec}' (expected [domain:]name=path.bpack)");
+        std::process::exit(2);
+    };
+    if let Some((dom_s, name)) = lhs.split_once(':') {
+        let dom = match dom_s.to_ascii_lowercase().as_str() {
+            "code" => PackDomain::Code,
+            "memory" | "mem" => PackDomain::Memory,
+            "knowledge" | "know" => PackDomain::Knowledge,
+            _ => PackDomain::General,
+        };
+        (name.to_string(), dom, path.to_string())
+    } else {
+        (lhs.to_string(), PackDomain::General, path.to_string())
+    }
+}
+
 fn serve_pack<T: Tokenizer>(
     tok: &T,
     pack_path: &str,
@@ -390,6 +409,7 @@ fn serve_pack<T: Tokenizer>(
     wal_path: Option<&str>,
     auto_compact: Option<usize>,
     mem_repo: Option<&str>,
+    peer_mounts: &[String],
 ) {
     let mut engine = OverlayEngine::open_with_wal(
         Path::new(pack_path),
@@ -406,6 +426,14 @@ fn serve_pack<T: Tokenizer>(
     }
     if let Some(mr) = mem_repo {
         engine.set_mem_repo(Path::new(mr).to_path_buf());
+    }
+    for mspec in peer_mounts {
+        let (mname, mdom, mpath) = parse_mount_spec(mspec);
+        let peer_eng = OverlayEngine::open(Path::new(&mpath), None).unwrap_or_else(|e| {
+            eprintln!("cannot open peer mount {mpath}: {e}");
+            std::process::exit(1);
+        });
+        engine.add_peer_mount(mname, mdom, peer_eng);
     }
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
@@ -941,7 +969,7 @@ fn usage() -> ! {
          babelea export <input.bfacts|input.txt> <out.bpack> [--pack NAME]\n  \
          babelea inspect <file.bpack>\n  \
          babelea query-pack <file.bpack> <query> [--top-k N] [--budget N] [--facet NAME] [--tombstone FILE] [--dedup] [--multihop] [--reason] [--profile FILE] [--show-pack]\n  \
-         babelea serve <file.bpack> [--tombstone FILE] [--wal FILE] [--auto-compact N] [--mem-repo DIR]\n  \
+         babelea serve <file.bpack> [--tombstone FILE] [--wal FILE] [--auto-compact N] [--mem-repo DIR] [--mount [domain:]name=FILE]\n  \
          babelea pipe <file.bpack> [--budget N] [--top-k N] [--bsrc FILE] [--gate] [--dedup] [--multihop] [--reason] [--emit-slots] [--profile FILE]\n  \
          babelea sync <dir> <file.bpack> [--manifest FILE]\n  \
          babelea tune <file.bpack> --queries <bench.jsonl> [--budget N] [--rounds R] [-o|--out tuning.json]\n  \
@@ -1097,6 +1125,7 @@ fn main() {
             let mut wal: Option<String> = None;
             let mut auto_compact: Option<usize> = None;
             let mut mem_repo: Option<String> = None;
+            let mut peer_mounts: Vec<String> = Vec::new();
             let mut i = 2;
             while i < args.len() {
                 if args[i] == "--tombstone" && i + 1 < args.len() {
@@ -1111,6 +1140,9 @@ fn main() {
                 } else if args[i] == "--mem-repo" && i + 1 < args.len() {
                     mem_repo = Some(args[i + 1].clone());
                     i += 2;
+                } else if args[i] == "--mount" && i + 1 < args.len() {
+                    peer_mounts.push(args[i + 1].clone());
+                    i += 2;
                 } else {
                     usage();
                 }
@@ -1123,6 +1155,7 @@ fn main() {
                     wal.as_deref(),
                     auto_compact,
                     mem_repo.as_deref(),
+                    &peer_mounts,
                 ),
                 None => {
                     eprintln!("warning: o200k_base failed to load; falling back to NaiveTokenizer");
@@ -1133,6 +1166,7 @@ fn main() {
                         wal.as_deref(),
                         auto_compact,
                         mem_repo.as_deref(),
+                        &peer_mounts,
                     );
                 }
             }

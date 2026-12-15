@@ -44,6 +44,112 @@ pub struct FederatedPack {
     pub total_tokens: usize,
 }
 
+/// Activation trace of one mounted `.bpack` shard during Multi-Wave Stigmergic Relay.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShardWaveActivation {
+    pub mount_name: String,
+    pub domain: PackDomain,
+    pub wave: usize,
+    pub top_score: f64,
+}
+
+/// Multi-wave cross-shard associative recall result produced by [`FederatedMount::pack_stigmergic`].
+#[derive(Clone, Debug)]
+pub struct StigmergicFederatedPack {
+    pub pack: FederatedPack,
+    pub waves_fired: usize,
+    pub activated_shards: Vec<ShardWaveActivation>,
+    pub blackboard_symbols: Vec<String>,
+    pub intrinsic_premise: String,
+}
+
+/// Extracts outgoing callees, structured identifiers, and RHS bridge entities from a recalled
+/// fact to post onto the Stigmergic Blackboard for downstream wave activation.
+pub fn extract_stigmergic_blackboard_symbols(fact_text: &str, query: &str) -> Vec<String> {
+    let q_low = query.to_ascii_lowercase();
+    let mut syms = Vec::new();
+    let mut push_sym = |s: String| {
+        let trimmed = s.trim_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '-');
+        if trimmed.chars().count() < 2 {
+            return;
+        }
+        let low = trimmed.to_ascii_lowercase();
+        if query.contains(trimmed)
+            || q_low.contains(&low)
+            || syms.iter().any(|x: &String| x.eq_ignore_ascii_case(trimmed))
+        {
+            return;
+        }
+        syms.push(trimmed.to_string());
+    };
+
+    // 1. Structured code/host identifiers (`handle_checkout`, `pay-gw-02`, `PoolConfig`, etc.)
+    for id in crate::repack::extract_anchor_identifiers(fact_text) {
+        push_sym(id);
+    }
+    // 2. Explicit call/dependency targets (`calls foo`, `-> bar`, `connects to baz`)
+    let low = fact_text.to_ascii_lowercase();
+    for marker in ["calls ", "connects to ", "implements ", "uses ", "-> "] {
+        let mut search_from = 0usize;
+        while let Some(pos) = low[search_from..].find(marker) {
+            let after = &fact_text[search_from + pos + marker.len()..];
+            for tok in after.split(|c: char| c.is_whitespace() || c == ',' || c == ';') {
+                let clean = tok.trim_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '-');
+                if clean.len() >= 3
+                    && !matches!(
+                        clean.to_ascii_lowercase().as_str(),
+                        "and" | "the" | "with" | "host" | "node" | "cluster" | "service"
+                    )
+                {
+                    push_sym(clean.to_string());
+                    break;
+                }
+            }
+            search_from += pos + marker.len();
+        }
+    }
+    // 3. Directional RHS bridge entities (Japanese & English)
+    for b in crate::reasoning::extract_rhs_bridge_entities(fact_text, query) {
+        push_sym(b);
+    }
+    syms
+}
+
+/// Checks whether a candidate fact in Wave `w >= 2` defines, is anchored on, or directly binds
+/// a Blackboard symbol posted by the preceding wave.
+pub fn fact_resonates_with_blackboard_symbol(fact_text: &str, sym: &str) -> bool {
+    if crate::reasoning::fact_lhs_mentions_entity(fact_text, sym) {
+        return true;
+    }
+    let low = fact_text.to_ascii_lowercase();
+    let sym_low = sym.to_ascii_lowercase();
+    for pat in [
+        format!("fn {sym_low}"),
+        format!("def {sym_low}"),
+        format!("class {sym_low}"),
+        format!("struct {sym_low}"),
+        format!("{sym_low} calls "),
+        format!("{sym_low} defined in"),
+        format!("{sym_low} connects "),
+        format!("{sym_low} runs "),
+        format!("{sym_low} has "),
+    ] {
+        if low.contains(&pat) {
+            return true;
+        }
+    }
+    let is_structured = sym.contains('_')
+        || sym.contains('-')
+        || sym
+            .chars()
+            .zip(sym.chars().skip(1))
+            .any(|(a, b)| a.is_ascii_lowercase() && b.is_ascii_uppercase());
+    if is_structured && sym.len() >= 4 && low.contains(&sym_low) {
+        return true;
+    }
+    false
+}
+
 #[derive(Clone, Copy)]
 struct ErasedTokenizer(*const (dyn Tokenizer + Sync));
 
@@ -594,6 +700,243 @@ impl FederatedMount {
             DEFAULT_DEDUP_THRESHOLD,
         )
     }
+
+    /// Multi-Wave Stigmergic Blackboard Search (`Wave 1 -> Blackboard -> Wave 2 -> Wave 3+`):
+    /// relays symbols, callees, and RHS entities recalled from one `.bpack` shard (e.g. `Memory`)
+    /// across all other mounted `.bpack` shards (e.g. `Code`, `Knowledge`) in parallel.
+    pub fn search_stigmergic<T: Tokenizer + Sync>(
+        &self,
+        tokenizer: &T,
+        query: &str,
+        anchors: &[String],
+        top_k: usize,
+        max_waves: usize,
+    ) -> (
+        Vec<FederatedHit>,
+        usize,
+        Vec<ShardWaveActivation>,
+        Vec<String>,
+    ) {
+        if top_k == 0 || self.mounts.is_empty() || query.trim().is_empty() {
+            return (Vec::new(), 0, Vec::new(), Vec::new());
+        }
+        let total_waves = max_waves.clamp(1, 5);
+        let q_units = crate::reasoning::extract_content_units(query);
+        let q_phons = crate::reasoning::extract_phonetic_tokens(query);
+        let mut wave1_all = self.search(tokenizer, query, anchors, top_k.max(24));
+        if wave1_all.is_empty() {
+            return (Vec::new(), 0, Vec::new(), Vec::new());
+        }
+        for fh in &mut wave1_all {
+            let dec = tokenizer.decode(&fh.tokens);
+            let dec_low = dec.to_ascii_lowercase();
+            let unit_hits = q_units
+                .iter()
+                .filter(|u| dec.contains(u.as_str()) || dec_low.contains(&u.to_ascii_lowercase()))
+                .count();
+            let phon_hits = if q_phons.is_empty() {
+                0
+            } else {
+                crate::reasoning::count_cross_script_phonetic_hits(
+                    &q_phons,
+                    &crate::reasoning::extract_phonetic_tokens(&dec),
+                )
+            };
+            fh.routed_score += (unit_hits as f64) * 2.5 + (phon_hits as f64) * 2.5;
+        }
+        wave1_all.sort_by(|a, b| {
+            b.routed_score
+                .partial_cmp(&a.routed_score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        let top_w1 = wave1_all[0].routed_score;
+        let mut seen_keys: HashSet<(String, FactId)> = HashSet::new();
+        let mut activated_shards: Vec<ShardWaveActivation> = Vec::new();
+        let mut coalition: Vec<FederatedHit> = Vec::new();
+        let mut frontier: Vec<(FederatedHit, String)> = Vec::new();
+
+        for fh in &wave1_all {
+            if frontier.len() < 6 && fh.routed_score >= top_w1 * 0.45 {
+                seen_keys.insert((fh.mount_name.clone(), fh.hit.fact_id));
+                let decoded = tokenizer.decode(&fh.tokens);
+                if !activated_shards
+                    .iter()
+                    .any(|a| a.mount_name == fh.mount_name && a.wave == 1)
+                {
+                    activated_shards.push(ShardWaveActivation {
+                        mount_name: fh.mount_name.clone(),
+                        domain: fh.domain,
+                        wave: 1,
+                        top_score: fh.routed_score,
+                    });
+                }
+                coalition.push(fh.clone());
+                frontier.push((fh.clone(), decoded));
+            }
+        }
+
+        let mut blackboard: Vec<String> = Vec::new();
+        let mut waves_fired = 1usize;
+
+        for wave in 2..=total_waves {
+            if frontier.is_empty() {
+                break;
+            }
+            let mut wave_syms: Vec<String> = Vec::new();
+            for (_, text) in &frontier {
+                for sym in extract_stigmergic_blackboard_symbols(text, query) {
+                    if wave_syms.len() < 6
+                        && !blackboard.iter().any(|b| b.eq_ignore_ascii_case(&sym))
+                    {
+                        blackboard.push(sym.clone());
+                        wave_syms.push(sym);
+                    }
+                }
+            }
+            if wave_syms.is_empty() {
+                break;
+            }
+
+            let relay_query = wave_syms.join(" ");
+            let wave_cands = self.search(tokenizer, &relay_query, &wave_syms, top_k.max(16));
+            let primary_mount = frontier
+                .first()
+                .map(|(f, _)| f.mount_name.as_str())
+                .unwrap_or("");
+            let wave_decay = 0.88_f64.powi((wave - 1) as i32);
+
+            let mut next_frontier: Vec<(FederatedHit, String)> = Vec::new();
+            for mut fh in wave_cands {
+                if seen_keys.contains(&(fh.mount_name.clone(), fh.hit.fact_id)) {
+                    continue;
+                }
+                let decoded = tokenizer.decode(&fh.tokens);
+                let resonates = wave_syms
+                    .iter()
+                    .any(|sym| fact_resonates_with_blackboard_symbol(&decoded, sym));
+                if !resonates {
+                    continue;
+                }
+                seen_keys.insert((fh.mount_name.clone(), fh.hit.fact_id));
+                let cross_bonus = if fh.mount_name != primary_mount {
+                    1.18
+                } else {
+                    1.00
+                };
+                fh.routed_score = (top_w1 * wave_decay * cross_bonus).max(fh.routed_score * 0.80);
+                next_frontier.push((fh, decoded));
+            }
+
+            if next_frontier.is_empty() {
+                break;
+            }
+            waves_fired = wave;
+            next_frontier.sort_by(|a, b| {
+                b.0.routed_score
+                    .partial_cmp(&a.0.routed_score)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            next_frontier.truncate(6);
+
+            for (fh, _) in &next_frontier {
+                if !activated_shards
+                    .iter()
+                    .any(|a| a.mount_name == fh.mount_name && a.wave == wave)
+                {
+                    activated_shards.push(ShardWaveActivation {
+                        mount_name: fh.mount_name.clone(),
+                        domain: fh.domain,
+                        wave,
+                        top_score: fh.routed_score,
+                    });
+                }
+                coalition.push(fh.clone());
+            }
+            frontier = next_frontier;
+        }
+
+        // Fill any remaining tail capacity from Wave-1 hits not yet in coalition.
+        for fh in wave1_all {
+            if coalition.len() >= top_k {
+                break;
+            }
+            if seen_keys.insert((fh.mount_name.clone(), fh.hit.fact_id)) {
+                coalition.push(fh);
+            }
+        }
+        coalition.sort_by(|a, b| {
+            b.routed_score
+                .partial_cmp(&a.routed_score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.mount_name.cmp(&b.mount_name))
+                .then_with(|| a.hit.fact_id.cmp(&b.hit.fact_id))
+        });
+        coalition.truncate(top_k);
+        (coalition, waves_fired, activated_shards, blackboard)
+    }
+
+    /// Multi-Wave Stigmergic Blackboard Pack under an exact token budget with conflict-safe
+    /// deduplication and unlabeled intrinsic premise rendering.
+    pub fn pack_stigmergic<T: Tokenizer + Sync>(
+        &self,
+        tokenizer: &T,
+        query: &str,
+        anchors: &[String],
+        budget_tokens: usize,
+        top_k: usize,
+        max_waves: usize,
+    ) -> StigmergicFederatedPack {
+        let (hits, waves_fired, activated_shards, blackboard_symbols) =
+            self.search_stigmergic(tokenizer, query, anchors, top_k, max_waves);
+        let delim = tokenizer.delimiter();
+        let mut selected = Vec::new();
+        let mut out_tokens = Vec::new();
+        let mut seen_tokens: HashSet<Vec<TokenId>> = HashSet::new();
+        let mut dedup_pool: Vec<DedupSignature> = Vec::new();
+        let mut premise_sents: Vec<String> = Vec::new();
+
+        for fh in hits {
+            if fh.tokens.is_empty() || !seen_tokens.insert(fh.tokens.clone()) {
+                continue;
+            }
+            let delim_cost = if selected.is_empty() { 0 } else { 1 };
+            if out_tokens.len() + delim_cost + fh.tokens.len() > budget_tokens {
+                continue;
+            }
+            let decoded = tokenizer.decode(&fh.tokens);
+            let sig = DedupSignature::from_text(&decoded);
+            if sig.is_near_duplicate_of(&dedup_pool, DEFAULT_DEDUP_THRESHOLD) {
+                continue;
+            }
+            dedup_pool.push(sig);
+            if delim_cost == 1 {
+                out_tokens.push(delim);
+            }
+            out_tokens.extend_from_slice(&fh.tokens);
+            let clean = crate::reasoning::clean_premise_sentence(&decoded);
+            if !clean.is_empty() && !premise_sents.contains(&clean) {
+                premise_sents.push(clean);
+            }
+            selected.push(fh);
+        }
+
+        let text = tokenizer.decode(&out_tokens);
+        let total_tokens = out_tokens.len();
+        let intrinsic_premise = crate::reasoning::join_premise_sentences(&premise_sents);
+        StigmergicFederatedPack {
+            pack: FederatedPack {
+                hits: selected,
+                tokens: out_tokens,
+                text,
+                total_tokens,
+            },
+            waves_fired,
+            activated_shards,
+            blackboard_symbols,
+            intrinsic_premise,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -703,5 +1046,73 @@ mod tests {
                 });
             }
         });
+    }
+
+    #[test]
+    fn multi_wave_stigmergic_blackboard_relays_memory_to_code_to_knowledge() {
+        let tok = O200kTokenizer::new();
+        let mut fed = FederatedMount::new();
+        fed.mount(
+            "incidents",
+            PackDomain::Memory,
+            make_engine(
+                &tok,
+                "incidents",
+                &["昨日の決済障害で handle_checkout がタイムアウトした。"],
+            ),
+        );
+        fed.mount(
+            "code_ast",
+            PackDomain::Code,
+            make_engine(
+                &tok,
+                "code_ast",
+                &[
+                    "fn handle_checkout calls charge_stripe_gateway and write_receipt.",
+                    "fn render_footer formats copyright text.",
+                ],
+            ),
+        );
+        fed.mount(
+            "infra_ops",
+            PackDomain::Knowledge,
+            make_engine(
+                &tok,
+                "infra_ops",
+                &[
+                    "charge_stripe_gateway routes outbound traffic to pay-gw-02 with a 3000ms deadline.",
+                    "mail-relay-01 runs in eu-west-1.",
+                ],
+            ),
+        );
+
+        let flat = fed.pack_dedup_default(&tok, "昨日の決済障害のルーティング先と制限時間は？", &[], 200, 12);
+        assert!(
+            !flat.text.contains("pay-gw-02"),
+            "1-wave flat unexpectedly reached wave 3: {}",
+            flat.text
+        );
+
+        let stig = fed.pack_stigmergic(&tok, "昨日の決済障害のルーティング先と制限時間は？", &[], 200, 12, 3);
+        assert_eq!(
+            stig.waves_fired, 3,
+            "expected 3 waves, got: {:?}",
+            stig.activated_shards
+        );
+        assert!(stig.blackboard_symbols.iter().any(|s| s == "handle_checkout"));
+        assert!(stig
+            .blackboard_symbols
+            .iter()
+            .any(|s| s == "charge_stripe_gateway"));
+        assert!(
+            stig.intrinsic_premise.contains("pay-gw-02"),
+            "premise: {}",
+            stig.intrinsic_premise
+        );
+        assert!(
+            stig.intrinsic_premise.contains("3000ms"),
+            "premise: {}",
+            stig.intrinsic_premise
+        );
     }
 }

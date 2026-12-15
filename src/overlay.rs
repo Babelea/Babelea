@@ -88,6 +88,74 @@ pub struct OverlayStats {
     pub memory_turns: usize,
 }
 
+/// Per-session monotonic resident KV & pre-conscious recall state (L1 + L2 + L3).
+#[derive(Clone, Debug)]
+pub struct OverlaySessionState {
+    pub resident_anchors: Vec<(FactId, Vec<TokenId>)>,
+    pub max_resident_anchors: usize,
+    pub promotion_hits: usize,
+    pub recency_decay: f64,
+    pub seen_counts: HashMap<FactId, usize>,
+    pub emitted_facts: HashSet<FactId>,
+    pub seen_triggers: HashSet<String>,
+    pub last_prefix_tokens: Vec<TokenId>,
+}
+
+impl Default for OverlaySessionState {
+    fn default() -> Self {
+        Self {
+            resident_anchors: Vec::new(),
+            max_resident_anchors: 12,
+            promotion_hits: 2,
+            recency_decay: 0.65,
+            seen_counts: HashMap::new(),
+            emitted_facts: HashSet::new(),
+            seen_triggers: HashSet::new(),
+            last_prefix_tokens: Vec::new(),
+        }
+    }
+}
+
+/// Output of one stateful session turn (`OverlayEngine::session_turn`, L1 + L2).
+#[derive(Clone, Debug)]
+pub struct OverlaySessionTurnResult {
+    pub session_id: String,
+    pub premise: crate::reasoning::IntrinsicPremise,
+    pub resident_prefix_tokens: Vec<TokenId>,
+    pub resident_prefix_text: String,
+    pub fleeting_tail_tokens: Vec<TokenId>,
+    pub fleeting_tail_text: String,
+    pub shared_prefix_tokens: usize,
+    pub prefix_reused: bool,
+    pub best_synthesis: Option<String>,
+    pub elapsed_us: u128,
+}
+
+/// Output of sub-conscious stream / thought delta repack (`OverlayEngine::preconscious_delta_repack`, L3).
+#[derive(Clone, Debug)]
+pub struct PreconsciousDeltaResult {
+    pub session_id: String,
+    pub triggered: bool,
+    pub novel_triggers: Vec<String>,
+    pub delta_premise: String,
+    pub delta_slots: Vec<String>,
+    pub delta_tokens: usize,
+    pub resident_prefix_tokens: usize,
+    pub elapsed_us: u128,
+}
+
+/// Output of multi-wave Stigmergic Blackboard recall over [`OverlayEngine`] + optional peer shards.
+#[derive(Clone, Debug)]
+pub struct OverlayStigmergyResult {
+    pub waves_fired: usize,
+    pub activated_shards: Vec<(String, usize, f64)>,
+    pub blackboard_symbols: Vec<String>,
+    pub intrinsic_premise: String,
+    pub slots: Vec<String>,
+    pub total_tokens: usize,
+    pub elapsed_us: u128,
+}
+
 /// Two-layer LSM-style retrieval, WAL persistence, and unified episodic memory engine.
 pub struct OverlayEngine {
     base: Bpack,
@@ -103,6 +171,8 @@ pub struct OverlayEngine {
     next_delta_salt: u64,
     pending_compaction: Option<PendingCompaction>,
     phonetic_index: std::sync::OnceLock<crate::reasoning::PhoneticBpackIndex>,
+    sessions: HashMap<String, OverlaySessionState>,
+    peer_mounts: Vec<(String, crate::federated::PackDomain, OverlayEngine)>,
 }
 
 struct PendingCompaction {
@@ -143,6 +213,8 @@ impl OverlayEngine {
             next_delta_salt: 1,
             pending_compaction: None,
             phonetic_index: std::sync::OnceLock::new(),
+            sessions: HashMap::new(),
+            peer_mounts: Vec::new(),
         })
     }
 
@@ -191,6 +263,8 @@ impl OverlayEngine {
             next_delta_salt: 1,
             pending_compaction: None,
             phonetic_index: std::sync::OnceLock::new(),
+            sessions: HashMap::new(),
+            peer_mounts: Vec::new(),
         }
     }
 
@@ -214,6 +288,27 @@ impl OverlayEngine {
     /// Returns the attached default Neveremem repository directory, if configured.
     pub fn mem_repo(&self) -> Option<&Path> {
         self.mem_repo_path.as_deref()
+    }
+
+    /// Attach a secondary `.bpack` shard for cross-shard Multi-Wave Stigmergic Blackboard recall.
+    pub fn add_peer_mount(
+        &mut self,
+        name: impl Into<String>,
+        domain: crate::federated::PackDomain,
+        engine: OverlayEngine,
+    ) {
+        self.peer_mounts.push((name.into(), domain, engine));
+    }
+
+    /// Returns `true` if `fact_id` is currently live in `delta_store` or non-tombstoned `base`.
+    pub fn is_fact_alive(&self, fact_id: FactId) -> bool {
+        if self.delta_store.get(fact_id).is_some() {
+            return true;
+        }
+        if let Some(dense_id) = self.find_base_dense_id(fact_id) {
+            return !self.tombstone.is_dead(dense_id);
+        }
+        false
     }
 
     pub fn tombstone(&self) -> &Tombstone {
@@ -1585,6 +1680,685 @@ impl OverlayEngine {
             let _ = std::fs::write(wp, BWAL_MAGIC);
         }
         Ok(Some(self.stats()))
+    }
+}
+
+impl OverlayEngine {
+    // ========================================================================
+    // L1 + L2 + L3 + Stigmergy: Pre-Existing Cognitive State Operations
+    // ========================================================================
+
+    /// Explicitly pin a live `FactId` into `session_id`'s monotonic append-only resident KV prefix.
+    pub fn pin_session_anchor(&mut self, session_id: &str, fact_id: FactId) -> bool {
+        let toks = if let Some(f) = self.delta_store.get(fact_id) {
+            f.block.tokens.clone()
+        } else if let Some(d) = self.find_base_dense_id(fact_id) {
+            if self.tombstone.is_dead(d) {
+                return false;
+            }
+            self.base.fact_tokens(d)
+        } else {
+            return false;
+        };
+        if toks.is_empty() {
+            return false;
+        }
+        let sess = self.sessions.entry(session_id.to_string()).or_default();
+        if !sess.resident_anchors.iter().any(|(id, _)| *id == fact_id)
+            && sess.resident_anchors.len() < sess.max_resident_anchors
+        {
+            sess.resident_anchors.push((fact_id, toks));
+            sess.emitted_facts.insert(fact_id);
+            return true;
+        }
+        false
+    }
+
+    /// Execute one stateful session turn combining:
+    /// - **L2 Monotonic Append-Only Resident KV Prefix** (never drops active anchors across topic switches),
+    /// - **L1 Unlabeled Epistemic World-State Premise & `U4` Known-Unknown Boundary** (zero meta-tags,
+    ///   0 tokens on unrelated queries when no resident anchors exist, explicit boundary on missing attributes).
+    pub fn session_turn<T: Tokenizer>(
+        &mut self,
+        tokenizer: &T,
+        session_id: &str,
+        query: &str,
+        budget_tokens: usize,
+        resident_ratio: f64,
+        top_k: usize,
+    ) -> OverlaySessionTurnResult {
+        let t0 = Instant::now();
+        let delim = tokenizer.delimiter();
+        let ratio = resident_ratio.clamp(0.10, 0.85);
+        let resident_cap = ((budget_tokens as f64) * ratio).round() as usize;
+
+        let alive_anchors: Vec<(FactId, Vec<TokenId>)> = {
+            let existing = self
+                .sessions
+                .get(session_id)
+                .map(|s| s.resident_anchors.clone())
+                .unwrap_or_default();
+            existing
+                .into_iter()
+                .filter(|(fid, _)| self.is_fact_alive(*fid))
+                .collect()
+        };
+
+        let mut kept_anchors = Vec::new();
+        let mut resident_prefix_tokens = Vec::new();
+        let mut resident_sents = Vec::new();
+        for (fid, toks) in alive_anchors {
+            let dc = if resident_prefix_tokens.is_empty() { 0 } else { 1 };
+            if resident_prefix_tokens.len() + dc + toks.len()
+                <= resident_cap.max(toks.len()).min(budget_tokens)
+            {
+                if dc == 1 {
+                    resident_prefix_tokens.push(delim);
+                }
+                let clean = crate::reasoning::clean_premise_sentence(&tokenizer.decode(&toks));
+                if !clean.is_empty() {
+                    resident_sents.push(clean);
+                }
+                resident_prefix_tokens.extend_from_slice(&toks);
+                kept_anchors.push((fid, toks));
+            }
+        }
+        let anchor_ids: HashSet<FactId> = kept_anchors.iter().map(|(id, _)| *id).collect();
+        let resident_prefix_text = crate::reasoning::join_premise_sentences(&resident_sents);
+
+        let (raw_hits, stats) = self.search_multihop(tokenizer, query, &[], None, top_k.max(16));
+        let (seen_snapshot, recency_decay, last_prefix_snapshot, max_anchors, promotion_hits) = {
+            let sess = self.sessions.entry(session_id.to_string()).or_default();
+            sess.resident_anchors = kept_anchors.clone();
+            (
+                sess.seen_counts.clone(),
+                sess.recency_decay,
+                sess.last_prefix_tokens.clone(),
+                sess.max_resident_anchors,
+                sess.promotion_hits,
+            )
+        };
+
+        let mut tail_candidates: Vec<OverlayHit> = raw_hits
+            .iter()
+            .filter(|h| !anchor_ids.contains(&h.fact_id))
+            .map(|h| {
+                let seen = seen_snapshot.get(&h.fact_id).copied().unwrap_or(0);
+                let mut adj = h.clone();
+                adj.score *= recency_decay.powi(seen.min(8) as i32);
+                adj
+            })
+            .collect();
+        tail_candidates.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.fact_id.cmp(&b.fact_id))
+        });
+
+        let delim_between = if resident_prefix_tokens.is_empty() { 0 } else { 1 };
+        let tail_budget = budget_tokens.saturating_sub(resident_prefix_tokens.len() + delim_between);
+        let tail_packed = self.pack_hits_dedup(
+            tokenizer,
+            &tail_candidates,
+            tail_budget,
+            0.0,
+            crate::text_norm::DEFAULT_DEDUP_THRESHOLD,
+            stats,
+        );
+
+        let mut eval_scored: Vec<(f64, Vec<TokenId>)> = Vec::new();
+        for h in &raw_hits {
+            if anchor_ids.contains(&h.fact_id) {
+                eval_scored.push((h.score, self.hit_tokens(h)));
+            }
+        }
+        for h in &tail_packed.hits {
+            eval_scored.push((h.score, self.hit_tokens(h)));
+        }
+        let conf = crate::pack::assess_hit_confidence(tokenizer, query, &eval_scored);
+        let mut all_slots = resident_sents.clone();
+        for ts in crate::serialize::split_pack_tokens_into_slots(tokenizer, &tail_packed.tokens) {
+            if !all_slots.contains(&ts) {
+                all_slots.push(ts);
+            }
+        }
+        let reasoning = crate::reasoning::reason_over_pack(query, &all_slots);
+        let turn_premise =
+            crate::reasoning::render_intrinsic_premise(query, &all_slots, &conf, &reasoning);
+
+        let (fleeting_tail_tokens, fleeting_tail_text) = match turn_premise.mode {
+            crate::reasoning::EpistemicMode::Silent => (Vec::new(), String::new()),
+            crate::reasoning::EpistemicMode::KnownUnknownBoundary => {
+                let tail_sents: Vec<String> = turn_premise
+                    .known_facts
+                    .iter()
+                    .filter(|s| !resident_sents.contains(s))
+                    .cloned()
+                    .chain(turn_premise.unknown_boundary.clone())
+                    .collect();
+                let txt = crate::reasoning::join_premise_sentences(&tail_sents);
+                let toks = if txt.is_empty() {
+                    Vec::new()
+                } else {
+                    tokenizer.encode_text(&txt)
+                };
+                (toks, txt)
+            }
+            crate::reasoning::EpistemicMode::Intrinsic => {
+                let tail_sents: Vec<String> = turn_premise
+                    .known_facts
+                    .iter()
+                    .filter(|s| !resident_sents.contains(s))
+                    .cloned()
+                    .collect();
+                let txt = crate::reasoning::join_premise_sentences(&tail_sents);
+                let toks = if txt.is_empty() {
+                    Vec::new()
+                } else {
+                    tokenizer.encode_text(&txt)
+                };
+                (toks, txt)
+            }
+        };
+
+        let shared_prefix_tokens = last_prefix_snapshot
+            .iter()
+            .zip(resident_prefix_tokens.iter())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let prefix_reused = !last_prefix_snapshot.is_empty()
+            && resident_prefix_tokens.starts_with(&last_prefix_snapshot);
+
+        let tail_resolved: Vec<(FactId, Vec<TokenId>, String)> = tail_packed
+            .hits
+            .iter()
+            .map(|h| {
+                let ht = self.hit_tokens(h);
+                let ch = crate::reasoning::clean_premise_sentence(&tokenizer.decode(&ht));
+                (h.fact_id, ht, ch)
+            })
+            .collect();
+        {
+            let sess = self.sessions.entry(session_id.to_string()).or_default();
+            sess.last_prefix_tokens = resident_prefix_tokens.clone();
+            for k in crate::repack::extract_keys(query) {
+                sess.seen_triggers.insert(k.to_ascii_lowercase());
+            }
+            for u in crate::reasoning::extract_content_units(query) {
+                sess.seen_triggers.insert(u.to_ascii_lowercase());
+            }
+            if turn_premise.mode == crate::reasoning::EpistemicMode::Intrinsic {
+                let mut proj_len = resident_prefix_tokens.len();
+                for (fid, h_toks, clean_h) in tail_resolved {
+                    if !turn_premise.known_facts.contains(&clean_h) {
+                        continue;
+                    }
+                    sess.emitted_facts.insert(fid);
+                    let cnt = sess.seen_counts.entry(fid).or_insert(0);
+                    *cnt += 1;
+                    if *cnt >= promotion_hits
+                        && sess.resident_anchors.len() < max_anchors
+                        && !sess.resident_anchors.iter().any(|(id, _)| *id == fid)
+                    {
+                        let dc = if proj_len == 0 { 0 } else { 1 };
+                        if proj_len + dc + h_toks.len() <= resident_cap {
+                            proj_len += dc + h_toks.len();
+                            sess.resident_anchors.push((fid, h_toks));
+                        }
+                    }
+                }
+            }
+        }
+
+        let full_premise_text = if resident_prefix_text.is_empty() {
+            fleeting_tail_text.clone()
+        } else if fleeting_tail_text.is_empty() {
+            resident_prefix_text.clone()
+        } else {
+            crate::reasoning::join_premise_sentences(&[
+                resident_prefix_text.clone(),
+                fleeting_tail_text.clone(),
+            ])
+        };
+        let final_premise = crate::reasoning::IntrinsicPremise {
+            mode: turn_premise.mode,
+            premise_text: full_premise_text,
+            known_facts: turn_premise.known_facts,
+            unknown_boundary: turn_premise.unknown_boundary,
+        };
+        let best_synthesis = if turn_premise.mode == crate::reasoning::EpistemicMode::Intrinsic {
+            reasoning.best_synthesis
+        } else {
+            None
+        };
+
+        OverlaySessionTurnResult {
+            session_id: session_id.to_string(),
+            premise: final_premise,
+            resident_prefix_tokens,
+            resident_prefix_text,
+            fleeting_tail_tokens,
+            fleeting_tail_text,
+            shared_prefix_tokens,
+            prefix_reused,
+            best_synthesis,
+            elapsed_us: t0.elapsed().as_micros(),
+        }
+    }
+
+    /// L3 Sub-Conscious Stream / Thought Delta Repack:
+    /// inspects live user keystrokes or mid-generation `<think>` / code tokens, extracts
+    /// **only newly appeared identifiers & entities** not yet processed in `session_id`,
+    /// runs 2–3 hop + cross-script recall, and returns **only unseen delta facts** as
+    /// unlabeled intrinsic prose.
+    pub fn preconscious_delta_repack<T: Tokenizer>(
+        &mut self,
+        tokenizer: &T,
+        session_id: &str,
+        stream_text: &str,
+        task_context: Option<&str>,
+        budget_tokens: usize,
+        top_k: usize,
+    ) -> PreconsciousDeltaResult {
+        let t0 = Instant::now();
+        let resident_len = self
+            .sessions
+            .get(session_id)
+            .map(|s| s.last_prefix_tokens.len())
+            .unwrap_or(0);
+        if stream_text.trim().is_empty() || budget_tokens == 0 {
+            return PreconsciousDeltaResult {
+                session_id: session_id.to_string(),
+                triggered: false,
+                novel_triggers: Vec::new(),
+                delta_premise: String::new(),
+                delta_slots: Vec::new(),
+                delta_tokens: 0,
+                resident_prefix_tokens: resident_len,
+                elapsed_us: t0.elapsed().as_micros(),
+            };
+        }
+
+        let mut candidate_triggers: Vec<String> = Vec::new();
+        for id in crate::repack::extract_anchor_identifiers(stream_text) {
+            if !candidate_triggers.contains(&id) {
+                candidate_triggers.push(id);
+            }
+        }
+        for k in crate::repack::extract_keys(stream_text) {
+            if k.len() >= 4 && !candidate_triggers.iter().any(|x| x.eq_ignore_ascii_case(&k)) {
+                candidate_triggers.push(k);
+            }
+        }
+        for u in crate::reasoning::extract_content_units(stream_text) {
+            if u.chars().count() >= 2
+                && !candidate_triggers.iter().any(|x| x.eq_ignore_ascii_case(&u))
+            {
+                candidate_triggers.push(u);
+            }
+        }
+
+        let (novel_triggers, already_emitted): (Vec<String>, HashSet<FactId>) = {
+            let sess = self.sessions.entry(session_id.to_string()).or_default();
+            let mut novel = Vec::new();
+            for tr in candidate_triggers {
+                let key = tr.to_ascii_lowercase();
+                if sess.seen_triggers.insert(key) {
+                    novel.push(tr);
+                }
+            }
+            let mut emitted = sess.emitted_facts.clone();
+            for (aid, _) in &sess.resident_anchors {
+                emitted.insert(*aid);
+            }
+            (novel, emitted)
+        };
+
+        if novel_triggers.is_empty() {
+            return PreconsciousDeltaResult {
+                session_id: session_id.to_string(),
+                triggered: false,
+                novel_triggers,
+                delta_premise: String::new(),
+                delta_slots: Vec::new(),
+                delta_tokens: 0,
+                resident_prefix_tokens: resident_len,
+                elapsed_us: t0.elapsed().as_micros(),
+            };
+        }
+
+        let mut delta_q = novel_triggers.join(" ");
+        if let Some(ctx) = task_context {
+            if !ctx.trim().is_empty() {
+                delta_q.push(' ');
+                delta_q.push_str(ctx.trim());
+            }
+        }
+        let anchors = crate::repack::extract_anchor_identifiers(stream_text);
+        let (hits, _) = self.search_multihop(tokenizer, &delta_q, &anchors, None, top_k.max(16));
+
+        let novel_phons: Vec<crate::reasoning::PhoneticToken> = novel_triggers
+            .iter()
+            .flat_map(|t| crate::reasoning::extract_phonetic_tokens(t))
+            .collect();
+
+        let mut unseen_decoded: Vec<(OverlayHit, Vec<TokenId>, String)> = Vec::new();
+        for h in hits {
+            if already_emitted.contains(&h.fact_id) {
+                continue;
+            }
+            let toks = self.hit_tokens(&h);
+            if toks.is_empty() {
+                continue;
+            }
+            let dec = tokenizer.decode(&toks);
+            unseen_decoded.push((h, toks, dec));
+        }
+
+        let mut active_bridges: Vec<String> = Vec::new();
+        let mut keep = vec![false; unseen_decoded.len()];
+        for (i, (_, _, dec)) in unseen_decoded.iter().enumerate() {
+            let dec_low = dec.to_ascii_lowercase();
+            let dec_ph = crate::reasoning::extract_phonetic_tokens(dec);
+            let direct = novel_triggers
+                .iter()
+                .any(|nt| dec.contains(nt.as_str()) || dec_low.contains(&nt.to_ascii_lowercase()))
+                || (!novel_phons.is_empty()
+                    && crate::reasoning::count_cross_script_phonetic_hits(&novel_phons, &dec_ph)
+                        > 0);
+            if direct {
+                keep[i] = true;
+                for b in crate::reasoning::extract_rhs_bridge_entities(dec, &delta_q) {
+                    if !active_bridges.iter().any(|x| x.eq_ignore_ascii_case(&b)) {
+                        active_bridges.push(b);
+                    }
+                }
+            }
+        }
+        for _hop in 0..2 {
+            let mut next_b = Vec::new();
+            for (i, (_, _, dec)) in unseen_decoded.iter().enumerate() {
+                if keep[i] {
+                    continue;
+                }
+                if active_bridges
+                    .iter()
+                    .any(|b| crate::reasoning::fact_lhs_mentions_entity(dec, b))
+                {
+                    keep[i] = true;
+                    for nb in crate::reasoning::extract_rhs_bridge_entities(dec, &delta_q) {
+                        if !active_bridges.iter().any(|x| x.eq_ignore_ascii_case(&nb))
+                            && !next_b.iter().any(|x: &String| x.eq_ignore_ascii_case(&nb))
+                        {
+                            next_b.push(nb);
+                        }
+                    }
+                }
+            }
+            if next_b.is_empty() {
+                break;
+            }
+            active_bridges.extend(next_b);
+        }
+
+        let mut delta_slots = Vec::new();
+        let mut used_tokens = 0usize;
+        let mut dedup_pool: Vec<crate::text_norm::DedupSignature> = Vec::new();
+        let mut newly_emitted_ids = Vec::new();
+
+        for (i, (h, toks, dec)) in unseen_decoded.into_iter().enumerate() {
+            if !keep[i] {
+                continue;
+            }
+            let dc = if delta_slots.is_empty() { 0 } else { 1 };
+            if used_tokens + dc + toks.len() > budget_tokens {
+                continue;
+            }
+            let sig = crate::text_norm::DedupSignature::from_text(&dec);
+            if sig.is_near_duplicate_of(&dedup_pool, crate::text_norm::DEFAULT_DEDUP_THRESHOLD) {
+                continue;
+            }
+            dedup_pool.push(sig);
+            used_tokens += dc + toks.len();
+            newly_emitted_ids.push(h.fact_id);
+            let clean = crate::reasoning::clean_premise_sentence(&dec);
+            if !clean.is_empty() && !delta_slots.contains(&clean) {
+                delta_slots.push(clean);
+            }
+        }
+
+        if !newly_emitted_ids.is_empty() {
+            let sess = self.sessions.entry(session_id.to_string()).or_default();
+            for fid in newly_emitted_ids {
+                sess.emitted_facts.insert(fid);
+                *sess.seen_counts.entry(fid).or_insert(0) += 1;
+            }
+        }
+
+        let delta_premise = crate::reasoning::join_premise_sentences(&delta_slots);
+        PreconsciousDeltaResult {
+            session_id: session_id.to_string(),
+            triggered: !delta_slots.is_empty(),
+            novel_triggers,
+            delta_premise,
+            delta_slots,
+            delta_tokens: used_tokens,
+            resident_prefix_tokens: resident_len,
+            elapsed_us: t0.elapsed().as_micros(),
+        }
+    }
+
+    /// Multi-Wave Stigmergic Blackboard Recall across the primary `OverlayEngine` and all
+    /// attached `peer_mounts`.
+    pub fn stigmergic_pack<T: Tokenizer>(
+        &self,
+        tokenizer: &T,
+        query: &str,
+        anchors: &[String],
+        budget_tokens: usize,
+        top_k: usize,
+        max_waves: usize,
+    ) -> OverlayStigmergyResult {
+        let t0 = Instant::now();
+        if query.trim().is_empty() || budget_tokens == 0 || top_k == 0 {
+            return OverlayStigmergyResult {
+                waves_fired: 0,
+                activated_shards: Vec::new(),
+                blackboard_symbols: Vec::new(),
+                intrinsic_premise: String::new(),
+                slots: Vec::new(),
+                total_tokens: 0,
+                elapsed_us: t0.elapsed().as_micros(),
+            };
+        }
+
+        let total_waves = max_waves.clamp(1, 5);
+        let search_all_shards = |q: &str, anc: &[String], k: usize| -> Vec<(String, OverlayHit, Vec<TokenId>)> {
+            let q_units = crate::reasoning::extract_content_units(q);
+            let q_phons = crate::reasoning::extract_phonetic_tokens(q);
+            let score_adjust = |raw_sc: f64, mult: f64, live_docs: usize, dec: &str| -> f64 {
+                let scale_norm = (3.0 / ((live_docs.max(1) as f64 + 1.0).log2().max(1.0))).clamp(1.0, 3.0);
+                let dec_low = dec.to_ascii_lowercase();
+                let u_hits = q_units
+                    .iter()
+                    .filter(|u| dec.contains(u.as_str()) || dec_low.contains(&u.to_ascii_lowercase()))
+                    .count();
+                let p_hits = if q_phons.is_empty() {
+                    0
+                } else {
+                    crate::reasoning::count_cross_script_phonetic_hits(
+                        &q_phons,
+                        &crate::reasoning::extract_phonetic_tokens(dec),
+                    )
+                };
+                raw_sc * scale_norm * mult + (u_hits as f64) * 2.5 + (p_hits as f64) * 2.5
+            };
+
+            let mut out = Vec::new();
+            let p_mult = crate::federated::FederatedMount::domain_multiplier(
+                q,
+                crate::federated::PackDomain::General,
+            );
+            let p_live = self.stats().total_live;
+            let (p_hits, _) = self.search(tokenizer, q, anc, None, k);
+            for mut h in p_hits {
+                let toks = self.hit_tokens(&h);
+                let dec = tokenizer.decode(&toks);
+                h.score = score_adjust(h.score, p_mult, p_live, &dec);
+                out.push(("primary".to_string(), h, toks));
+            }
+            for (m_name, m_dom, m_eng) in &self.peer_mounts {
+                let mult = crate::federated::FederatedMount::domain_multiplier(q, *m_dom);
+                let m_live = m_eng.stats().total_live;
+                let (m_hits, _) = m_eng.search(tokenizer, q, anc, None, k);
+                for mut h in m_hits {
+                    let toks = m_eng.hit_tokens(&h);
+                    let dec = tokenizer.decode(&toks);
+                    h.score = score_adjust(h.score, mult, m_live, &dec);
+                    out.push((m_name.clone(), h, toks));
+                }
+            }
+            out.sort_by(|a, b| {
+                b.1.score
+                    .partial_cmp(&a.1.score)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            out
+        };
+
+        let wave1 = search_all_shards(query, anchors, top_k.max(16));
+        if wave1.is_empty() {
+            return OverlayStigmergyResult {
+                waves_fired: 0,
+                activated_shards: Vec::new(),
+                blackboard_symbols: Vec::new(),
+                intrinsic_premise: String::new(),
+                slots: Vec::new(),
+                total_tokens: 0,
+                elapsed_us: t0.elapsed().as_micros(),
+            };
+        }
+
+        let top_w1 = wave1[0].1.score;
+        let mut seen_keys: HashSet<(String, FactId)> = HashSet::new();
+        let mut activated_shards: Vec<(String, usize, f64)> = Vec::new();
+        let mut coalition: Vec<(String, OverlayHit, Vec<TokenId>, String)> = Vec::new();
+        let mut frontier: Vec<(String, String)> = Vec::new();
+
+        for (sh, h, toks) in &wave1 {
+            if frontier.len() < 6 && h.score >= top_w1 * 0.45 {
+                seen_keys.insert((sh.clone(), h.fact_id));
+                let dec = tokenizer.decode(toks);
+                if !activated_shards.iter().any(|(n, w, _)| n == sh && *w == 1) {
+                    activated_shards.push((sh.clone(), 1, h.score));
+                }
+                coalition.push((sh.clone(), h.clone(), toks.clone(), dec.clone()));
+                frontier.push((sh.clone(), dec));
+            }
+        }
+
+        let mut blackboard: Vec<String> = Vec::new();
+        let mut waves_fired = 1usize;
+
+        for wave in 2..=total_waves {
+            if frontier.is_empty() {
+                break;
+            }
+            let mut wave_syms = Vec::new();
+            for (_, text) in &frontier {
+                for sym in crate::federated::extract_stigmergic_blackboard_symbols(text, query) {
+                    if wave_syms.len() < 6
+                        && !blackboard.iter().any(|b| b.eq_ignore_ascii_case(&sym))
+                    {
+                        blackboard.push(sym.clone());
+                        wave_syms.push(sym);
+                    }
+                }
+            }
+            if wave_syms.is_empty() {
+                break;
+            }
+
+            let relay_q = wave_syms.join(" ");
+            let cands = search_all_shards(&relay_q, &wave_syms, top_k.max(16));
+            let root_shard = frontier.first().map(|(s, _)| s.as_str()).unwrap_or("");
+            let decay = 0.88_f64.powi((wave - 1) as i32);
+            let mut next_frontier = Vec::new();
+
+            for (sh, mut h, toks) in cands {
+                if seen_keys.contains(&(sh.clone(), h.fact_id)) {
+                    continue;
+                }
+                let dec = tokenizer.decode(&toks);
+                let resonates = wave_syms
+                    .iter()
+                    .any(|sym| crate::federated::fact_resonates_with_blackboard_symbol(&dec, sym));
+                if !resonates {
+                    continue;
+                }
+                seen_keys.insert((sh.clone(), h.fact_id));
+                let cross_bonus = if sh != root_shard { 1.18 } else { 1.00 };
+                h.score = (top_w1 * decay * cross_bonus).max(h.score * 0.80);
+                next_frontier.push((sh, h, toks, dec));
+            }
+
+            if next_frontier.is_empty() {
+                break;
+            }
+            waves_fired = wave;
+            next_frontier.sort_by(|a, b| {
+                b.1.score
+                    .partial_cmp(&a.1.score)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            next_frontier.truncate(6);
+
+            let mut nf_pairs = Vec::new();
+            for (sh, h, toks, dec) in next_frontier {
+                if !activated_shards
+                    .iter()
+                    .any(|(n, w, _)| n == &sh && *w == wave)
+                {
+                    activated_shards.push((sh.clone(), wave, h.score));
+                }
+                nf_pairs.push((sh.clone(), dec.clone()));
+                coalition.push((sh, h, toks, dec));
+            }
+            frontier = nf_pairs;
+        }
+
+        let mut slots = Vec::new();
+        let mut used_tokens = 0usize;
+        let mut dedup_pool: Vec<crate::text_norm::DedupSignature> = Vec::new();
+
+        for (_, _, toks, dec) in coalition {
+            let dc = if slots.is_empty() { 0 } else { 1 };
+            if used_tokens + dc + toks.len() > budget_tokens {
+                continue;
+            }
+            let sig = crate::text_norm::DedupSignature::from_text(&dec);
+            if sig.is_near_duplicate_of(&dedup_pool, crate::text_norm::DEFAULT_DEDUP_THRESHOLD) {
+                continue;
+            }
+            dedup_pool.push(sig);
+            used_tokens += dc + toks.len();
+            let clean = crate::reasoning::clean_premise_sentence(&dec);
+            if !clean.is_empty() && !slots.contains(&clean) {
+                slots.push(clean);
+            }
+        }
+
+        let intrinsic_premise = crate::reasoning::join_premise_sentences(&slots);
+        OverlayStigmergyResult {
+            waves_fired,
+            activated_shards,
+            blackboard_symbols: blackboard,
+            intrinsic_premise,
+            slots,
+            total_tokens: used_tokens,
+            elapsed_us: t0.elapsed().as_micros(),
+        }
     }
 }
 

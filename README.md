@@ -15,7 +15,7 @@
   <img src="https://img.shields.io/badge/Neural%20Weights-0-0ea5e9.svg" alt="Zero Neural Weights" />
   <img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-8b5cf6.svg" alt="MCP JSON-RPC 2.0" />
   <img src="https://img.shields.io/badge/Tokenizer-o200k__base%20%2B%20Pluggable%20BPE-f59e0b.svg" alt="Tokenizer: o200k_base + Pluggable BPE" />
-  <img src="https://img.shields.io/badge/Tests-166%20Passing-16a34a.svg" alt="Tests: 166 Passing" />
+  <img src="https://img.shields.io/badge/Tests-170%20Passing-16a34a.svg" alt="Tests: 170 Passing" />
 </p>
 
 ---
@@ -32,18 +32,20 @@ At query time, Babelea selects and packs atomic facts (and conversational memory
   - Sentence atomization, full-width folding, canonical dates (EN/JA absolute & relative), rule-based entity typing, relational derivation, and bi-temporal auto-supersession.
 - **Zero-Copy `.bpack` Binary Format + 2-Layer LSM Overlay (`bpack`, `overlay`)**
   - `mmap`-backed (`madvise(MADV_RANDOM)`) immutable `.bpack` base with Block-Max WAND pruning, facet-mask isolation, verbatim span lookup, `.btomb` tombstones, crash-safe `.bwal` write-ahead log, cross-layer auto-supersession, and automatic compaction.
+- **Intrinsic Pre-Existing Cognitive State (`L1` Epistemic Premise + `L2` Monotonic Resident KV + `L3` Sub-Conscious Delta Repack)**
+  - Unlabeled world-state premise rendering (`render_intrinsic_premise`: zero `[CURRENT]`/`<|endoftext|>` meta-tags, `0`-token silence on unrelated queries, and natural `KnownUnknownBoundary` separation on `U4` missing-attribute traps), append-only monotonic `SessionPacker` / `OverlayEngine::session_turn` preserving 100% LLM KV-cache prefixes across topic switches, and tool-free mid-thought / keystroke stream delta recall (`preconscious_delta_repack`).
 - **Zero-Dictionary Cross-Script Phonetic & Multi-Hop Symbolic Reasoning (`reasoning`)**
   - Pure phonological Katakana ↔ ASCII Metaphone Consonant-Skeleton bridge (`キャッシュ ↔ cache`, `データベース ↔ database`, `レートリミット ↔ rate limit`, zero domain dictionary), 2–3 hop directional `RHS(S_1) -> LHS(S_2) [-> LHS(S_3)]` entity-chain expansion & synthesis, chained possessive target-attribute `U4` abstention gate, deterministic chronological/date-span/sum/count micro-operators, coordinated `AとB` / `A and B` multi-clause pairing, and dimension-generic unsupervised All-but-the-Top (`k = 2`) Whitened `SpanMaxSim`.
 - **Unified Semantic + Episodic Memory (`memory`, `overlay::hybrid_pack`)**
   - Pure-IR `MemoryIndex` (4-pass morphological stemmer + CJK bigrams + cross-script phonetic postings, BM25, Per-Facet RRF, role-aware RM3 PRF, 1-hop/2-hop rare-stem bridges, relative date windows, optional caller-injected domain aliases) integrated directly into `OverlayEngine` and MCP.
-- **Federated Multi-`.bpack` Mount (`federated`)**
-  - Mount multiple independent `.bpack` files (`Code`, `Knowledge`, `Memory`, `General`) without rebuilding, with deterministic query-surface routing, persistent worker pool, and unified exact-budget packing.
+- **Federated Multi-`.bpack` Mount & Multi-Wave Stigmergic Blackboard (`federated`)**
+  - Mount multiple independent `.bpack` shards (`Code`, `Knowledge`, `Memory`, `General`) without rebuilding, with persistent Barrier worker pool, deterministic query-surface routing, and **Multi-Wave Stigmergic Blackboard Relay** (`pack_stigmergic` / `babelea_stigmergy`) waking dormant downstream shards via recalled callees, identifiers, and RHS entities (`Memory -> Code -> Knowledge`).
 - **Built-In Multi-Language AST Atomizer (`code`)**
   - Zero-dependency source atomization for **Rust, Python, TypeScript/JavaScript, and Go**, paired with file-level incremental refresh (`OverlayEngine::refresh_file_facts`).
 - **Token-Space Storage & KV-Cache Serialization (`tokenizer`, `serialize`)**
-  - Exact `o200k_base` accounting via `tiktoken-rs` plus `PluggableBpeTokenizer` (`.tiktoken` loader & `cl100k_base`), and two-tier canonical serialization (`serialize_two_tier`) to keep stable anchor prefixes identical across turns.
+  - Exact `o200k_base` accounting via `tiktoken-rs` plus `PluggableBpeTokenizer` (`.tiktoken` loader & `cl100k_base`), two-tier canonical serialization (`serialize_two_tier`), and append-only `SessionPacker` to keep stable anchor prefixes byte-identical across turns.
 - **Persistent Zero-Dependency MCP / JSON-RPC 2.0 Server (`serve`)**
-  - Sub-millisecond stdio daemon (`babelea serve`) exposing 13 tools: `babelea_query` (with `multihop`, `reason`, conflict-safe `dedup`, attribute/possessive `U4` `gate`, and `emit_slots`), `babelea_reason`, `babelea_repack`, `babelea_upsert`, `babelea_tombstone`, `babelea_compact`, `babelea_memory_append`, `babelea_memory_pack`, `babelea_hybrid_pack` (with `dedup`), `babelea_neveremem_ingest`, `babelea_neveremem_inject`, `babelea_neveremem_decay`, and `babelea_stats`.
+  - Sub-millisecond stdio daemon (`babelea serve`) exposing **16 tools**: `babelea_query`, `babelea_reason`, `babelea_session_turn`, `babelea_preconscious`, `babelea_stigmergy`, `babelea_repack`, `babelea_upsert`, `babelea_tombstone`, `babelea_compact`, `babelea_memory_append`, `babelea_memory_pack`, `babelea_hybrid_pack`, `babelea_neveremem_ingest`, `babelea_neveremem_inject`, `babelea_neveremem_decay`, and `babelea_stats`.
 
 ## Conversational Memory Retrieval (Pure-IR, Exact 500-Token Budget)
 
@@ -90,12 +92,14 @@ babelea bench knowledge.bpack --iters 500 --budget 256 --top-k 32
 babelea mem-ingest ./mem_repo "昨日、本番環境は東京リージョンへ移行した。" --today 2026-12-14
 babelea mem-decay ./mem_repo --today 2027-01-20
 
-# Start the persistent MCP / JSON-RPC 2.0 stdio server with crash-safe WAL & auto-compaction
+# Start the persistent MCP / JSON-RPC 2.0 stdio server with WAL, peer shards & Stigmergy
 babelea serve knowledge.bpack \
   --tombstone knowledge.btomb \
   --wal knowledge.bwal \
   --auto-compact 4096 \
-  --mem-repo ./mem_repo
+  --mem-repo ./mem_repo \
+  --mount code:repo=code.bpack \
+  --mount memory:incidents=incidents.bpack
 ```
 
 ### Rust Library Example
@@ -121,15 +125,15 @@ assert!(pack.total_tokens <= 500);
 | Module | Responsibility |
 |---|---|
 | `src/ingest.rs`, `atomize.rs`, `normalize.rs`, `resolve.rs`, `entities.rs`, `derive.rs` | Write-time fact distillation, EN/JA date resolution, entity typing, supersession, relational derivation |
-| `src/bpack.rs`, `overlay.rs`, `federated.rs` | Zero-copy `mmap` `.bpack`, Block-Max WAND, `.btomb` tombstones, `.bwal` WAL, auto-compaction, multi-pack federation |
+| `src/bpack.rs`, `overlay.rs`, `federated.rs` | Zero-copy `mmap` `.bpack`, Block-Max WAND, `.btomb`/`.bwal`, session KV state, pre-conscious delta repack, multi-pack Stigmergic relay |
 | `src/memory.rs`, `text_norm.rs` | Pure-IR conversational `MemoryIndex`, shared 4-pass stemmer + CJK bigrams, BM25/RRF/PRF, submodular gain |
-| `src/reasoning.rs` | Zero-dictionary Katakana ↔ ASCII Metaphone bridge, 2–3 hop chains, possessive `U4` gate, symbolic date/math ops, multi-clause pairing, Whitened `SpanMaxSim` |
-| `src/retrieve.rs`, `pack.rs`, `repack.rs`, `serialize.rs` | Surprisal retrieval, bridge expansion, checkpoint repacking, canonical & two-tier KV-cache serialization |
+| `src/reasoning.rs` | Zero-dict Katakana ↔ ASCII Metaphone bridge, 2–3 hop chains, possessive `U4` gate, `IntrinsicPremise` (`KnownUnknownBoundary`), symbolic ops, Whitened `SpanMaxSim` |
+| `src/retrieve.rs`, `pack.rs`, `repack.rs`, `serialize.rs` | Surprisal retrieval, bridge expansion, checkpoint repacking, monotonic append-only `SessionPacker` & KV-cache serialization |
 | `src/code.rs` | Built-in Rust, Python, TypeScript/JS, and Go AST atomizers |
 | `src/tokenizer.rs` | `Tokenizer` trait, `O200kTokenizer`, `PluggableBpeTokenizer` (`.tiktoken` / `cl100k_base`) |
 | `src/neveremem.rs` | 3-layer structural Markdown memory (`core/surface/settled`), zero-LLM write-time `ingest`, supersession & `decay` |
 | `src/tune.rs` | Gradient-free coordinate-descent `BpackTuningProfile` / `MemoryConfig` auto-tuner and `bench` profiler |
-| `src/serve.rs`, `main.rs` | Zero-dependency MCP / JSON-RPC 2.0 stdio daemon (13 tools) and CLI (`pipe`, `sync`, `tune`, `bench`, `mem-*`) |
+| `src/serve.rs`, `main.rs` | Zero-dependency MCP / JSON-RPC 2.0 stdio daemon (16 tools) and CLI (`pipe`, `sync`, `tune`, `bench`, `mem-*`) |
 
 ## Design Sources
 

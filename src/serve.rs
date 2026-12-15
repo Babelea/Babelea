@@ -21,7 +21,7 @@ use crate::overlay::{OverlayEngine, OverlaySource};
 use crate::pack::{
     assess_hit_confidence, gate_pack_text, PackConfidence, INSUFFICIENT_EVIDENCE_SENTINEL,
 };
-use crate::reasoning::reason_over_pack;
+use crate::reasoning::{reason_over_pack, render_intrinsic_premise};
 use crate::repack::{Checkpoint, RepackRequest};
 use crate::serialize::split_pack_tokens_into_slots;
 use crate::text_norm::DEFAULT_DEDUP_THRESHOLD;
@@ -582,6 +582,42 @@ fn tools_list_result() -> JsonVal {
                 &[],
             ),
             tool_schema(
+                "babelea_session_turn",
+                "Execute a stateful session turn combining a monotonically growing append-only Resident KV Prefix (preserving 100% LLM KV-cache reuse across topic switches) with an unlabeled first-person Epistemic Premise and natural U4 Known-Unknown memory boundaries.",
+                vec![
+                    ("query", "string", "User message or turn query text."),
+                    ("session_id", "string", "Conversation session identifier (default 'default')."),
+                    ("budget_tokens", "integer", "Total token budget across resident KV prefix + fleeting tail (default 256)."),
+                    ("resident_ratio", "number", "Fraction of budget reserved for permanent append-only KV anchors (0.1..0.85, default 0.55)."),
+                    ("top_k", "integer", "Candidate pool size (default 24)."),
+                    ("pin_fact_id", "integer", "Optional FactId to pin immediately into the session's monotonic resident KV prefix."),
+                ],
+                &["query"],
+            ),
+            tool_schema(
+                "babelea_preconscious",
+                "Sub-conscious stream & mid-thought delta repack: inspect live partial user keystrokes or model <think>/code generation tokens, detect newly surfaced symbols/entities, run 2-3 hop + cross-script recall, and return ONLY unseen delta memories as unlabeled intrinsic prose.",
+                vec![
+                    ("stream_text", "string", "Live input chunk, mid-generation thought stream, or partial code fragment."),
+                    ("session_id", "string", "Conversation session identifier (default 'default')."),
+                    ("task_context", "string", "Optional original task prompt for disambiguation."),
+                    ("budget_tokens", "integer", "Delta token budget for newly surfaced facts (default 128)."),
+                    ("top_k", "integer", "Candidate pool size (default 16)."),
+                ],
+                &["stream_text"],
+            ),
+            tool_schema(
+                "babelea_stigmergy",
+                "Multi-Wave Stigmergic Blackboard associative recall across mounted .bpack shards (Memory -> Code -> Knowledge) and domains, posting Wave-1 callees/identifiers/RHS entities onto a shared blackboard to wake dormant downstream shards.",
+                vec![
+                    ("query", "string", "Query text."),
+                    ("budget_tokens", "integer", "Exact token budget (default 256)."),
+                    ("top_k", "integer", "Max candidate pool per wave (default 24)."),
+                    ("max_waves", "integer", "Maximum Stigmergic relay waves (1..5, default 3)."),
+                ],
+                &["query"],
+            ),
+            tool_schema(
                 "babelea_stats",
                 "Return base/delta/tombstone/memory counts for the resident engine.",
                 vec![],
@@ -779,6 +815,7 @@ fn dispatch_tool<T: Tokenizer>(
             let conf = assess_hit_confidence(tokenizer, query, &scored_items);
             let slots = split_pack_tokens_into_slots(tokenizer, &packed.tokens);
             let r = reason_over_pack(query, &slots);
+            let premise = render_intrinsic_premise(query, &slots, &conf, &r);
             let abstain = r.abstain || conf.level == PackConfidence::Insufficient;
             let abstain_reason = match r.abstain_reason {
                 Some(msg) => JsonVal::Str(msg.to_string()),
@@ -861,6 +898,22 @@ fn dispatch_tool<T: Tokenizer>(
                     } else {
                         r.best_synthesis.map(JsonVal::Str).unwrap_or(JsonVal::Null)
                     },
+                ),
+                (
+                    "epistemic_mode",
+                    JsonVal::Str(premise.mode.as_str().to_string()),
+                ),
+                ("intrinsic_premise", JsonVal::Str(premise.premise_text)),
+                (
+                    "known_facts",
+                    JsonVal::Arr(premise.known_facts.into_iter().map(JsonVal::Str).collect()),
+                ),
+                (
+                    "unknown_boundary",
+                    premise
+                        .unknown_boundary
+                        .map(JsonVal::Str)
+                        .unwrap_or(JsonVal::Null),
                 ),
                 ("slots", JsonVal::Arr(out_slots)),
                 ("multihop_chains", JsonVal::Arr(chains_json)),
@@ -1217,6 +1270,175 @@ fn dispatch_tool<T: Tokenizer>(
                 ("updated_count", JsonVal::Num(updated_count as f64)),
                 ("archived_count", JsonVal::Num(archived_count as f64)),
                 ("total_active", JsonVal::Num(total_active as f64)),
+            ]))
+        }
+        "babelea_session_turn" | "babelea/session_turn" => {
+            let query = args
+                .get("query")
+                .and_then(JsonVal::as_str)
+                .ok_or_else(|| "missing required string 'query'".to_string())?;
+            let session_id = args
+                .get("session_id")
+                .and_then(JsonVal::as_str)
+                .unwrap_or("default");
+            let budget = args
+                .get("budget_tokens")
+                .and_then(JsonVal::as_usize)
+                .unwrap_or(256);
+            let resident_ratio = args
+                .get("resident_ratio")
+                .and_then(JsonVal::as_f64)
+                .unwrap_or(0.55);
+            let top_k = args.get("top_k").and_then(JsonVal::as_usize).unwrap_or(24);
+            if let Some(pin_id) = args.get("pin_fact_id").and_then(JsonVal::as_u64) {
+                engine.pin_session_anchor(session_id, pin_id);
+            }
+            let res =
+                engine.session_turn(tokenizer, session_id, query, budget, resident_ratio, top_k);
+            Ok(obj(vec![
+                ("session_id", JsonVal::Str(res.session_id)),
+                (
+                    "epistemic_mode",
+                    JsonVal::Str(res.premise.mode.as_str().to_string()),
+                ),
+                ("premise_text", JsonVal::Str(res.premise.premise_text)),
+                (
+                    "resident_prefix_text",
+                    JsonVal::Str(res.resident_prefix_text),
+                ),
+                ("fleeting_tail_text", JsonVal::Str(res.fleeting_tail_text)),
+                (
+                    "prefix_tokens",
+                    JsonVal::Num(res.resident_prefix_tokens.len() as f64),
+                ),
+                (
+                    "tail_tokens",
+                    JsonVal::Num(res.fleeting_tail_tokens.len() as f64),
+                ),
+                (
+                    "shared_prefix_tokens",
+                    JsonVal::Num(res.shared_prefix_tokens as f64),
+                ),
+                ("prefix_reused", JsonVal::Bool(res.prefix_reused)),
+                (
+                    "known_facts",
+                    JsonVal::Arr(
+                        res.premise
+                            .known_facts
+                            .into_iter()
+                            .map(JsonVal::Str)
+                            .collect(),
+                    ),
+                ),
+                (
+                    "unknown_boundary",
+                    res.premise
+                        .unknown_boundary
+                        .map(JsonVal::Str)
+                        .unwrap_or(JsonVal::Null),
+                ),
+                (
+                    "best_synthesis",
+                    res.best_synthesis.map(JsonVal::Str).unwrap_or(JsonVal::Null),
+                ),
+                ("elapsed_us", JsonVal::Num(res.elapsed_us as f64)),
+            ]))
+        }
+        "babelea_preconscious"
+        | "babelea/preconscious"
+        | "babela_preconscious"
+        | "babela/preconscious" => {
+            let stream_text = args
+                .get("stream_text")
+                .or_else(|| args.get("text"))
+                .and_then(JsonVal::as_str)
+                .ok_or_else(|| "missing required string 'stream_text'".to_string())?;
+            let session_id = args
+                .get("session_id")
+                .and_then(JsonVal::as_str)
+                .unwrap_or("default");
+            let task_context = args.get("task_context").and_then(JsonVal::as_str);
+            let budget = args
+                .get("budget_tokens")
+                .and_then(JsonVal::as_usize)
+                .unwrap_or(128);
+            let top_k = args.get("top_k").and_then(JsonVal::as_usize).unwrap_or(16);
+
+            let res = engine.preconscious_delta_repack(
+                tokenizer,
+                session_id,
+                stream_text,
+                task_context,
+                budget,
+                top_k,
+            );
+            Ok(obj(vec![
+                ("session_id", JsonVal::Str(res.session_id)),
+                ("triggered", JsonVal::Bool(res.triggered)),
+                (
+                    "novel_triggers",
+                    JsonVal::Arr(res.novel_triggers.into_iter().map(JsonVal::Str).collect()),
+                ),
+                ("delta_premise", JsonVal::Str(res.delta_premise)),
+                (
+                    "delta_slots",
+                    JsonVal::Arr(res.delta_slots.into_iter().map(JsonVal::Str).collect()),
+                ),
+                ("delta_tokens", JsonVal::Num(res.delta_tokens as f64)),
+                (
+                    "resident_prefix_tokens",
+                    JsonVal::Num(res.resident_prefix_tokens as f64),
+                ),
+                ("elapsed_us", JsonVal::Num(res.elapsed_us as f64)),
+            ]))
+        }
+        "babelea_stigmergy" | "babelea/stigmergy" => {
+            let query = args
+                .get("query")
+                .and_then(JsonVal::as_str)
+                .ok_or_else(|| "missing required string 'query'".to_string())?;
+            let budget = args
+                .get("budget_tokens")
+                .and_then(JsonVal::as_usize)
+                .unwrap_or(256);
+            let top_k = args.get("top_k").and_then(JsonVal::as_usize).unwrap_or(24);
+            let max_waves = args
+                .get("max_waves")
+                .and_then(JsonVal::as_usize)
+                .unwrap_or(3);
+            let anchors = str_list(args.get("anchors"));
+
+            let res = engine.stigmergic_pack(tokenizer, query, &anchors, budget, top_k, max_waves);
+            let shards_json: Vec<JsonVal> = res
+                .activated_shards
+                .into_iter()
+                .map(|(name, wave, sc)| {
+                    obj(vec![
+                        ("shard", JsonVal::Str(name)),
+                        ("wave", JsonVal::UInt(wave as u64)),
+                        ("top_score", JsonVal::Num((sc * 1000.0).round() / 1000.0)),
+                    ])
+                })
+                .collect();
+            Ok(obj(vec![
+                ("waves_fired", JsonVal::UInt(res.waves_fired as u64)),
+                ("activated_shards", JsonVal::Arr(shards_json)),
+                (
+                    "blackboard_symbols",
+                    JsonVal::Arr(
+                        res.blackboard_symbols
+                            .into_iter()
+                            .map(JsonVal::Str)
+                            .collect(),
+                    ),
+                ),
+                ("intrinsic_premise", JsonVal::Str(res.intrinsic_premise)),
+                (
+                    "slots",
+                    JsonVal::Arr(res.slots.into_iter().map(JsonVal::Str).collect()),
+                ),
+                ("total_tokens", JsonVal::Num(res.total_tokens as f64)),
+                ("elapsed_us", JsonVal::Num(res.elapsed_us as f64)),
             ]))
         }
         "babelea_stats" | "babelea/stats" => {
