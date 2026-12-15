@@ -2218,7 +2218,14 @@ impl MappedMemoryPack {
     fn from_backing_v2(backing: crate::bpack::Backing) -> std::io::Result<Self> {
         let mut v2_turn_offsets = Vec::new();
         let mut v2_turn_stem_lens = Vec::new();
-        let (num_turns, num_stems, stem_dir_offset, total_stem_len) = {
+        let (
+            num_turns,
+            num_stems,
+            stem_dir_offset,
+            total_stem_len,
+            speaker_stems_cache,
+            lexicon_cache,
+        ) = {
             let bytes = backing.as_slice();
             if bytes.len() < BMEM_V2_HEADER_LEN || bytes[..8] != BMEM_V2_MAGIC {
                 return Err(std::io::Error::new(
@@ -2251,6 +2258,8 @@ impl MappedMemoryPack {
             v2_turn_offsets.reserve(n_hint);
             v2_turn_stem_lens.reserve(n_hint);
             let mut total_dl = 0.0f64;
+            let mut speaker_stems_set: std::collections::BTreeSet<String> =
+                std::collections::BTreeSet::new();
             let mut pos = BMEM_V2_HEADER_LEN;
             let n = usize::try_from(get_varint(bytes, &mut pos)?).map_err(|_| {
                 std::io::Error::new(std::io::ErrorKind::InvalidData, "turn count overflow in .bmem")
@@ -2279,7 +2288,10 @@ impl MappedMemoryPack {
                 let _ = get_str(bytes, &mut pos)?;
                 let _ = get_str(bytes, &mut pos)?;
                 let norm_text = get_str(bytes, &mut pos)?;
-                let (_, body) = split_speaker(norm_text);
+                let (speaker, body) = split_speaker(norm_text);
+                if let Some(ref sp) = speaker {
+                    speaker_stems_set.insert(light_stem(sp));
+                }
                 let dl = (content_stems(body).len() + 2).max(1) as f64;
                 v2_turn_stem_lens.push(dl);
                 total_dl += dl;
@@ -2292,7 +2304,78 @@ impl MappedMemoryPack {
                 }
                 pos += 1;
             }
-            (num_turns, num_stems, stem_dir_offset, total_dl)
+            let mut lexicon_cache: Vec<(String, Vec<String>)> = Vec::new();
+            if pos < stem_dir_offset {
+                let pre_dir = &bytes[..stem_dir_offset];
+                let n_stems_sec = usize::try_from(get_varint(pre_dir, &mut pos)?).map_err(|_| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "stem count overflow in .bmem",
+                    )
+                })?;
+                for _ in 0..n_stems_sec {
+                    let _stem = get_str(pre_dir, &mut pos)?;
+                    let count =
+                        usize::try_from(get_varint(pre_dir, &mut pos)?).map_err(|_| {
+                            std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "posting count overflow in .bmem",
+                            )
+                        })?;
+                    for _ in 0..count {
+                        let _delta = get_varint(pre_dir, &mut pos)?;
+                        let _tf = get_varint(pre_dir, &mut pos)?;
+                    }
+                }
+                if pos < stem_dir_offset {
+                    let n_aliases =
+                        usize::try_from(get_varint(pre_dir, &mut pos)?).map_err(|_| {
+                            std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "alias count overflow in .bmem",
+                            )
+                        })?;
+                    let remaining_aliases = stem_dir_offset.saturating_sub(pos);
+                    if n_aliases > remaining_aliases {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "truncated alias list in .bmem",
+                        ));
+                    }
+                    lexicon_cache.reserve(n_aliases.min(4096));
+                    for _ in 0..n_aliases {
+                        let k = get_str(pre_dir, &mut pos)?.to_string();
+                        let n_exp =
+                            usize::try_from(get_varint(pre_dir, &mut pos)?).map_err(|_| {
+                                std::io::Error::new(
+                                    std::io::ErrorKind::InvalidData,
+                                    "alias expansion count overflow in .bmem",
+                                )
+                            })?;
+                        let remaining = stem_dir_offset.saturating_sub(pos);
+                        if n_exp > remaining {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "truncated alias expansion list in .bmem",
+                            ));
+                        }
+                        let mut exps = Vec::with_capacity(n_exp.min(256));
+                        for _ in 0..n_exp {
+                            exps.push(get_str(pre_dir, &mut pos)?.to_string());
+                        }
+                        lexicon_cache.push((k, exps));
+                    }
+                }
+            }
+            let speaker_stems_cache: Vec<String> = speaker_stems_set.into_iter().collect();
+            (
+                num_turns,
+                num_stems,
+                stem_dir_offset,
+                total_dl,
+                speaker_stems_cache,
+                lexicon_cache,
+            )
         };
 
         Ok(Self {
@@ -2304,8 +2387,8 @@ impl MappedMemoryPack {
             num_sessions: num_turns,
             total_stem_len,
             sections: [(0, 0); BMEM_V3_NUM_SECTIONS],
-            speaker_stems_cache: Vec::new(),
-            lexicon_cache: Vec::new(),
+            speaker_stems_cache,
+            lexicon_cache,
             v2_stem_dir_offset: stem_dir_offset,
             v2_turn_offsets,
             v2_turn_stem_lens,
@@ -2763,36 +2846,36 @@ pub fn merge_bmem_shards<T: Tokenizer>(
     if shards.is_empty() {
         return Ok(MemoryIndex::new().to_bytes());
     }
-    // Fallback if any legacy v2 shard is included: upgrade cleanly via MemoryIndex if tokenizer is available.
+    // Fallback if any legacy v2 shard is included: upgrade cleanly to `.bmem` v3 via `MemoryIndex`,
+    // preserving all v2/v3 turns (with latest-wins deduplication) whether or not a tokenizer is provided.
     if shards.iter().any(|s| s.version() < 3) {
-        if let Some(tok) = tokenizer {
-            let mut combined = MemoryIndex::new();
-            let mut seen_turns: HashSet<(String, String)> = HashSet::new();
-            let mut staged: Vec<(Day, String, String, String)> = Vec::new();
-            for sh in shards.iter().rev() {
-                let mut local = Vec::new();
-                for ti in 0..sh.num_turns() {
-                    if let Some((day, sid, tid, txt)) = sh.turn_view(ti) {
-                        let key = (sid.to_string(), tid.to_string());
-                        if tid.is_empty() || seen_turns.insert(key) {
-                            local.push((day, sid.to_string(), tid.to_string(), txt.to_string()));
-                        }
+        let mut combined = MemoryIndex::new();
+        let mut seen_turns: HashSet<(String, String)> = HashSet::new();
+        let mut staged: Vec<(Day, String, String, String)> = Vec::new();
+        for sh in shards.iter().rev() {
+            for ti in (0..sh.num_turns()).rev() {
+                if let Some((day, sid, tid, txt)) = sh.turn_view(ti) {
+                    let key = (sid.to_string(), tid.to_string());
+                    if tid.is_empty() || seen_turns.insert(key) {
+                        staged.push((day, sid.to_string(), tid.to_string(), txt.to_string()));
                     }
                 }
-                staged.extend(local.into_iter().rev());
             }
-            staged.reverse();
-            for (day, sid, tid, txt) in staged {
-                combined.add_turn(tok, sid, tid, day, &txt);
-            }
-            for sh in shards {
-                for (k, exps) in sh.lexicon_entries() {
-                    let refs: Vec<&str> = exps.iter().map(String::as_str).collect();
-                    combined.add_alias(k, &refs);
-                }
-            }
-            return Ok(combined.to_bytes_with_tokenizer(tok));
         }
+        staged.reverse();
+        for (day, sid, tid, txt) in staged {
+            combined.add_turn_raw(sid, tid, day, &txt);
+        }
+        for sh in shards {
+            for (k, exps) in sh.lexicon_entries() {
+                let refs: Vec<&str> = exps.iter().map(String::as_str).collect();
+                combined.add_alias(k, &refs);
+            }
+        }
+        return Ok(match tokenizer {
+            Some(tok) => combined.to_bytes_with_tokenizer(tok),
+            None => combined.to_bytes(),
+        });
     }
 
     // Pure `.bmem` v3 binary merge: zero re-stemming, zero `normalize_text`, zero BPE re-tokenization!
@@ -4143,6 +4226,160 @@ mod tests {
         assert!(txt.contains("Kyoto"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn build_legacy_bmem_v2(
+        turns: &[(Day, &str, &str, &str)],
+        aliases: &[(&str, &[&str])],
+    ) -> Vec<u8> {
+        let mut payload = Vec::new();
+        put_varint(&mut payload, turns.len() as u64);
+        for (pos_in_session, &(day, sid, tid, text)) in turns.iter().enumerate() {
+            payload.extend_from_slice(&day.to_le_bytes());
+            put_str(&mut payload, sid);
+            put_str(&mut payload, tid);
+            put_str(&mut payload, text);
+            put_varint(&mut payload, pos_in_session as u64);
+            payload.push(0);
+        }
+
+        let mut postings: std::collections::BTreeMap<String, Vec<(u64, u64)>> =
+            std::collections::BTreeMap::new();
+        for (ti, &(_, _, _, text)) in turns.iter().enumerate() {
+            let (_, body) = split_speaker(text);
+            let mut tf_map: HashMap<String, u64> = HashMap::new();
+            for st in content_stems(body) {
+                *tf_map.entry(st).or_insert(0) += 1;
+            }
+            for (st, tf) in tf_map {
+                postings.entry(st).or_default().push((ti as u64, tf));
+            }
+        }
+
+        let post_off = payload.len() as u64;
+        put_varint(&mut payload, postings.len() as u64);
+        let mut stem_offs = Vec::with_capacity(postings.len());
+        for (stem, docs) in &postings {
+            stem_offs.push(payload.len() as u64);
+            put_str(&mut payload, stem);
+            put_varint(&mut payload, docs.len() as u64);
+            let mut prev = 0u64;
+            for &(doc_id, tf) in docs {
+                put_varint(&mut payload, doc_id - prev);
+                put_varint(&mut payload, tf);
+                prev = doc_id;
+            }
+        }
+
+        put_varint(&mut payload, aliases.len() as u64);
+        for &(k, exps) in aliases {
+            put_str(&mut payload, k);
+            put_varint(&mut payload, exps.len() as u64);
+            for &e in exps {
+                put_str(&mut payload, e);
+            }
+        }
+
+        let stem_dir_off = payload.len() as u64;
+        for off in &stem_offs {
+            payload.extend_from_slice(&off.to_le_bytes());
+        }
+
+        let crc = bmem_fnv1a(&payload);
+        let mut out = Vec::with_capacity(BMEM_V2_HEADER_LEN + payload.len());
+        out.extend_from_slice(&BMEM_V2_MAGIC);
+        out.extend_from_slice(&(turns.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(postings.len() as u32).to_le_bytes());
+        out.extend_from_slice(&post_off.to_le_bytes());
+        out.extend_from_slice(&stem_dir_off.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&payload);
+        out
+    }
+
+    #[test]
+    fn bmem_v2_from_backing_restores_speaker_stems_and_lexicon() {
+        let v2_bytes = build_legacy_bmem_v2(
+            &[
+                (19_700, "s1", "t1", "Alice: vintage espresso grinder"),
+                (19_701, "s1", "t2", "Bob: repaired the road bicycle"),
+                (19_702, "s1", "t3", "Alice: brewed a second cup"),
+            ],
+            &[("bike", &["bicycle"]), ("coffee", &["espresso"])],
+        );
+        let mapped = MappedMemoryPack::from_bytes(v2_bytes).unwrap();
+        assert_eq!(mapped.version(), 2);
+        assert_eq!(mapped.num_turns(), 3);
+        assert_eq!(
+            mapped.speaker_stems(),
+            &[light_stem("alice"), light_stem("bob")]
+        );
+        assert_eq!(
+            mapped.lexicon_entries(),
+            &[
+                ("bike".to_string(), vec!["bicycle".to_string()]),
+                ("coffee".to_string(), vec!["espresso".to_string()]),
+            ]
+        );
+    }
+
+    #[test]
+    fn merge_bmem_shards_v2_with_none_tokenizer_preserves_turns_dedup_and_lexicon() {
+        let tok = O200kTokenizer::new();
+        let mut old_v3_idx = MemoryIndex::new();
+        old_v3_idx.add_turn(&tok, "s1", "shared_t1", 19_690, "Alice: old v3 version");
+        old_v3_idx.add_turn(&tok, "s1", "v3_only", 19_691, "Carol: unique v3 nebula note");
+        let old_v3 = MappedMemoryPack::from_bytes(old_v3_idx.to_bytes_with_tokenizer(&tok)).unwrap();
+
+        let v2_bytes = build_legacy_bmem_v2(
+            &[
+                (19_700, "s1", "shared_t1", "Alice: superseded v2 draft"),
+                (19_701, "s1", "shared_t1", "Alice: latest v2 espresso update"),
+                (19_702, "s2", "v2_only", "Bob: ceramic kiln temperature"),
+            ],
+            &[("java", &["espresso"])],
+        );
+        let new_v2 = MappedMemoryPack::from_bytes(v2_bytes).unwrap();
+
+        // Merging v3 + v2 with tokenizer: None must NOT drop v2 turns and must apply latest-wins dedup.
+        let merged_none =
+            merge_bmem_shards::<O200kTokenizer>(&[&old_v3, &new_v2], None).unwrap();
+        let merged_pack = MappedMemoryPack::from_bytes(merged_none).unwrap();
+        assert_eq!(merged_pack.version(), BMEM_VERSION);
+        assert!(merged_pack.verify_integrity());
+        assert_eq!(merged_pack.num_turns(), 3);
+
+        let turns: Vec<(String, String, String)> = (0..merged_pack.num_turns())
+            .map(|i| {
+                let (_, sid, tid, txt) = merged_pack.turn_view(i).unwrap();
+                (sid.to_string(), tid.to_string(), txt.to_string())
+            })
+            .collect();
+        assert_eq!(turns[0].1, "v3_only");
+        assert!(turns[0].2.contains("nebula"));
+        assert_eq!(turns[1].1, "shared_t1");
+        assert!(turns[1].2.contains("latest v2 espresso update"));
+        assert_eq!(turns[2].1, "v2_only");
+        assert!(turns[2].2.contains("ceramic kiln"));
+
+        assert!(merged_pack.speaker_stems().contains(&light_stem("alice")));
+        assert!(merged_pack.speaker_stems().contains(&light_stem("bob")));
+        assert!(merged_pack.speaker_stems().contains(&light_stem("carol")));
+        assert!(merged_pack
+            .lexicon_entries()
+            .iter()
+            .any(|(k, exps)| k == &light_stem("java") && exps.contains(&light_stem("espresso"))));
+        assert!(!merged_pack.search_bm25("espresso", 2).is_empty());
+
+        // Merging v2 with tokenizer: Some(&tok) also applies latest-wins within-shard dedup and preserves lexicon.
+        let merged_tok = merge_bmem_shards(&[&old_v3, &new_v2], Some(&tok)).unwrap();
+        let merged_tok_pack = MappedMemoryPack::from_bytes(merged_tok).unwrap();
+        assert_eq!(merged_tok_pack.version(), BMEM_VERSION);
+        assert!(merged_tok_pack.has_preencoded_tokens());
+        assert_eq!(merged_tok_pack.num_turns(), 3);
+        let (_, _, tid1, txt1) = merged_tok_pack.turn_view(1).unwrap();
+        assert_eq!(tid1, "shared_t1");
+        assert!(txt1.contains("latest v2 espresso update"));
     }
 }
 
