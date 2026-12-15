@@ -2769,14 +2769,18 @@ impl Bpack {
         };
 
         let num_docs = (corpus_docs.max(self.header.num_facts as u64).max(2)) as f64;
-        let mut scores: HashMap<u32, f64> = HashMap::new();
+        // Deduplicate by target (is_ascii_target, sid) keeping the maximum weight so that
+        // overlapping query tokens (e.g. single token + adjacent 2-word compound skeleton)
+        // never double-count the same target skeleton in the same document.
+        let mut best_skel_weight: HashMap<(bool, u32), f64> = HashMap::new();
         let mut cand_sids: Vec<u32> = Vec::new();
 
         for qt in q_phon {
             if qt.skeleton.len() < 2 {
                 continue;
             }
-            let target = if qt.is_katakana {
+            let target_is_ascii = qt.is_katakana;
+            let target = if target_is_ascii {
                 if ascii_sub.num_skels == 0 {
                     continue;
                 }
@@ -2811,7 +2815,7 @@ impl Bpack {
             cand_sids.dedup();
 
             for &sid in &cand_sids {
-                let Some((skel_str, df, post_bytes)) = target.skel_record(sid) else {
+                let Some((skel_str, df, _)) = target.skel_record(sid) else {
                     continue;
                 };
                 if !crate::reasoning::phonetic_skeletons_match(&qt.skeleton, skel_str) {
@@ -2819,38 +2823,54 @@ impl Bpack {
                 }
                 let df_f = df.max(1) as f64;
                 let idf = ((num_docs + 1.0) / (df_f + 0.5)).log2().max(1.5);
-                let exact_bonus = if skel_str == qt.skeleton { 1.25 } else { 1.0 };
-                let weight = idf * 2.2 * exact_bonus;
+                // Keep cross-script phonetic contribution strictly below same-df exact lexical BM25.
+                let exact_bonus = if skel_str == qt.skeleton { 1.0 } else { 0.8 };
+                let weight = idf * 0.65 * exact_bonus;
+                best_skel_weight
+                    .entry((target_is_ascii, sid))
+                    .and_modify(|w| {
+                        if weight > *w {
+                            *w = weight;
+                        }
+                    })
+                    .or_insert(weight);
+            }
+        }
 
-                let mut pos = 0usize;
-                let mut prev = 0u32;
-                let mut idx = 0u32;
-                while idx < df && pos < post_bytes.len() {
-                    let Some(delta) = read_varint(post_bytes, &mut pos) else {
-                        break;
-                    };
-                    let dense_id = if idx == 0 {
-                        delta
-                    } else {
-                        prev.saturating_add(delta)
-                    };
-                    prev = dense_id;
-                    idx += 1;
+        let mut scores: HashMap<u32, f64> = HashMap::new();
+        for ((target_is_ascii, sid), weight) in best_skel_weight {
+            let target = if target_is_ascii { &ascii_sub } else { &kata_sub };
+            let Some((_, df, post_bytes)) = target.skel_record(sid) else {
+                continue;
+            };
+            let mut pos = 0usize;
+            let mut prev = 0u32;
+            let mut idx = 0u32;
+            while idx < df && pos < post_bytes.len() {
+                let Some(delta) = read_varint(post_bytes, &mut pos) else {
+                    break;
+                };
+                let dense_id = if idx == 0 {
+                    delta
+                } else {
+                    prev.saturating_add(delta)
+                };
+                prev = dense_id;
+                idx += 1;
 
-                    if tombstone.is_some_and(|t| t.is_dead(dense_id)) {
+                if tombstone.is_some_and(|t| t.is_dead(dense_id)) {
+                    continue;
+                }
+                if let Some(mask) = facet_filter {
+                    let fm = self
+                        .fact_meta_v2(dense_id)
+                        .map(|m| m.facet_mask)
+                        .unwrap_or(0);
+                    if (fm & mask) == 0 {
                         continue;
                     }
-                    if let Some(mask) = facet_filter {
-                        let fm = self
-                            .fact_meta_v2(dense_id)
-                            .map(|m| m.facet_mask)
-                            .unwrap_or(0);
-                        if (fm & mask) == 0 {
-                            continue;
-                        }
-                    }
-                    *scores.entry(dense_id).or_insert(0.0) += weight;
                 }
+                *scores.entry(dense_id).or_insert(0.0) += weight;
             }
         }
 
