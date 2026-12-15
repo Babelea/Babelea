@@ -478,13 +478,31 @@ fn edit_distance_le_1(a: &str, b: &str) -> bool {
 /// incur zero homophone collisions and zero runtime cost.
 #[derive(Clone, Debug, Default)]
 pub struct PhoneticBpackIndex {
+    use_bpack_section: bool,
+    bpack_has_katakana: bool,
     katakana_postings: HashMap<String, Vec<u32>>,
     ascii_postings: HashMap<String, Vec<u32>>,
     num_docs: f64,
 }
 
 impl PhoneticBpackIndex {
+    /// Attaches in $O(1)$ with zero BPE decoding when `pack` embeds a precompiled `.bpack` v2
+    /// phonetic section (`TAG_PHONETIC_INDEX`), or builds an in-memory index for legacy `.bpack` v1 files.
     pub fn build<T: Tokenizer>(pack: &Bpack, tokenizer: &T) -> Self {
+        if pack.has_phonetic_index() {
+            return Self {
+                use_bpack_section: true,
+                bpack_has_katakana: pack.phonetic_has_katakana(),
+                katakana_postings: HashMap::new(),
+                ascii_postings: HashMap::new(),
+                num_docs: (pack.num_facts().max(2)) as f64,
+            };
+        }
+        Self::build_in_memory(pack, tokenizer)
+    }
+
+    /// Forces an explicit in-memory decode & build (used by legacy `.bpack` v1 fallback and v1-vs-v2 parity tests).
+    pub fn build_in_memory<T: Tokenizer>(pack: &Bpack, tokenizer: &T) -> Self {
         let mut katakana_postings: HashMap<String, Vec<u32>> = HashMap::new();
         let mut ascii_postings: HashMap<String, Vec<u32>> = HashMap::new();
         let n = pack.num_facts();
@@ -509,14 +527,24 @@ impl PhoneticBpackIndex {
             }
         }
         Self {
+            use_bpack_section: false,
+            bpack_has_katakana: !katakana_postings.is_empty(),
             katakana_postings,
             ascii_postings,
             num_docs: (n.max(2)) as f64,
         }
     }
 
+    pub fn is_zero_copy_section(&self) -> bool {
+        self.use_bpack_section
+    }
+
     pub fn has_katakana(&self) -> bool {
-        !self.katakana_postings.is_empty()
+        if self.use_bpack_section {
+            self.bpack_has_katakana
+        } else {
+            !self.katakana_postings.is_empty()
+        }
     }
 
     /// Searches strictly across scripts (`Katakana query -> ASCII facts`, `ASCII query -> Katakana facts`).
@@ -530,6 +558,9 @@ impl PhoneticBpackIndex {
     ) -> Vec<BpackHit> {
         if q_phon.is_empty() || top_k == 0 {
             return Vec::new();
+        }
+        if self.use_bpack_section {
+            return pack.search_phonetic_cross_script(q_phon, facet_filter, tombstone, top_k);
         }
         let mut scores: HashMap<u32, f64> = HashMap::new();
         for qt in q_phon {
@@ -934,6 +965,91 @@ impl QueryContentMatcher {
         }
         false
     }
+
+    /// Computes a 40-bit zero-false-negative disjunctive Bloom mask over all non-substring
+    /// content features of this query. Returns `None` when `structured_ids` is non-empty
+    /// (arbitrary substring matches bypass the Bloom pre-filter and run `matches_fact` directly).
+    pub fn disjunctive_bloom40(&self) -> Option<u64> {
+        if self.is_empty() {
+            return Some(0);
+        }
+        if !self.structured_ids.is_empty() {
+            return None;
+        }
+        let mut mask = 0u64;
+        for s in &self.ascii_stems {
+            mask |= content_bloom40_bit(1, s.as_bytes());
+        }
+        for qk in &self.katakana_words {
+            mask |= katakana_edge_bloom40_bits(qk);
+        }
+        for c in &self.kanji_compounds {
+            mask |= content_bloom40_bit(3, c.as_bytes());
+        }
+        for &h in &self.kanji_heads {
+            mask |= content_bloom40_bit(4, &(h as u32).to_le_bytes());
+        }
+        for qt in &self.phonetics {
+            let opposite_tag = if qt.is_katakana { 6 } else { 5 };
+            mask |= phonetic_edge_bloom40_bits(opposite_tag, &qt.skeleton);
+        }
+        Some(mask)
+    }
+}
+
+#[inline]
+fn content_bloom40_bit(tag: u8, bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    h ^= tag as u64;
+    h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    1u64 << ((h % 40) as u32)
+}
+
+#[inline]
+fn katakana_edge_bloom40_bits(word: &str) -> u64 {
+    let chars: Vec<char> = word.chars().collect();
+    if chars.len() < 2 {
+        return 0;
+    }
+    let first2: String = chars[..2].iter().collect();
+    let last2: String = chars[chars.len() - 2..].iter().collect();
+    content_bloom40_bit(2, first2.as_bytes()) | content_bloom40_bit(2, last2.as_bytes())
+}
+
+#[inline]
+fn phonetic_edge_bloom40_bits(tag: u8, skel: &str) -> u64 {
+    let b = skel.as_bytes();
+    if b.len() < 2 {
+        return 0;
+    }
+    content_bloom40_bit(tag, &b[..2]) | content_bloom40_bit(tag, &b[b.len() - 2..])
+}
+
+/// Computes the 40-bit zero-false-negative content feature Bloom mask stored in `.bpack` v2 `FactMetaV2`.
+pub(crate) fn compute_fact_content_bloom40(fact_text: &str) -> u64 {
+    let mut mask = 0u64;
+    for s in extract_ascii_content_stems(fact_text) {
+        mask |= content_bloom40_bit(1, s.as_bytes());
+    }
+    for fk in extract_katakana_words(fact_text) {
+        mask |= katakana_edge_bloom40_bits(&fk);
+    }
+    let (f_comp, f_heads) = extract_kanji_units(fact_text);
+    for c in f_comp {
+        mask |= content_bloom40_bit(3, c.as_bytes());
+    }
+    for h in f_heads {
+        mask |= content_bloom40_bit(4, &(h as u32).to_le_bytes());
+    }
+    for ft in extract_phonetic_tokens(fact_text) {
+        let tag = if ft.is_katakana { 5 } else { 6 };
+        mask |= phonetic_edge_bloom40_bits(tag, &ft.skeleton);
+    }
+    mask
 }
 
 /// Returns `true` iff `fact_text` shares at least one substantive content stem, structured
@@ -1055,9 +1171,20 @@ pub fn search_bpack_extended<T: Tokenizer>(
             }
         }
         let q_matcher = QueryContentMatcher::new(q);
+        let q_bloom = q_matcher.disjunctive_bloom40();
+        let has_bloom = pack.has_content_bloom();
         let mut list: Vec<BpackHit> = by_dense
             .into_values()
-            .filter(|h| q_matcher.matches_fact(&tokenizer.decode(&pack.fact_tokens(h.dense_id))))
+            .filter(|h| {
+                if has_bloom {
+                    if let Some(qm) = q_bloom {
+                        if (pack.fact_content_bloom40(h.dense_id) & qm) == 0 {
+                            return false;
+                        }
+                    }
+                }
+                q_matcher.matches_fact(&tokenizer.decode(&pack.fact_tokens(h.dense_id)))
+            })
             .collect();
         list.sort_by(|a, b| {
             b.score

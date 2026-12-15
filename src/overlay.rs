@@ -1464,9 +1464,23 @@ impl OverlayEngine {
         }
 
         let q_matcher = crate::reasoning::QueryContentMatcher::new(query_text);
+        let q_bloom = q_matcher.disjunctive_bloom40();
+        let base_has_bloom = self.base.has_content_bloom();
         let mut results: Vec<OverlayHit> = merged
             .into_values()
-            .filter(|h| h.anchor_matched || q_matcher.matches_fact(&self.hit_text(tokenizer, h)))
+            .filter(|h| {
+                if h.anchor_matched {
+                    return true;
+                }
+                if base_has_bloom {
+                    if let (OverlaySource::Base { dense_id }, Some(qm)) = (&h.source, q_bloom) {
+                        if (self.base.fact_content_bloom40(*dense_id) & qm) == 0 {
+                            return false;
+                        }
+                    }
+                }
+                q_matcher.matches_fact(&self.hit_text(tokenizer, h))
+            })
             .collect();
         results.sort_by(|a, b| {
             b.score

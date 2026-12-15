@@ -265,3 +265,326 @@ fn relation_graph_csr_bidirectional_lookup() {
 
     let _ = std::fs::remove_file(&path);
 }
+
+
+#[test]
+fn v1_backward_compat_and_v2_u24_arena_and_separated_skip_wand_parity() {
+    use babelea::bpack::{write_bpack_v1, BPACK_VERSION, BPACK_VERSION_V1};
+    use babelea::tokenizer::O200kTokenizer;
+
+    let tok = O200kTokenizer::new();
+    let mut store = Store::new();
+    let mut index = Index::new();
+
+    let mut corpus = String::new();
+    for i in 0..2500 {
+        if i == 11 || i == 93 || i == 340 || i == 999 || i == 1750 || i == 2412 {
+            corpus.push_str(&format!(
+                "Shard node{i} coordinates distributed Raft consensus lease renewal. "
+            ));
+        } else if i % 4 == 0 {
+            corpus.push_str(&format!(
+                "Shard worker{i} processes routine background checkpoint batch {i}. "
+            ));
+        } else {
+            corpus.push_str(&format!(
+                "Shard metric{i} records periodic latency histogram sample {i}. "
+            ));
+        }
+    }
+
+    ingest(
+        &mut store,
+        &mut index,
+        &SentenceAtomizer,
+        &tok,
+        &corpus,
+        "raft-cluster",
+        20_100,
+    );
+
+    let p_v1 = temp_path("parity_v1.bpack");
+    let p_v2 = temp_path("parity_v2.bpack");
+    let bytes_v1 = write_bpack_v1(&p_v1, &store, &index, &tok, &BuildOptions::default()).unwrap();
+    let bytes_v2 = write_bpack(&p_v2, &store, &index, &tok, &BuildOptions::default()).unwrap();
+
+    let pack_v1 = Bpack::open(&p_v1).unwrap();
+    let pack_v2 = Bpack::open(&p_v2).unwrap();
+
+    assert_eq!(pack_v1.version(), BPACK_VERSION_V1);
+    assert!(!pack_v1.is_u24_arena());
+    assert!(!pack_v1.has_separated_skip());
+    assert!(!pack_v1.has_phonetic_index());
+    assert!(!pack_v1.has_content_bloom());
+
+    assert_eq!(pack_v2.version(), BPACK_VERSION);
+    assert!(pack_v2.is_u24_arena(), "o200k_base tokens fit in u24 arena");
+    assert!(pack_v2.has_separated_skip());
+    assert!(pack_v2.has_phonetic_index());
+    assert!(pack_v2.has_content_bloom());
+    let arena_v1 = pack_v1.token_arena_byte_len();
+    let arena_v2 = pack_v2.token_arena_byte_len();
+    let total_toks = arena_v1 / 4;
+    assert_eq!(
+        arena_v2,
+        total_toks * 3 + 1,
+        "u24 TokenArena must shrink token storage by 25% ({arena_v2} vs {arena_v1}; files {bytes_v2} vs {bytes_v1})"
+    );
+
+    // Every fact's decoded TokenBlock matches identically across v1 and v2.
+    assert_eq!(pack_v1.num_facts(), pack_v2.num_facts());
+    for d in 0..pack_v2.num_facts() {
+        assert_eq!(pack_v1.fact_tokens(d), pack_v2.fact_tokens(d));
+    }
+
+    // Exact Top-K WAND parity and block-skip parity across multi-term queries.
+    for query in [
+        "Shard coordinates distributed Raft consensus lease renewal",
+        "Shard worker processes background checkpoint",
+        "periodic latency histogram sample 1234",
+    ] {
+        let qt = tok.encode_text(query);
+        let (h1, s1) = pack_v1.search_block_max_wand(&qt, None, None, 8);
+        let (h2, s2) = pack_v2.search_block_max_wand(&qt, None, None, 8);
+        assert_eq!(h1.len(), h2.len());
+        for (a, b) in h1.iter().zip(h2.iter()) {
+            assert_eq!(a.dense_id, b.dense_id);
+            assert_eq!(a.fact_id, b.fact_id);
+            assert!((a.score - b.score).abs() < 1e-9);
+        }
+        assert_eq!(s1.docs_scored, s2.docs_scored);
+        assert!(s2.blocks_skipped > 0);
+    }
+
+    pack_v1.verify_integrity().unwrap();
+    pack_v2.verify_integrity().unwrap();
+
+    let _ = std::fs::remove_file(&p_v1);
+    let _ = std::fs::remove_file(&p_v2);
+}
+
+#[test]
+fn v2_o1_header_validation_on_mmap_open_and_explicit_verify_integrity() {
+    use babelea::tokenizer::O200kTokenizer;
+
+    let tok = O200kTokenizer::new();
+    let mut store = Store::new();
+    let mut index = Index::new();
+    ingest(
+        &mut store,
+        &mut index,
+        &SentenceAtomizer,
+        &tok,
+        "AegisDB replicates WAL segments synchronously across three availability zones.",
+        "aegis",
+        20_100,
+    );
+
+    let path = temp_path("o1_crc_v2.bpack");
+    write_bpack(&path, &store, &index, &tok, &BuildOptions::default()).unwrap();
+    let orig = std::fs::read(&path).unwrap();
+
+    // 1) Corrupting header or section directory fails Bpack::open in O(1).
+    let mut bad_hdr = orig.clone();
+    bad_hdr[24] ^= 0x01;
+    let p_bad_hdr = temp_path("o1_bad_hdr.bpack");
+    std::fs::write(&p_bad_hdr, &bad_hdr).unwrap();
+    assert!(Bpack::open(&p_bad_hdr).is_err());
+
+    let mut bad_dir = orig.clone();
+    bad_dir[72] ^= 0x01;
+    let p_bad_dir = temp_path("o1_bad_dir.bpack");
+    std::fs::write(&p_bad_dir, &bad_dir).unwrap();
+    assert!(Bpack::open(&p_bad_dir).is_err());
+
+    // 2) Appending trailing garbage changes file size and fails O(1) header CRC immediately.
+    let mut bad_len = orig.clone();
+    bad_len.push(0xaa);
+    let p_bad_len = temp_path("o1_bad_len.bpack");
+    std::fs::write(&p_bad_len, &bad_len).unwrap();
+    assert!(Bpack::open(&p_bad_len).is_err());
+
+    // 3) Flipping a trailing payload byte does not stall mmap Bpack::open,
+    //    and explicit verify_integrity() catches it immediately.
+    let mut bad_pay = orig;
+    let last = bad_pay.len() - 1;
+    bad_pay[last] ^= 0xff;
+    let p_bad_pay = temp_path("o1_bad_pay.bpack");
+    std::fs::write(&p_bad_pay, &bad_pay).unwrap();
+    let opened = Bpack::open(&p_bad_pay).expect("O(1) mmap open skips full payload scan");
+    assert!(
+        opened.verify_integrity().is_err(),
+        "verify_integrity must detect 1-byte payload corruption"
+    );
+
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&p_bad_hdr);
+    let _ = std::fs::remove_file(&p_bad_dir);
+    let _ = std::fs::remove_file(&p_bad_len);
+    let _ = std::fs::remove_file(&p_bad_pay);
+}
+
+#[test]
+fn v2_fact_meta_64b_supports_over_65536_source_packs_and_64bit_spans() {
+    use babelea::bpack::FactMetaV2;
+    use babelea::fact::TokenBlock;
+
+    assert_eq!(std::mem::size_of::<FactMetaV2>(), 64);
+
+    // Verify 48-bit block_offset helper (> u32::MAX tokens).
+    let sample_meta = FactMetaV2 {
+        fact_id_hash: 42,
+        facet_mask: 1,
+        block_off_lo: 0x1234_5678,
+        block_off_hi: 0x0003,
+        block_len: 12,
+        kind_flags: 0,
+        title_len: 0,
+        source_pack_id: 70_000,
+        valid_from: i32::MIN,
+        valid_to: i32::MIN,
+        recorded_at: 20_000,
+        title_off: 0,
+        span_start: 5_000_000_000,
+        content_bloom_and_span_len: (0x55aa_1122_33u64 << 24) | 128,
+    };
+    assert_eq!(sample_meta.block_offset(), (3u64 << 32) | 0x1234_5678);
+    assert_eq!(sample_meta.span_len(), 128);
+    assert_eq!(sample_meta.content_bloom40(), 0x55aa_1122_33);
+
+    // Build a template fact and replicate across 66,000 distinct pack names (> u16::MAX = 65,535)
+    // plus one fact with a > 4 GiB source_span on 64-bit targets.
+    let tok = NaiveTokenizer;
+    let mut tmpl_store = Store::new();
+    let mut tmpl_index = Index::new();
+    ingest(
+        &mut tmpl_store,
+        &mut tmpl_index,
+        &SentenceAtomizer,
+        &tok,
+        "Module exports deterministic state entry.",
+        "seed",
+        20_100,
+    );
+    let template = tmpl_store.all_facts().next().unwrap().clone();
+
+    let mut store = Store::new();
+    let mut index = Index::new();
+    for i in 0..66_000u32 {
+        let mut f = template.clone();
+        f.id = (i as u64) + 1;
+        f.block = TokenBlock {
+            tokens: vec![100 + (i % 97)],
+        };
+        f.surface_tokens = f.block.tokens.clone();
+        f.source.pack = format!("repo/mod_{i:05}.rs");
+        f.source.span = if i == 65_999 && usize::BITS >= 64 {
+            (5_000_000_000usize, 5_000_000_064usize)
+        } else {
+            (0, 16)
+        };
+        index.add(&f);
+        store.insert(f);
+    }
+
+    let p = temp_path("over_65k_packs.bpack");
+    write_bpack(&p, &store, &index, &tok, &BuildOptions::default()).unwrap();
+    let pack = Bpack::open(&p).unwrap();
+    assert_eq!(pack.num_facts(), 66_000);
+    assert_eq!(pack.facet_names().len(), 66_000);
+
+    // Dense IDs are sorted by FactId (1..=66_000), so dense_id == 65_999 is mod_65999.rs.
+    let last_dense = 65_999u32;
+    let m2 = pack.fact_meta_v2(last_dense).unwrap();
+    assert_eq!(m2.source_pack_id, 65_999);
+    assert_eq!(pack.fact_pack_name(last_dense), Some("repo/mod_65999.rs"));
+    assert_eq!(pack.fact_pack_name(0), Some("repo/mod_00000.rs"));
+    if usize::BITS >= 64 {
+        assert_eq!(
+            pack.fact_span(last_dense),
+            Some((5_000_000_000usize, 5_000_000_064usize))
+        );
+    }
+
+    let _ = std::fs::remove_file(&p);
+}
+
+#[test]
+fn v2_write_time_phonetic_section_zero_decode_parity_and_overlay_search() {
+    use babelea::overlay::OverlayEngine;
+    use babelea::reasoning::{extract_phonetic_tokens, PhoneticBpackIndex};
+    use babelea::tokenizer::O200kTokenizer;
+
+    let tok = O200kTokenizer::new();
+    let mut store = Store::new();
+    let mut index = Index::new();
+
+    let statements = [
+        ("The Redis cache eviction policy is allkeys-lru.", "infra"),
+        ("Primary PostgreSQL database listens on port 5432.", "infra"),
+        ("Gateway rate limit is 1200 requests per minute.", "gateway"),
+        ("Staging cluster deploys every Tuesday at 03:00 UTC.", "ops"),
+        ("OAuth login session expires after 8 hours.", "auth"),
+        ("メトリクスサーバーはポート9090で稼働しています。", "monitoring"),
+        ("バックアップのリージョンは東京に配置されています。", "dr"),
+    ];
+    for (stmt, pack_name) in statements {
+        ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            stmt,
+            pack_name,
+            20_100,
+        );
+    }
+
+    let path = temp_path("phonetic_v2.bpack");
+    write_bpack(&path, &store, &index, &tok, &BuildOptions::default()).unwrap();
+    let pack = Bpack::open(&path).unwrap();
+
+    assert!(pack.has_phonetic_index());
+    assert!(pack.phonetic_has_katakana());
+
+    let zero_copy_idx = PhoneticBpackIndex::build(&pack, &tok);
+    assert!(
+        zero_copy_idx.is_zero_copy_section(),
+        "v2 Bpack must attach TAG_PHONETIC_INDEX without runtime BPE decoding"
+    );
+    let in_mem_idx = PhoneticBpackIndex::build_in_memory(&pack, &tok);
+
+    for query in [
+        "キャッシュのポリシーは？",
+        "データベースのポート番号",
+        "レートリミットの上限",
+        "ステージングのデプロイ曜日",
+        "ログインの有効期限",
+        "Where is the metrics server running?",
+        "Which backup region is configured?",
+    ] {
+        let q_phon = extract_phonetic_tokens(query);
+        assert!(!q_phon.is_empty(), "expected phonetic tokens for {query}");
+        let hits_v2 = zero_copy_idx.search_cross_script(&pack, &q_phon, None, None, 10);
+        let hits_mem = in_mem_idx.search_cross_script(&pack, &q_phon, None, None, 10);
+        assert!(!hits_v2.is_empty(), "expected cross-script hit for {query}");
+        assert_eq!(hits_v2.len(), hits_mem.len(), "hit count mismatch on {query}");
+        for (a, b) in hits_v2.iter().zip(hits_mem.iter()) {
+            assert_eq!(a.dense_id, b.dense_id);
+            assert_eq!(a.fact_id, b.fact_id);
+            assert!((a.score - b.score).abs() < 1e-9);
+        }
+    }
+
+    // Verify OverlayEngine::search uses both precompiled phonetic section and 40-bit content Bloom cleanly.
+    let engine = OverlayEngine::open(&path, None).unwrap();
+    let (ov_hits, _) = engine.search(&tok, "レートリミットは何件ですか？", &[], None, 5);
+    assert!(!ov_hits.is_empty());
+    assert!(engine.hit_text(&tok, &ov_hits[0]).contains("1200"));
+
+    // Unrelated particle-only / stopword query returns zero noise hits.
+    let (noise_hits, _) = engine.search(&tok, "それは何ですか？", &[], None, 5);
+    assert!(noise_hits.is_empty());
+
+    let _ = std::fs::remove_file(&path);
+}

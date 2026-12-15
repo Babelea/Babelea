@@ -1,23 +1,29 @@
-//! `.bpack` v1 — zero-copy `mmap`-backed binary knowledge pack with
-//! Block-Max WAND pruning, facet-mask cross-patch isolation, CSR
-//! relation graphs, and sidecar `.btomb` tombstones.
+//! `.bpack` v1 & v2 — zero-copy `mmap`-backed binary knowledge pack with
+//! O(1) cold-open header verification, 64B cache-line-aligned `FactMetaV2`,
+//! packed `u24` `TokenArena`, separated `BlockSkipEntry` $O(\log B)$ Block-Max
+//! WAND pruning, write-time precompiled cross-script phonetic index, facet-mask
+//! isolation, CSR relation graphs, and sidecar `.btomb` tombstones.
 //!
 //! Layout (all little-endian, 64-byte aligned sections):
-//! - Header (64B): magic `BPACK\0\x01\0`, version, tokenizer hash,
-//!   counts, section directory count, FNV-1a checksum.
+//! - Header (64B): magic `BPACK\0\x02\0` (or legacy `BPACK\0\x01\0`), version,
+//!   flags, tokenizer hash, counts, section directory count, O(1) header+dir CRC
+//!   (v2) or full-file FNV-1a (v1), and v2 payload checksum (`pad`).
 //! - Section directory: `num_sections * SectionEntry(24B)`.
 //! - Sections:
-//!   1. `FactMeta[]` (56B fixed stride, indexed by dense `u32` id)
-//!   2. `TokenArena` (`[u32]` flat concatenation of all `TokenBlock`s)
-//!   3. `TokenDict` + `TokenPostings` (128-doc blocks with delta varint + `block_max_score`)
+//!   1. `FactMeta[]` (`56B` in v1; `64B` `FactMetaV2` in v2, indexed by dense `u32` id)
+//!   2. `TokenArena` (`[u24]` 3B packed when `BPACK_FLAG_ARENA_U24`, else `[u32]`)
+//!   3. `TokenDict` + `TokenPostings` (128-doc blocks; separated `BlockSkipEntry[]` in v2)
 //!   4. `WordDict` + `WordPostings` (same Block-Max format for ASCII word hashes)
 //!   5. `EntityDict` + `EntityPostings` (same Block-Max format for entity surface hashes)
-//!   6. `AliasCsr` (per-fact alias & predicate token sequences)
+//!   6. `AliasCsr` (per-fact alias & predicate token sequences; `u32` or `u64` offsets)
 //!   7. `RelationCsr` (entity -> outgoing/incoming typed relation edges)
-//!   8. `StringPool` (UTF-8 titles, source pack names, facet names)
+//!   8. `StringPool` (UTF-8 titles)
+//!   9. `FacetTable` (`(bit, pack_name)` entries indexed by 32-bit `source_pack_id`)
+//!  10. `PhoneticIndex` (v2 write-time Katakana & ASCII consonant-skeleton CSR + postings)
 
 use crate::fact::{fnv1a, Day, Fact, FactId, FactKind, RelationKind, TokenId};
 use crate::index::Index;
+use crate::reasoning::PhoneticToken;
 use crate::retrieve::kind_weight;
 use crate::store::Store;
 use crate::tokenizer::Tokenizer;
@@ -26,11 +32,21 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
 
-pub const BPACK_MAGIC: [u8; 8] = *b"BPACK\x00\x01\x00";
-pub const BPACK_VERSION: u32 = 1;
+pub const BPACK_MAGIC_V1: [u8; 8] = *b"BPACK\x00\x01\x00";
+pub const BPACK_MAGIC: [u8; 8] = *b"BPACK\x00\x02\x00";
+pub const BPACK_VERSION_V1: u32 = 1;
+pub const BPACK_VERSION: u32 = 2;
 pub const BLOCK_SIZE: usize = 128;
 
+/// `.bpack` v2 header flags (`BpackHeader::flags`).
+pub const BPACK_FLAG_ARENA_U24: u32 = 1 << 0;
+pub const BPACK_FLAG_SEPARATED_SKIP: u32 = 1 << 1;
+pub const BPACK_FLAG_HEADER_CRC_O1: u32 = 1 << 2;
+pub const BPACK_FLAG_ALIAS_U64: u32 = 1 << 3;
+
 const SECTION_ALIGN: usize = 64;
+const U24_MAX: u32 = 0x00ff_ffff;
+const U48_MAX: u64 = (1u64 << 48) - 1;
 
 const TAG_FACT_META: u32 = 1;
 const TAG_TOKEN_ARENA: u32 = 2;
@@ -44,8 +60,9 @@ const TAG_ALIAS_CSR: u32 = 9;
 const TAG_RELATION_CSR: u32 = 10;
 const TAG_STRING_POOL: u32 = 11;
 const TAG_FACET_TABLE: u32 = 12;
+const TAG_PHONETIC_INDEX: u32 = 13;
 
-/// Bit flags packed into `FactMeta::kind_flags`.
+/// Bit flags packed into `FactMeta::kind_flags` / `FactMetaV2::kind_flags`.
 pub const FLAG_KIND_MASK: u16 = 0b11;
 pub const FLAG_DERIVED: u16 = 1 << 2;
 pub const FLAG_EXPLICIT_VALIDITY: u16 = 1 << 3;
@@ -80,7 +97,7 @@ pub struct SectionEntry {
     pub length: u64,
 }
 
-/// Fixed 56-byte per-fact metadata record (8-byte aligned, indexed by `DenseId`).
+/// Fixed 56-byte per-fact metadata record (`.bpack` v1 wire layout & legacy API view).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FactMeta {
@@ -135,7 +152,96 @@ impl FactMeta {
     }
 }
 
-/// Fixed 32-byte posting dictionary entry, sorted by `key` ascending.
+/// Fixed 64-byte (1 CPU cache line) per-fact metadata record in `.bpack` v2.
+///
+/// Expands `.bpack` v1 (`56B`) to support:
+/// - 48-bit token arena offset (`281.47T` tokens per shard vs `4.29B` in v1)
+/// - 32-bit `source_pack_id` (`4.29B` distinct source files/packs vs `65,535` in v1)
+/// - 64-bit verbatim `.bsrc` byte offset (`16 EiB` vs `4 GiB` in v1) + 24-bit span length
+/// - 40-bit zero-false-negative content-feature Bloom mask (`content_bloom40()`)
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FactMetaV2 {
+    pub fact_id_hash: u64,
+    pub facet_mask: u64,
+    pub block_off_lo: u32,
+    pub block_off_hi: u16,
+    pub block_len: u16,
+    pub kind_flags: u16,
+    pub title_len: u16,
+    pub source_pack_id: u32,
+    pub valid_from: i32,
+    pub valid_to: i32,
+    pub recorded_at: i32,
+    pub title_off: u32,
+    pub span_start: u64,
+    pub content_bloom_and_span_len: u64,
+}
+
+impl FactMetaV2 {
+    #[inline]
+    pub fn block_offset(&self) -> u64 {
+        ((self.block_off_hi as u64) << 32) | (self.block_off_lo as u64)
+    }
+
+    #[inline]
+    pub fn span_len(&self) -> u32 {
+        (self.content_bloom_and_span_len & (U24_MAX as u64)) as u32
+    }
+
+    #[inline]
+    pub fn content_bloom40(&self) -> u64 {
+        self.content_bloom_and_span_len >> 24
+    }
+
+    #[inline]
+    pub fn kind(&self) -> FactKind {
+        match self.kind_flags & FLAG_KIND_MASK {
+            0 => FactKind::Assertion,
+            1 => FactKind::Event,
+            2 => FactKind::Preference,
+            _ => FactKind::Instruction,
+        }
+    }
+
+    #[inline]
+    pub fn is_derived(&self) -> bool {
+        (self.kind_flags & FLAG_DERIVED) != 0
+    }
+
+    #[inline]
+    pub fn is_superseded(&self) -> bool {
+        (self.kind_flags & FLAG_SUPERSEDED) != 0
+    }
+
+    #[inline]
+    pub fn to_v1_compat(&self) -> FactMeta {
+        let off64 = self.block_offset();
+        let s_start = self.span_start.min(u32::MAX as u64) as u32;
+        let s_end = self
+            .span_start
+            .saturating_add(self.span_len() as u64)
+            .min(u32::MAX as u64) as u32;
+        FactMeta {
+            fact_id_hash: self.fact_id_hash,
+            facet_mask: self.facet_mask,
+            block_off: off64.min(u32::MAX as u64) as u32,
+            block_len: self.block_len,
+            kind_flags: self.kind_flags,
+            valid_from: self.valid_from,
+            valid_to: self.valid_to,
+            recorded_at: self.recorded_at,
+            title_off: self.title_off,
+            title_len: self.title_len,
+            source_pack_id: self.source_pack_id.min(u16::MAX as u32) as u16,
+            span_start: s_start,
+            span_end: s_end,
+            pad: 0,
+        }
+    }
+}
+
+/// Fixed 32-byte posting dictionary entry (`.bpack` v1 wire layout), sorted by `key` ascending.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PostingDictEntry {
@@ -151,6 +257,36 @@ impl PostingDictEntry {
     pub fn max_score(&self) -> f32 {
         f32::from_bits(self.max_score_bits)
     }
+}
+
+/// Fixed 40-byte posting dictionary entry in `.bpack` v2 (`64-bit` `byte_len`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PostingDictEntryV2 {
+    pub key: u64,
+    pub offset: u64,
+    pub byte_len: u64,
+    pub df: u32,
+    pub num_blocks: u32,
+    pub max_score_bits: u32,
+    pub reserved: u32,
+}
+
+impl PostingDictEntryV2 {
+    #[inline]
+    pub fn max_score(&self) -> f32 {
+        f32::from_bits(self.max_score_bits)
+    }
+}
+
+/// Fixed 12-byte contiguous block-skip record at the head of each `.bpack` v2 posting list,
+/// enabling $O(\log B)$ galloping/binary block jumps without touching varint payload pages.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockSkipEntry {
+    pub last_doc: u32,
+    pub block_max_bits: u32,
+    pub rel_payload_end: u32,
 }
 
 /// Fixed 24-byte relation edge in `RelationCsr`.
@@ -169,7 +305,10 @@ pub struct CompactRelationEdge {
 const _: () = assert!(std::mem::size_of::<BpackHeader>() == 64);
 const _: () = assert!(std::mem::size_of::<SectionEntry>() == 24);
 const _: () = assert!(std::mem::size_of::<FactMeta>() == 56);
+const _: () = assert!(std::mem::size_of::<FactMetaV2>() == 64);
 const _: () = assert!(std::mem::size_of::<PostingDictEntry>() == 32);
+const _: () = assert!(std::mem::size_of::<PostingDictEntryV2>() == 40);
+const _: () = assert!(std::mem::size_of::<BlockSkipEntry>() == 12);
 const _: () = assert!(std::mem::size_of::<CompactRelationEdge>() == 24);
 
 /// Diagnostics returned by Block-Max WAND search.
@@ -244,7 +383,7 @@ impl Tombstone {
     pub fn mask_out_facet(&mut self, pack: &Bpack, facet_bit: u64) -> usize {
         let mut count = 0usize;
         for dense_id in 0..pack.num_facts() {
-            if let Some(meta) = pack.fact_meta(dense_id) {
+            if let Some(meta) = pack.fact_meta_v2(dense_id) {
                 if (meta.facet_mask & facet_bit) != 0 && !self.is_dead(dense_id) {
                     self.mark_dead(dense_id);
                     count += 1;
@@ -326,6 +465,10 @@ impl Backing {
             Backing::Owned(v) => v.as_slice(),
         }
     }
+
+    fn is_owned(&self) -> bool {
+        matches!(self, Backing::Owned(_))
+    }
 }
 
 impl Drop for Backing {
@@ -362,7 +505,10 @@ fn mmap_readonly(path: &Path) -> io::Result<Backing> {
     }
 
     let file = File::open(path)?;
-    let len = file.metadata()?.len() as usize;
+    let raw_len = file.metadata()?.len();
+    let len = usize::try_from(raw_len).map_err(|_| {
+        io::Error::new(io::ErrorKind::InvalidData, ".bpack file too large for address space")
+    })?;
     if len == 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -370,7 +516,8 @@ fn mmap_readonly(path: &Path) -> io::Result<Backing> {
         ));
     }
     // Safety: valid fd, PROT_READ | MAP_PRIVATE, offset 0.
-    let ptr = unsafe { mmap(std::ptr::null_mut(), len, PROT_READ, MAP_PRIVATE, file.as_raw_fd(), 0) };
+    let ptr =
+        unsafe { mmap(std::ptr::null_mut(), len, PROT_READ, MAP_PRIVATE, file.as_raw_fd(), 0) };
     if ptr == (!0usize as *mut u8) {
         return Err(io::Error::last_os_error());
     }
@@ -398,7 +545,7 @@ pub struct BuildOptions {
     pub pack_facets: HashMap<String, u8>,
 }
 
-/// Immutable, zero-copy `mmap`-backed knowledge pack.
+/// Immutable, zero-copy `mmap`-backed knowledge pack (`.bpack` v1 and v2).
 pub struct Bpack {
     backing: Backing,
     header: BpackHeader,
@@ -481,18 +628,22 @@ fn encode_day(d: Option<Day>) -> i32 {
     }
 }
 
+#[inline]
 fn read_u16_le(b: &[u8], off: usize) -> u16 {
     u16::from_le_bytes(b[off..off + 2].try_into().unwrap())
 }
 
+#[inline]
 fn read_u32_le(b: &[u8], off: usize) -> u32 {
     u32::from_le_bytes(b[off..off + 4].try_into().unwrap())
 }
 
+#[inline]
 fn read_i32_le(b: &[u8], off: usize) -> i32 {
     i32::from_le_bytes(b[off..off + 4].try_into().unwrap())
 }
 
+#[inline]
 fn read_u64_le(b: &[u8], off: usize) -> u64 {
     u64::from_le_bytes(b[off..off + 8].try_into().unwrap())
 }
@@ -520,14 +671,16 @@ fn parse_header(b: &[u8]) -> io::Result<BpackHeader> {
     }
     let mut magic = [0u8; 8];
     magic.copy_from_slice(&b[0..8]);
-    if magic != BPACK_MAGIC {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid .bpack magic",
-        ));
-    }
     let version = read_u32_le(b, 8);
-    if version != BPACK_VERSION {
+    let valid_magic_ver = (magic == BPACK_MAGIC_V1 && version == BPACK_VERSION_V1)
+        || ((magic == BPACK_MAGIC || magic == BPACK_MAGIC_V1) && version == BPACK_VERSION);
+    if !valid_magic_ver {
+        if magic != BPACK_MAGIC && magic != BPACK_MAGIC_V1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid .bpack magic",
+            ));
+        }
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("unsupported .bpack version {version}"),
@@ -548,8 +701,8 @@ fn parse_header(b: &[u8]) -> io::Result<BpackHeader> {
     })
 }
 
-fn compute_checksum(buf: &[u8]) -> u64 {
-    // FNV-1a over header[0..48] + body[64..], skipping the checksum/pad fields.
+/// Legacy `.bpack` v1 full-file FNV-1a checksum (`header[0..48] + body[64..]`).
+fn compute_v1_checksum(buf: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for &byte in &buf[0..48] {
         hash ^= byte as u64;
@@ -562,7 +715,36 @@ fn compute_checksum(buf: &[u8]) -> u64 {
     hash
 }
 
-fn encode_fact_meta(m: &FactMeta, out: &mut Vec<u8>) {
+/// $O(1)$ `.bpack` v2 header + file-size + section-directory checksum (`< 1 µs` on `mmap` open,
+/// touching only the first 4 KiB page regardless of total `.bpack` size).
+fn compute_v2_header_checksum(buf: &[u8], dir_end: usize) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in &buf[0..48] {
+        hash ^= byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    for &byte in &(buf.len() as u64).to_le_bytes() {
+        hash ^= byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    for &byte in &buf[64..dir_end] {
+        hash ^= byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// Full-payload FNV-1a stored in `BpackHeader::pad` for `.bpack` v2 (`verify_integrity()`).
+fn compute_v2_payload_checksum(buf: &[u8], dir_end: usize) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in &buf[dir_end..] {
+        hash ^= byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn encode_fact_meta_v1(m: &FactMeta, out: &mut Vec<u8>) {
     out.extend_from_slice(&m.fact_id_hash.to_le_bytes());
     out.extend_from_slice(&m.facet_mask.to_le_bytes());
     out.extend_from_slice(&m.block_off.to_le_bytes());
@@ -579,7 +761,7 @@ fn encode_fact_meta(m: &FactMeta, out: &mut Vec<u8>) {
     out.extend_from_slice(&m.pad.to_le_bytes());
 }
 
-fn decode_fact_meta(b: &[u8]) -> FactMeta {
+fn decode_fact_meta_v1(b: &[u8]) -> FactMeta {
     FactMeta {
         fact_id_hash: read_u64_le(b, 0),
         facet_mask: read_u64_le(b, 8),
@@ -598,7 +780,44 @@ fn decode_fact_meta(b: &[u8]) -> FactMeta {
     }
 }
 
-fn encode_dict_entry(e: &PostingDictEntry, out: &mut Vec<u8>) {
+fn encode_fact_meta_v2(m: &FactMetaV2, out: &mut Vec<u8>) {
+    out.extend_from_slice(&m.fact_id_hash.to_le_bytes());
+    out.extend_from_slice(&m.facet_mask.to_le_bytes());
+    out.extend_from_slice(&m.block_off_lo.to_le_bytes());
+    out.extend_from_slice(&m.block_off_hi.to_le_bytes());
+    out.extend_from_slice(&m.block_len.to_le_bytes());
+    out.extend_from_slice(&m.kind_flags.to_le_bytes());
+    out.extend_from_slice(&m.title_len.to_le_bytes());
+    out.extend_from_slice(&m.source_pack_id.to_le_bytes());
+    out.extend_from_slice(&m.valid_from.to_le_bytes());
+    out.extend_from_slice(&m.valid_to.to_le_bytes());
+    out.extend_from_slice(&m.recorded_at.to_le_bytes());
+    out.extend_from_slice(&m.title_off.to_le_bytes());
+    out.extend_from_slice(&m.span_start.to_le_bytes());
+    out.extend_from_slice(&m.content_bloom_and_span_len.to_le_bytes());
+}
+
+#[inline]
+fn decode_fact_meta_v2(b: &[u8]) -> FactMetaV2 {
+    FactMetaV2 {
+        fact_id_hash: read_u64_le(b, 0),
+        facet_mask: read_u64_le(b, 8),
+        block_off_lo: read_u32_le(b, 16),
+        block_off_hi: read_u16_le(b, 20),
+        block_len: read_u16_le(b, 22),
+        kind_flags: read_u16_le(b, 24),
+        title_len: read_u16_le(b, 26),
+        source_pack_id: read_u32_le(b, 28),
+        valid_from: read_i32_le(b, 32),
+        valid_to: read_i32_le(b, 36),
+        recorded_at: read_i32_le(b, 40),
+        title_off: read_u32_le(b, 44),
+        span_start: read_u64_le(b, 48),
+        content_bloom_and_span_len: read_u64_le(b, 56),
+    }
+}
+
+fn encode_dict_entry_v1(e: &PostingDictEntry, out: &mut Vec<u8>) {
     out.extend_from_slice(&e.key.to_le_bytes());
     out.extend_from_slice(&e.offset.to_le_bytes());
     out.extend_from_slice(&e.byte_len.to_le_bytes());
@@ -607,19 +826,43 @@ fn encode_dict_entry(e: &PostingDictEntry, out: &mut Vec<u8>) {
     out.extend_from_slice(&e.max_score_bits.to_le_bytes());
 }
 
-fn decode_dict_entry(b: &[u8]) -> PostingDictEntry {
-    PostingDictEntry {
+fn decode_dict_entry_v1_as_v2(b: &[u8]) -> PostingDictEntryV2 {
+    PostingDictEntryV2 {
         key: read_u64_le(b, 0),
         offset: read_u64_le(b, 8),
-        byte_len: read_u32_le(b, 16),
+        byte_len: read_u32_le(b, 16) as u64,
         df: read_u32_le(b, 20),
         num_blocks: read_u32_le(b, 24),
         max_score_bits: read_u32_le(b, 28),
+        reserved: 0,
     }
 }
 
-/// Build Block-Max encoded postings and sorted dictionary from `(key -> sorted unique dense_ids)`.
-fn build_block_max_channel(
+fn encode_dict_entry_v2(e: &PostingDictEntryV2, out: &mut Vec<u8>) {
+    out.extend_from_slice(&e.key.to_le_bytes());
+    out.extend_from_slice(&e.offset.to_le_bytes());
+    out.extend_from_slice(&e.byte_len.to_le_bytes());
+    out.extend_from_slice(&e.df.to_le_bytes());
+    out.extend_from_slice(&e.num_blocks.to_le_bytes());
+    out.extend_from_slice(&e.max_score_bits.to_le_bytes());
+    out.extend_from_slice(&e.reserved.to_le_bytes());
+}
+
+#[inline]
+fn decode_dict_entry_v2(b: &[u8]) -> PostingDictEntryV2 {
+    PostingDictEntryV2 {
+        key: read_u64_le(b, 0),
+        offset: read_u64_le(b, 8),
+        byte_len: read_u64_le(b, 16),
+        df: read_u32_le(b, 24),
+        num_blocks: read_u32_le(b, 28),
+        max_score_bits: read_u32_le(b, 32),
+        reserved: read_u32_le(b, 36),
+    }
+}
+
+/// Build legacy `.bpack` v1 interleaved Block-Max postings and 32B dictionary.
+fn build_block_max_channel_v1(
     postings_map: &HashMap<u64, Vec<u32>>,
     doc_count: u64,
     fact_kind_weights: &[f32],
@@ -656,7 +899,6 @@ fn build_block_max_channel(
                 global_max = block_max;
             }
 
-            // Encode deltas inside block.
             let mut delta_buf = Vec::with_capacity(chunk.len() * 2);
             let mut prev = 0u32;
             for (i, &d) in chunk.iter().enumerate() {
@@ -665,7 +907,6 @@ fn build_block_max_channel(
                 prev = d;
             }
 
-            // Block header (12B): last_doc_id(u32), block_max(f32), count(u16), payload_len(u16)
             post_bytes.extend_from_slice(&last_doc.to_le_bytes());
             post_bytes.extend_from_slice(&block_max.to_bits().to_le_bytes());
             post_bytes.extend_from_slice(&(chunk.len() as u16).to_le_bytes());
@@ -682,19 +923,347 @@ fn build_block_max_channel(
             num_blocks,
             max_score_bits: global_max.to_bits(),
         };
-        encode_dict_entry(&entry, &mut dict_bytes);
+        encode_dict_entry_v1(&entry, &mut dict_bytes);
     }
 
     (dict_bytes, post_bytes)
 }
 
-/// Compile an in-memory `Store` + `Index` into `.bpack` v1 bytes.
+/// Build `.bpack` v2 separated-skip Block-Max postings (`[BlockSkipEntry(12B); B]` + `[varint_payloads]`)
+/// and 40B dictionary entries (`u64` byte length).
+fn build_block_max_channel_v2(
+    postings_map: &HashMap<u64, Vec<u32>>,
+    doc_count: u64,
+    fact_kind_weights: &[f32],
+) -> (Vec<u8>, Vec<u8>) {
+    let mut keys: Vec<u64> = postings_map.keys().copied().collect();
+    keys.sort_unstable();
+
+    let mut dict_bytes = Vec::with_capacity(keys.len() * 40);
+    let mut post_bytes = Vec::new();
+    let n = doc_count.max(1) as f64;
+
+    let mut skip_buf: Vec<u8> = Vec::new();
+    let mut payload_buf: Vec<u8> = Vec::new();
+
+    for key in keys {
+        let docs = &postings_map[&key];
+        if docs.is_empty() {
+            continue;
+        }
+        let df = docs.len() as u32;
+        let surprisal = (n / df as f64).log2() as f32;
+        let start_off = post_bytes.len() as u64;
+        let mut global_max: f32 = 0.0;
+        let num_blocks = ((docs.len() + BLOCK_SIZE - 1) / BLOCK_SIZE) as u32;
+
+        skip_buf.clear();
+        skip_buf.reserve((num_blocks as usize) * 12);
+        payload_buf.clear();
+        payload_buf.reserve(docs.len() * 2);
+
+        for chunk in docs.chunks(BLOCK_SIZE) {
+            let last_doc = *chunk.last().unwrap();
+            let mut block_max: f32 = 0.0;
+            for &d in chunk {
+                let s = surprisal * fact_kind_weights[d as usize];
+                if s > block_max {
+                    block_max = s;
+                }
+            }
+            if block_max > global_max {
+                global_max = block_max;
+            }
+
+            let mut prev = 0u32;
+            for (i, &d) in chunk.iter().enumerate() {
+                let delta = if i == 0 { d } else { d - prev };
+                write_varint(delta, &mut payload_buf);
+                prev = d;
+            }
+            let rel_payload_end = payload_buf.len().min(u32::MAX as usize) as u32;
+            skip_buf.extend_from_slice(&last_doc.to_le_bytes());
+            skip_buf.extend_from_slice(&block_max.to_bits().to_le_bytes());
+            skip_buf.extend_from_slice(&rel_payload_end.to_le_bytes());
+        }
+
+        post_bytes.extend_from_slice(&skip_buf);
+        post_bytes.extend_from_slice(&payload_buf);
+
+        let byte_len = post_bytes.len() as u64 - start_off;
+        let entry = PostingDictEntryV2 {
+            key,
+            offset: start_off,
+            byte_len,
+            df,
+            num_blocks,
+            max_score_bits: global_max.to_bits(),
+            reserved: 0,
+        };
+        encode_dict_entry_v2(&entry, &mut dict_bytes);
+    }
+
+    (dict_bytes, post_bytes)
+}
+
+/// Encode one script's phonetic consonant-skeleton CSR + 2-char prefix/suffix bucket index +
+/// delta-varint `dense_id` postings for zero-copy `TAG_PHONETIC_INDEX` lookup.
+fn encode_phonetic_subtable(map: &HashMap<String, Vec<u32>>) -> Vec<u8> {
+    let mut skels: Vec<(&String, &Vec<u32>)> = map
+        .iter()
+        .filter(|(k, v)| k.len() >= 2 && !v.is_empty())
+        .collect();
+    skels.sort_unstable_by(|a, b| a.0.cmp(b.0));
+
+    let num_skels = skels.len() as u32;
+    let mut skel_entries = Vec::with_capacity(skels.len() * 24);
+    let mut str_pool = Vec::new();
+    let mut postings = Vec::new();
+    let mut prefix_pairs: Vec<(u16, u32)> = Vec::with_capacity(skels.len());
+    let mut suffix_pairs: Vec<(u16, u32)> = Vec::with_capacity(skels.len());
+
+    for (sid, (skel, docs)) in skels.iter().enumerate() {
+        let sb = skel.as_bytes();
+        let str_off = str_pool.len() as u32;
+        let str_len = sb.len().min(u16::MAX as usize) as u16;
+        str_pool.extend_from_slice(&sb[..str_len as usize]);
+
+        let post_off = postings.len() as u64;
+        let mut prev = 0u32;
+        for (i, &d) in docs.iter().enumerate() {
+            let delta = if i == 0 { d } else { d - prev };
+            write_varint(delta, &mut postings);
+            prev = d;
+        }
+        let post_byte_len = ((postings.len() as u64) - post_off).min(u32::MAX as u64) as u32;
+        let df = docs.len() as u32;
+
+        // SkelEntry (24B): str_off(u32), df(u32), post_off(u64), post_byte_len(u32), str_len(u16), pad(u16)
+        skel_entries.extend_from_slice(&str_off.to_le_bytes());
+        skel_entries.extend_from_slice(&df.to_le_bytes());
+        skel_entries.extend_from_slice(&post_off.to_le_bytes());
+        skel_entries.extend_from_slice(&post_byte_len.to_le_bytes());
+        skel_entries.extend_from_slice(&str_len.to_le_bytes());
+        skel_entries.extend_from_slice(&0u16.to_le_bytes());
+
+        let pre2 = u16::from_le_bytes([sb[0], sb[1]]);
+        let suf2 = u16::from_le_bytes([sb[sb.len() - 2], sb[sb.len() - 1]]);
+        prefix_pairs.push((pre2, sid as u32));
+        suffix_pairs.push((suf2, sid as u32));
+    }
+
+    fn build_u16_bucket_csr(mut pairs: Vec<(u16, u32)>) -> (u32, Vec<u8>, u32, Vec<u8>) {
+        pairs.sort_unstable();
+        let mut buckets = Vec::new();
+        let mut ids = Vec::with_capacity(pairs.len() * 4);
+        let mut i = 0usize;
+        let mut num_buckets = 0u32;
+        while i < pairs.len() {
+            let key = pairs[i].0;
+            let start = i;
+            while i < pairs.len() && pairs[i].0 == key {
+                ids.extend_from_slice(&pairs[i].1.to_le_bytes());
+                i += 1;
+            }
+            let count = (i - start) as u32;
+            buckets.extend_from_slice(&key.to_le_bytes());
+            buckets.extend_from_slice(&0u16.to_le_bytes());
+            buckets.extend_from_slice(&(start as u32).to_le_bytes());
+            buckets.extend_from_slice(&count.to_le_bytes());
+            num_buckets += 1;
+        }
+        (num_buckets, buckets, pairs.len() as u32, ids)
+    }
+
+    let (num_pre_b, pre_buckets, pre_ids_cnt, pre_ids) = build_u16_bucket_csr(prefix_pairs);
+    let (num_suf_b, suf_buckets, suf_ids_cnt, suf_ids) = build_u16_bucket_csr(suffix_pairs);
+
+    let mut out = Vec::with_capacity(
+        32 + skel_entries.len()
+            + pre_buckets.len()
+            + pre_ids.len()
+            + suf_buckets.len()
+            + suf_ids.len()
+            + str_pool.len()
+            + postings.len(),
+    );
+    out.extend_from_slice(&num_skels.to_le_bytes());
+    out.extend_from_slice(&num_pre_b.to_le_bytes());
+    out.extend_from_slice(&num_suf_b.to_le_bytes());
+    out.extend_from_slice(&(skel_entries.len() as u32).to_le_bytes());
+    out.extend_from_slice(&pre_ids_cnt.to_le_bytes());
+    out.extend_from_slice(&suf_ids_cnt.to_le_bytes());
+    out.extend_from_slice(&(str_pool.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(postings.len() as u32).to_le_bytes());
+
+    out.extend_from_slice(&skel_entries);
+    out.extend_from_slice(&pre_buckets);
+    out.extend_from_slice(&pre_ids);
+    out.extend_from_slice(&suf_buckets);
+    out.extend_from_slice(&suf_ids);
+    out.extend_from_slice(&str_pool);
+    out.extend_from_slice(&postings);
+    out
+}
+
+fn encode_phonetic_section(
+    kata_map: &HashMap<String, Vec<u32>>,
+    ascii_map: &HashMap<String, Vec<u32>>,
+) -> Vec<u8> {
+    let kata_sub = encode_phonetic_subtable(kata_map);
+    let ascii_sub = encode_phonetic_subtable(ascii_map);
+    let mut out = Vec::with_capacity(16 + kata_sub.len() + ascii_sub.len());
+    out.extend_from_slice(&(kata_sub.len() as u64).to_le_bytes());
+    out.extend_from_slice(&(ascii_sub.len() as u64).to_le_bytes());
+    out.extend_from_slice(&kata_sub);
+    out.extend_from_slice(&ascii_sub);
+    out
+}
+
+struct ParsedPhoneticSub<'a> {
+    num_skels: usize,
+    num_pre_b: usize,
+    num_suf_b: usize,
+    skel_entries: &'a [u8],
+    pre_buckets: &'a [u8],
+    pre_ids: &'a [u8],
+    suf_buckets: &'a [u8],
+    suf_ids: &'a [u8],
+    str_pool: &'a [u8],
+    postings: &'a [u8],
+}
+
+impl<'a> ParsedPhoneticSub<'a> {
+    fn parse(sub: &'a [u8]) -> Option<Self> {
+        if sub.len() < 32 {
+            return None;
+        }
+        let num_skels = read_u32_le(sub, 0) as usize;
+        let num_pre_b = read_u32_le(sub, 4) as usize;
+        let num_suf_b = read_u32_le(sub, 8) as usize;
+        let skel_entries_len = read_u32_le(sub, 12) as usize;
+        let pre_ids_cnt = read_u32_le(sub, 16) as usize;
+        let suf_ids_cnt = read_u32_le(sub, 20) as usize;
+        let str_pool_len = read_u32_le(sub, 24) as usize;
+        let postings_len = read_u32_le(sub, 28) as usize;
+
+        if num_skels.checked_mul(24)? != skel_entries_len {
+            return None;
+        }
+        let pre_b_len = num_pre_b.checked_mul(12)?;
+        let pre_i_len = pre_ids_cnt.checked_mul(4)?;
+        let suf_b_len = num_suf_b.checked_mul(12)?;
+        let suf_i_len = suf_ids_cnt.checked_mul(4)?;
+
+        let o1 = 32usize.checked_add(skel_entries_len)?;
+        let o2 = o1.checked_add(pre_b_len)?;
+        let o3 = o2.checked_add(pre_i_len)?;
+        let o4 = o3.checked_add(suf_b_len)?;
+        let o5 = o4.checked_add(suf_i_len)?;
+        let o6 = o5.checked_add(str_pool_len)?;
+        let o7 = o6.checked_add(postings_len)?;
+        if o7 > sub.len() {
+            return None;
+        }
+        Some(Self {
+            num_skels,
+            num_pre_b,
+            num_suf_b,
+            skel_entries: &sub[32..o1],
+            pre_buckets: &sub[o1..o2],
+            pre_ids: &sub[o2..o3],
+            suf_buckets: &sub[o3..o4],
+            suf_ids: &sub[o4..o5],
+            str_pool: &sub[o5..o6],
+            postings: &sub[o6..o7],
+        })
+    }
+
+    fn collect_bucket_ids(
+        buckets: &[u8],
+        num_b: usize,
+        ids_buf: &[u8],
+        target_key: u16,
+        out: &mut Vec<u32>,
+    ) {
+        let mut lo = 0usize;
+        let mut hi = num_b;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let k = read_u16_le(buckets, mid * 12);
+            if k < target_key {
+                lo = mid + 1;
+            } else if k > target_key {
+                hi = mid;
+            } else {
+                let start = read_u32_le(buckets, mid * 12 + 4) as usize;
+                let count = read_u32_le(buckets, mid * 12 + 8) as usize;
+                if let Some(end) = start.checked_add(count) {
+                    if let Some(byte_end) = end.checked_mul(4) {
+                        if byte_end <= ids_buf.len() {
+                            let byte_start = start * 4;
+                            for chunk in ids_buf[byte_start..byte_end].chunks_exact(4) {
+                                out.push(u32::from_le_bytes(chunk.try_into().unwrap()));
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+        }
+    }
+
+    fn skel_record(&self, sid: u32) -> Option<(&'a str, u32, &'a [u8])> {
+        let idx = sid as usize;
+        if idx >= self.num_skels {
+            return None;
+        }
+        let base = idx * 24;
+        let str_off = read_u32_le(self.skel_entries, base) as usize;
+        let df = read_u32_le(self.skel_entries, base + 4);
+        let post_off = usize::try_from(read_u64_le(self.skel_entries, base + 8)).ok()?;
+        let post_len = read_u32_le(self.skel_entries, base + 16) as usize;
+        let str_len = read_u16_le(self.skel_entries, base + 20) as usize;
+
+        let str_end = str_off.checked_add(str_len)?;
+        let post_end = post_off.checked_add(post_len)?;
+        if str_end > self.str_pool.len() || post_end > self.postings.len() {
+            return None;
+        }
+        let s = std::str::from_utf8(&self.str_pool[str_off..str_end]).ok()?;
+        Some((s, df, &self.postings[post_off..post_end]))
+    }
+}
+
+/// Compile an in-memory `Store` + `Index` into `.bpack` v2 bytes.
 pub fn compile_to_bytes<T: Tokenizer>(
     store: &Store,
     index: &Index,
     tokenizer: &T,
     opts: &BuildOptions,
 ) -> Vec<u8> {
+    compile_to_bytes_with_version(store, index, tokenizer, opts, BPACK_VERSION)
+}
+
+/// Compile an in-memory `Store` + `Index` into legacy `.bpack` v1 bytes (for backward-compatibility tests).
+pub fn compile_to_bytes_v1<T: Tokenizer>(
+    store: &Store,
+    index: &Index,
+    tokenizer: &T,
+    opts: &BuildOptions,
+) -> Vec<u8> {
+    compile_to_bytes_with_version(store, index, tokenizer, opts, BPACK_VERSION_V1)
+}
+
+fn compile_to_bytes_with_version<T: Tokenizer>(
+    store: &Store,
+    index: &Index,
+    tokenizer: &T,
+    opts: &BuildOptions,
+    format_version: u32,
+) -> Vec<u8> {
+    let is_v2 = format_version >= BPACK_VERSION;
+
     // 1. Canonical deterministic ordering of facts by FactId ascending.
     let mut facts: Vec<&Fact> = store.all_facts().collect();
     facts.sort_unstable_by_key(|f| f.id);
@@ -705,15 +1274,15 @@ pub fn compile_to_bytes<T: Tokenizer>(
         fact_id_to_dense.insert(f.id, idx as u32);
     }
 
-    // 2. Assign source pack IDs and facet bits (0..64).
+    // 2. Assign 32-bit source pack IDs and facet bits (0..64).
     let mut pack_names: Vec<String> = facts.iter().map(|f| f.source.pack.clone()).collect();
     pack_names.sort();
     pack_names.dedup();
-    let mut pack_to_id: HashMap<String, u16> = HashMap::new();
-    let mut pack_to_facet_bit: HashMap<String, u8> = HashMap::new();
-    let mut facet_table_entries: Vec<(u8, String)> = Vec::new();
+    let mut pack_to_id: HashMap<String, u32> = HashMap::with_capacity(pack_names.len());
+    let mut pack_to_facet_bit: HashMap<String, u8> = HashMap::with_capacity(pack_names.len());
+    let mut facet_table_entries: Vec<(u8, String)> = Vec::with_capacity(pack_names.len());
     for (idx, name) in pack_names.iter().enumerate() {
-        pack_to_id.insert(name.clone(), idx as u16);
+        pack_to_id.insert(name.clone(), idx as u32);
         let bit = opts
             .pack_facets
             .get(name)
@@ -723,26 +1292,45 @@ pub fn compile_to_bytes<T: Tokenizer>(
         facet_table_entries.push((bit, name.clone()));
     }
 
-    // 3. Build StringPool, TokenArena, FactMeta[], and per-fact weights.
+    // Determine whether all tokens fit in packed u24 (3 bytes/token).
+    let use_u24 = is_v2
+        && facts
+            .iter()
+            .all(|f| f.block.tokens.iter().all(|&t| t <= U24_MAX));
+
+    // 3. Build StringPool, TokenArena, FactMeta[], per-fact weights, and v2 PhoneticIndex.
     let mut string_pool: Vec<u8> = Vec::new();
     let mut token_arena: Vec<u8> = Vec::new();
-    let mut fact_metas: Vec<u8> = Vec::with_capacity(facts.len() * 56);
+    let mut fact_metas: Vec<u8> = Vec::with_capacity(facts.len() * if is_v2 { 64 } else { 56 });
     let mut fact_kind_weights: Vec<f32> = Vec::with_capacity(facts.len());
-    let mut token_word_offset: u32 = 0;
+    let mut token_word_offset: u64 = 0;
 
-    for f in &facts {
+    let mut kata_phon_map: HashMap<String, Vec<u32>> = HashMap::new();
+    let mut ascii_phon_map: HashMap<String, Vec<u32>> = HashMap::new();
+
+    for (dense_idx, f) in facts.iter().enumerate() {
+        let dense_id = dense_idx as u32;
         let kw = kind_weight(f.kind) as f32;
         fact_kind_weights.push(kw);
 
-        let block_off = token_word_offset;
+        let block_off64 = token_word_offset.min(U48_MAX);
         let block_len = f.block.tokens.len().min(u16::MAX as usize) as u16;
-        for &tok in &f.block.tokens[..block_len as usize] {
-            token_arena.extend_from_slice(&tok.to_le_bytes());
+        if use_u24 {
+            for &tok in &f.block.tokens[..block_len as usize] {
+                let le = tok.to_le_bytes();
+                token_arena.push(le[0]);
+                token_arena.push(le[1]);
+                token_arena.push(le[2]);
+            }
+        } else {
+            for &tok in &f.block.tokens[..block_len as usize] {
+                token_arena.extend_from_slice(&tok.to_le_bytes());
+            }
         }
-        token_word_offset = token_word_offset.saturating_add(block_len as u32);
+        token_word_offset = token_word_offset.saturating_add(block_len as u64);
 
         let (title_off, title_len) = if let Some(ref t) = f.source.title {
-            let off = string_pool.len() as u32;
+            let off = string_pool.len().min(u32::MAX as usize) as u32;
             let bytes = t.as_bytes();
             let len = bytes.len().min(u16::MAX as usize);
             string_pool.extend_from_slice(&bytes[..len]);
@@ -766,23 +1354,67 @@ pub fn compile_to_bytes<T: Tokenizer>(
         let facet_mask = 1u64 << (facet_bit & 63);
         let source_pack_id = *pack_to_id.get(&f.source.pack).unwrap_or(&0);
 
-        let meta = FactMeta {
-            fact_id_hash: f.id,
-            facet_mask,
-            block_off,
-            block_len,
-            kind_flags: flags,
-            valid_from: encode_day(f.valid_from),
-            valid_to: encode_day(f.valid_to),
-            recorded_at: encode_day(Some(f.recorded_at)),
-            title_off,
-            title_len,
-            source_pack_id,
-            span_start: f.source.span.0.min(u32::MAX as usize) as u32,
-            span_end: f.source.span.1.min(u32::MAX as usize) as u32,
-            pad: 0,
-        };
-        encode_fact_meta(&meta, &mut fact_metas);
+        if is_v2 {
+            let content_bloom40 = if !f.block.tokens.is_empty() {
+                let decoded = tokenizer.decode(&f.block.tokens);
+                for pt in crate::reasoning::extract_phonetic_tokens(&decoded) {
+                    if pt.is_katakana {
+                        kata_phon_map.entry(pt.skeleton).or_default().push(dense_id);
+                    } else {
+                        ascii_phon_map.entry(pt.skeleton).or_default().push(dense_id);
+                    }
+                }
+                crate::reasoning::compute_fact_content_bloom40(&decoded)
+            } else {
+                0
+            };
+
+            let span_start = f.source.span.0 as u64;
+            let raw_span_len = f.source.span.1.saturating_sub(f.source.span.0);
+            let span_len24 = (raw_span_len as u64).min(U24_MAX as u64);
+            let content_bloom_and_span_len = (content_bloom40 << 24) | span_len24;
+
+            let meta_v2 = FactMetaV2 {
+                fact_id_hash: f.id,
+                facet_mask,
+                block_off_lo: (block_off64 & 0xffff_ffff) as u32,
+                block_off_hi: ((block_off64 >> 32) & 0xffff) as u16,
+                block_len,
+                kind_flags: flags,
+                title_len,
+                source_pack_id,
+                valid_from: encode_day(f.valid_from),
+                valid_to: encode_day(f.valid_to),
+                recorded_at: encode_day(Some(f.recorded_at)),
+                title_off,
+                span_start,
+                content_bloom_and_span_len,
+            };
+            encode_fact_meta_v2(&meta_v2, &mut fact_metas);
+        } else {
+            let meta_v1 = FactMeta {
+                fact_id_hash: f.id,
+                facet_mask,
+                block_off: block_off64.min(u32::MAX as u64) as u32,
+                block_len,
+                kind_flags: flags,
+                valid_from: encode_day(f.valid_from),
+                valid_to: encode_day(f.valid_to),
+                recorded_at: encode_day(Some(f.recorded_at)),
+                title_off,
+                title_len,
+                source_pack_id: source_pack_id.min(u16::MAX as u32) as u16,
+                span_start: f.source.span.0.min(u32::MAX as usize) as u32,
+                span_end: f.source.span.1.min(u32::MAX as usize) as u32,
+                pad: 0,
+            };
+            encode_fact_meta_v1(&meta_v1, &mut fact_metas);
+        }
+    }
+
+    if use_u24 && !token_arena.is_empty() {
+        // 1 trailing zero byte allows branchless 4-byte little-endian reads on the last u24 token.
+        token_arena.push(0);
     }
 
     // 4. Build Block-Max postings for Token, Word, and Entity channels.
@@ -798,8 +1430,11 @@ pub fn compile_to_bytes<T: Tokenizer>(
             tok_postings.insert(tok as u64, dense);
         }
     }
-    let (tok_dict, tok_post) =
-        build_block_max_channel(&tok_postings, index.doc_count, &fact_kind_weights);
+    let (tok_dict, tok_post) = if is_v2 {
+        build_block_max_channel_v2(&tok_postings, index.doc_count, &fact_kind_weights)
+    } else {
+        build_block_max_channel_v1(&tok_postings, index.doc_count, &fact_kind_weights)
+    };
 
     let mut word_postings: HashMap<u64, Vec<u32>> = HashMap::new();
     for (&wh, ids) in &index.word_postings {
@@ -813,8 +1448,11 @@ pub fn compile_to_bytes<T: Tokenizer>(
             word_postings.insert(wh, dense);
         }
     }
-    let (word_dict, word_post) =
-        build_block_max_channel(&word_postings, index.doc_count, &fact_kind_weights);
+    let (word_dict, word_post) = if is_v2 {
+        build_block_max_channel_v2(&word_postings, index.doc_count, &fact_kind_weights)
+    } else {
+        build_block_max_channel_v1(&word_postings, index.doc_count, &fact_kind_weights)
+    };
 
     let mut ent_postings: HashMap<u64, Vec<u32>> = HashMap::new();
     for (surf, ids) in &index.entity_postings {
@@ -831,21 +1469,23 @@ pub fn compile_to_bytes<T: Tokenizer>(
         v.dedup();
     }
     let num_entities = ent_postings.len() as u32;
-    let (ent_dict, ent_post) =
-        build_block_max_channel(&ent_postings, index.doc_count, &fact_kind_weights);
+    let (ent_dict, ent_post) = if is_v2 {
+        build_block_max_channel_v2(&ent_postings, index.doc_count, &fact_kind_weights)
+    } else {
+        build_block_max_channel_v1(&ent_postings, index.doc_count, &fact_kind_weights)
+    };
 
     // 5. Build Alias & Predicate CSR:
-    // [offsets: u32 * (num_facts + 1)] [payload: sequence of (kind: u8, len: u16, tokens: [u32])]
-    let mut alias_offsets: Vec<u32> = Vec::with_capacity(facts.len() + 1);
+    let mut alias_offsets: Vec<u64> = Vec::with_capacity(facts.len() + 1);
     let mut alias_payload: Vec<u8> = Vec::new();
     for f in &facts {
-        alias_offsets.push(alias_payload.len() as u32);
+        alias_offsets.push(alias_payload.len() as u64);
         for ent in &f.entities {
             for seq in &ent.alias_token_seqs {
                 if seq.is_empty() || seq.len() > u16::MAX as usize {
                     continue;
                 }
-                alias_payload.push(0u8); // 0 = entity alias seq
+                alias_payload.push(0u8);
                 alias_payload.extend_from_slice(&(seq.len() as u16).to_le_bytes());
                 for &t in seq {
                     alias_payload.extend_from_slice(&t.to_le_bytes());
@@ -856,17 +1496,26 @@ pub fn compile_to_bytes<T: Tokenizer>(
             if seq.is_empty() || seq.len() > u16::MAX as usize {
                 continue;
             }
-            alias_payload.push(1u8); // 1 = predicate seq
+            alias_payload.push(1u8);
             alias_payload.extend_from_slice(&(seq.len() as u16).to_le_bytes());
             for &t in seq {
                 alias_payload.extend_from_slice(&t.to_le_bytes());
             }
         }
     }
-    alias_offsets.push(alias_payload.len() as u32);
-    let mut alias_csr = Vec::with_capacity(alias_offsets.len() * 4 + alias_payload.len());
-    for off in alias_offsets {
-        alias_csr.extend_from_slice(&off.to_le_bytes());
+    alias_offsets.push(alias_payload.len() as u64);
+    let alias_u64 = is_v2 && alias_payload.len() > (u32::MAX as usize);
+    let mut alias_csr = Vec::with_capacity(
+        alias_offsets.len() * if alias_u64 { 8 } else { 4 } + alias_payload.len(),
+    );
+    if alias_u64 {
+        for off in alias_offsets {
+            alias_csr.extend_from_slice(&off.to_le_bytes());
+        }
+    } else {
+        for off in alias_offsets {
+            alias_csr.extend_from_slice(&(off.min(u32::MAX as u64) as u32).to_le_bytes());
+        }
     }
     alias_csr.extend_from_slice(&alias_payload);
 
@@ -918,7 +1567,7 @@ pub fn compile_to_bytes<T: Tokenizer>(
     }
 
     // 8. Assemble file with 64-byte section alignment.
-    let sections_data: Vec<(u32, Vec<u8>)> = vec![
+    let mut sections_data: Vec<(u32, Vec<u8>)> = vec![
         (TAG_FACT_META, fact_metas),
         (TAG_TOKEN_ARENA, token_arena),
         (TAG_TOKEN_DICT, tok_dict),
@@ -932,10 +1581,17 @@ pub fn compile_to_bytes<T: Tokenizer>(
         (TAG_STRING_POOL, string_pool),
         (TAG_FACET_TABLE, facet_table),
     ];
+    if is_v2 {
+        sections_data.push((
+            TAG_PHONETIC_INDEX,
+            encode_phonetic_section(&kata_phon_map, &ascii_phon_map),
+        ));
+    }
 
     let num_sections = sections_data.len() as u32;
     let dir_bytes_len = sections_data.len() * 24;
-    let mut out = vec![0u8; 64 + dir_bytes_len];
+    let dir_end = 64 + dir_bytes_len;
+    let mut out = vec![0u8; dir_end];
     pad_to_align(&mut out, SECTION_ALIGN);
 
     let mut dir_entries: Vec<SectionEntry> = Vec::with_capacity(sections_data.len());
@@ -961,10 +1617,21 @@ pub fn compile_to_bytes<T: Tokenizer>(
         out[base + 16..base + 24].copy_from_slice(&entry.length.to_le_bytes());
     }
 
+    let mut hdr_flags = 0u32;
+    if is_v2 {
+        hdr_flags |= BPACK_FLAG_SEPARATED_SKIP | BPACK_FLAG_HEADER_CRC_O1;
+        if use_u24 {
+            hdr_flags |= BPACK_FLAG_ARENA_U24;
+        }
+        if alias_u64 {
+            hdr_flags |= BPACK_FLAG_ALIAS_U64;
+        }
+    }
+
     let mut header = BpackHeader {
-        magic: BPACK_MAGIC,
-        version: BPACK_VERSION,
-        flags: 0,
+        magic: if is_v2 { BPACK_MAGIC } else { BPACK_MAGIC_V1 },
+        version: if is_v2 { BPACK_VERSION } else { BPACK_VERSION_V1 },
+        flags: hdr_flags,
         tokenizer_hash: fnv1a(tokenizer.id().as_bytes()),
         num_facts,
         num_entities,
@@ -975,12 +1642,17 @@ pub fn compile_to_bytes<T: Tokenizer>(
         pad: 0,
     };
     write_header(&header, &mut out[0..64]);
-    header.checksum = compute_checksum(&out);
+    if is_v2 {
+        header.checksum = compute_v2_header_checksum(&out, dir_end);
+        header.pad = compute_v2_payload_checksum(&out, dir_end);
+    } else {
+        header.checksum = compute_v1_checksum(&out);
+    }
     write_header(&header, &mut out[0..64]);
     out
 }
 
-/// Write a compiled `.bpack` directly to disk.
+/// Write a compiled `.bpack` v2 file directly to disk.
 pub fn write_bpack<T: Tokenizer>(
     path: &Path,
     store: &Store,
@@ -994,15 +1666,32 @@ pub fn write_bpack<T: Tokenizer>(
     Ok(bytes.len())
 }
 
+/// Write a legacy `.bpack` v1 file directly to disk (for backward-compatibility tests).
+pub fn write_bpack_v1<T: Tokenizer>(
+    path: &Path,
+    store: &Store,
+    index: &Index,
+    tokenizer: &T,
+    opts: &BuildOptions,
+) -> io::Result<usize> {
+    let bytes = compile_to_bytes_v1(store, index, tokenizer, opts);
+    let mut f = File::create(path)?;
+    f.write_all(&bytes)?;
+    Ok(bytes.len())
+}
+
 impl Bpack {
-    /// Open a `.bpack` file via read-only `mmap`, validating magic, version,
-    /// section bounds, and FNV-1a checksum.
+    /// Open a `.bpack` file (v1 or v2) via read-only `mmap`.
+    ///
+    /// On `.bpack` v2 `mmap` opens, validates magic, version, file size, section bounds,
+    /// and the $O(1)$ header + directory checksum in `< 50 µs` without page-faulting payload
+    /// sections (call [`Bpack::verify_integrity`] for an explicit full-payload FNV-1a scan).
     pub fn open(path: &Path) -> io::Result<Self> {
         let backing = mmap_readonly(path)?;
         Self::from_backing(backing)
     }
 
-    /// Construct a `Bpack` directly from owned bytes (useful for tests).
+    /// Construct a `Bpack` directly from owned bytes, verifying full header and payload integrity.
     pub fn from_bytes(bytes: Vec<u8>) -> io::Result<Self> {
         Self::from_backing(Backing::Owned(bytes))
     }
@@ -1010,30 +1699,59 @@ impl Bpack {
     fn from_backing(backing: Backing) -> io::Result<Self> {
         let buf = backing.as_slice();
         let header = parse_header(buf)?;
-        let expected_checksum = compute_checksum(buf);
-        if header.checksum != expected_checksum {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "corrupted .bpack checksum",
-            ));
-        }
 
         let dir_end = (header.num_sections as usize)
             .checked_mul(24)
             .and_then(|n| n.checked_add(64))
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "section directory overflow"))?;
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "section directory overflow")
+            })?;
         if dir_end > buf.len() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "truncated section directory",
             ));
         }
+
+        if header.version == BPACK_VERSION_V1 {
+            let expected_checksum = compute_v1_checksum(buf);
+            if header.checksum != expected_checksum {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "corrupted .bpack v1 checksum",
+                ));
+            }
+        } else {
+            let expected_hdr_crc = compute_v2_header_checksum(buf, dir_end);
+            if header.checksum != expected_hdr_crc {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "corrupted .bpack v2 header/directory checksum",
+                ));
+            }
+            if backing.is_owned() {
+                let expected_pay_crc = compute_v2_payload_checksum(buf, dir_end);
+                if header.pad != expected_pay_crc {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "corrupted .bpack v2 payload checksum",
+                    ));
+                }
+            }
+        }
+
         let mut sections = HashMap::with_capacity(header.num_sections as usize);
         for i in 0..(header.num_sections as usize) {
             let base = 64 + i * 24;
             let tag = read_u32_le(buf, base);
-            let off = read_u64_le(buf, base + 8) as usize;
-            let len = read_u64_le(buf, base + 16) as usize;
+            let raw_off = read_u64_le(buf, base + 8);
+            let raw_len = read_u64_le(buf, base + 16);
+            let off = usize::try_from(raw_off).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidData, format!("section {tag} offset overflow"))
+            })?;
+            let len = usize::try_from(raw_len).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidData, format!("section {tag} length overflow"))
+            })?;
             if off.checked_add(len).map_or(true, |end| end > buf.len()) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -1057,7 +1775,7 @@ impl Bpack {
                     let bit = sec[pos];
                     let nlen = read_u16_le(sec, pos + 1) as usize;
                     pos += 3;
-                    if pos + nlen > sec.len() {
+                    if pos.checked_add(nlen).map_or(true, |e| e > sec.len()) {
                         break;
                     }
                     if let Ok(s) = std::str::from_utf8(&sec[pos..pos + nlen]) {
@@ -1076,8 +1794,83 @@ impl Bpack {
         })
     }
 
+    /// Explicitly verify both the $O(1)$ header checksum and full-file payload FNV-1a checksum.
+    pub fn verify_integrity(&self) -> io::Result<()> {
+        let buf = self.backing.as_slice();
+        if self.header.version == BPACK_VERSION_V1 {
+            if self.header.checksum != compute_v1_checksum(buf) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "corrupted .bpack v1 checksum",
+                ));
+            }
+            return Ok(());
+        }
+        let dir_end = (self.header.num_sections as usize)
+            .checked_mul(24)
+            .and_then(|n| n.checked_add(64))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "directory overflow"))?;
+        if self.header.checksum != compute_v2_header_checksum(buf, dir_end) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "corrupted .bpack v2 header checksum",
+            ));
+        }
+        if self.header.pad != compute_v2_payload_checksum(buf, dir_end) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "corrupted .bpack v2 payload checksum",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn header(&self) -> &BpackHeader {
         &self.header
+    }
+
+    #[inline]
+    pub fn version(&self) -> u32 {
+        self.header.version
+    }
+
+    #[inline]
+    pub fn is_u24_arena(&self) -> bool {
+        (self.header.flags & BPACK_FLAG_ARENA_U24) != 0
+    }
+
+    #[inline]
+    pub fn token_arena_byte_len(&self) -> usize {
+        self.section_slice(TAG_TOKEN_ARENA).len()
+    }
+
+    #[inline]
+    pub fn has_separated_skip(&self) -> bool {
+        (self.header.flags & BPACK_FLAG_SEPARATED_SKIP) != 0
+    }
+
+    #[inline]
+    pub fn has_content_bloom(&self) -> bool {
+        self.header.version >= BPACK_VERSION
+    }
+
+    #[inline]
+    pub fn has_phonetic_index(&self) -> bool {
+        self.sections.contains_key(&TAG_PHONETIC_INDEX)
+    }
+
+    pub fn phonetic_has_katakana(&self) -> bool {
+        let sec = self.section_slice(TAG_PHONETIC_INDEX);
+        if sec.len() < 16 {
+            return false;
+        }
+        let Some(kata_len) = usize::try_from(read_u64_le(sec, 0)).ok() else {
+            return false;
+        };
+        if kata_len < 4 || 16usize.checked_add(kata_len).map_or(true, |e| e > sec.len()) {
+            return false;
+        }
+        read_u32_le(sec, 16) > 0
     }
 
     pub fn num_facts(&self) -> u32 {
@@ -1104,6 +1897,7 @@ impl Bpack {
             .map(|(bit, _)| 1u64 << (*bit & 63))
     }
 
+    #[inline]
     fn section_slice(&self, tag: u32) -> &[u8] {
         match self.sections.get(&tag) {
             Some(&(off, len)) => &self.backing.as_slice()[off..off + len],
@@ -1111,54 +1905,157 @@ impl Bpack {
         }
     }
 
-    /// O(1) lookup of a fact's fixed metadata by dense id.
-    pub fn fact_meta(&self, dense_id: u32) -> Option<FactMeta> {
+    /// O(1) lookup of a fact's 64-byte v2 metadata by dense id (lifting v1 56B records transparently).
+    #[inline]
+    pub fn fact_meta_v2(&self, dense_id: u32) -> Option<FactMetaV2> {
         if dense_id >= self.header.num_facts {
             return None;
         }
         let sec = self.section_slice(TAG_FACT_META);
-        let off = (dense_id as usize) * 56;
-        if off + 56 > sec.len() {
-            return None;
+        if self.header.version >= BPACK_VERSION {
+            let off = (dense_id as usize).checked_mul(64)?;
+            let end = off.checked_add(64)?;
+            if end > sec.len() {
+                return None;
+            }
+            Some(decode_fact_meta_v2(&sec[off..end]))
+        } else {
+            let off = (dense_id as usize).checked_mul(56)?;
+            let end = off.checked_add(56)?;
+            if end > sec.len() {
+                return None;
+            }
+            let m = decode_fact_meta_v1(&sec[off..end]);
+            let span_len = m.span_end.saturating_sub(m.span_start).min(U24_MAX) as u64;
+            Some(FactMetaV2 {
+                fact_id_hash: m.fact_id_hash,
+                facet_mask: m.facet_mask,
+                block_off_lo: m.block_off,
+                block_off_hi: 0,
+                block_len: m.block_len,
+                kind_flags: m.kind_flags,
+                title_len: m.title_len,
+                source_pack_id: m.source_pack_id as u32,
+                valid_from: m.valid_from,
+                valid_to: m.valid_to,
+                recorded_at: m.recorded_at,
+                title_off: m.title_off,
+                span_start: m.span_start as u64,
+                content_bloom_and_span_len: span_len,
+            })
         }
-        Some(decode_fact_meta(&sec[off..off + 56]))
     }
 
-    /// Zero-allocation read of a fact's `TokenBlock` into a reusable buffer (B4).
+    /// O(1) lookup of a fact's fixed metadata by dense id (legacy `FactMeta` API view).
+    #[inline]
+    pub fn fact_meta(&self, dense_id: u32) -> Option<FactMeta> {
+        if dense_id >= self.header.num_facts {
+            return None;
+        }
+        if self.header.version == BPACK_VERSION_V1 {
+            let sec = self.section_slice(TAG_FACT_META);
+            let off = (dense_id as usize).checked_mul(56)?;
+            let end = off.checked_add(56)?;
+            if end > sec.len() {
+                return None;
+            }
+            Some(decode_fact_meta_v1(&sec[off..end]))
+        } else {
+            self.fact_meta_v2(dense_id).map(|m| m.to_v1_compat())
+        }
+    }
+
+    /// O(1) read of a fact's 40-bit content-feature Bloom mask (`0` on legacy `.bpack` v1).
+    #[inline]
+    pub fn fact_content_bloom40(&self, dense_id: u32) -> u64 {
+        self.fact_meta_v2(dense_id)
+            .map(|m| m.content_bloom40())
+            .unwrap_or(0)
+    }
+
+    /// Zero-allocation read of a fact's `TokenBlock` into a reusable buffer (supporting both `u24` and `u32` arenas).
     pub fn fact_tokens_into(&self, dense_id: u32, out: &mut Vec<TokenId>) {
         out.clear();
-        let Some(meta) = self.fact_meta(dense_id) else {
+        let Some(meta) = self.fact_meta_v2(dense_id) else {
             return;
         };
         let arena = self.section_slice(TAG_TOKEN_ARENA);
         let count = meta.block_len as usize;
-        let Some(start) = (meta.block_off as usize).checked_mul(4) else {
-            return;
-        };
-        let Some(end) = count.checked_mul(4).and_then(|n| start.checked_add(n)) else {
-            return;
-        };
-        if end > arena.len() {
+        if count == 0 {
             return;
         }
-        out.reserve(count);
-        for chunk in arena[start..end].chunks_exact(4) {
-            out.push(u32::from_le_bytes(chunk.try_into().unwrap()));
+        let Some(off_elems) = usize::try_from(meta.block_offset()).ok() else {
+            return;
+        };
+
+        if self.is_u24_arena() {
+            let Some(start) = off_elems.checked_mul(3) else {
+                return;
+            };
+            let Some(byte_len) = count.checked_mul(3) else {
+                return;
+            };
+            let Some(end) = start.checked_add(byte_len) else {
+                return;
+            };
+            if end > arena.len() {
+                return;
+            }
+            out.reserve(count);
+            if end < arena.len() {
+                for i in 0..count {
+                    let p = start + i * 3;
+                    let w = u32::from_le_bytes([arena[p], arena[p + 1], arena[p + 2], arena[p + 3]]);
+                    out.push(w & U24_MAX);
+                }
+            } else {
+                for i in 0..(count - 1) {
+                    let p = start + i * 3;
+                    let w = u32::from_le_bytes([arena[p], arena[p + 1], arena[p + 2], arena[p + 3]]);
+                    out.push(w & U24_MAX);
+                }
+                let last_p = start + (count - 1) * 3;
+                out.push(u32::from_le_bytes([
+                    arena[last_p],
+                    arena[last_p + 1],
+                    arena[last_p + 2],
+                    0,
+                ]));
+            }
+        } else {
+            let Some(start) = off_elems.checked_mul(4) else {
+                return;
+            };
+            let Some(end) = count.checked_mul(4).and_then(|n| start.checked_add(n)) else {
+                return;
+            };
+            if end > arena.len() {
+                return;
+            }
+            out.reserve(count);
+            for chunk in arena[start..end].chunks_exact(4) {
+                out.push(u32::from_le_bytes(chunk.try_into().unwrap()));
+            }
         }
     }
 
-    /// Return the verbatim byte span `(start, end)` stored in `FactMeta` (E4).
+    /// Return the verbatim 64-bit byte span `(start, end)` stored in `FactMetaV2` / `FactMeta`.
     pub fn fact_span(&self, dense_id: u32) -> Option<(usize, usize)> {
-        let meta = self.fact_meta(dense_id)?;
-        let s = meta.span_start as usize;
-        let e = meta.span_end as usize;
+        let meta = self.fact_meta_v2(dense_id)?;
+        let len = meta.span_len() as u64;
+        if len == 0 {
+            return None;
+        }
+        let s = usize::try_from(meta.span_start).ok()?;
+        let e = usize::try_from(meta.span_start.checked_add(len)?).ok()?;
         if e > s { Some((s, e)) } else { None }
     }
 
     /// Extract the exact verbatim slice from `source_text` using `FactMeta`'s byte span (E4).
     pub fn verbatim_excerpt<'a>(&self, dense_id: u32, source_text: &'a str) -> Option<&'a str> {
         let (s, e) = self.fact_span(dense_id)?;
-        if e <= source_text.len() && source_text.is_char_boundary(s) && source_text.is_char_boundary(e) {
+        if e <= source_text.len() && source_text.is_char_boundary(s) && source_text.is_char_boundary(e)
+        {
             Some(&source_text[s..e])
         } else {
             None
@@ -1174,7 +2071,7 @@ impl Bpack {
 
     /// Read a fact's optional source title from `StringPool`.
     pub fn fact_title(&self, dense_id: u32) -> Option<&str> {
-        let meta = self.fact_meta(dense_id)?;
+        let meta = self.fact_meta_v2(dense_id)?;
         if meta.title_len == 0 {
             return None;
         }
@@ -1187,10 +2084,10 @@ impl Bpack {
         std::str::from_utf8(&pool[start..end]).ok()
     }
 
-    /// Resolve a fact's exact `source.pack` name via `FactMeta::source_pack_id` (preserving
-    /// distinct pack names even when >64 packs share the 64-bit `facet_mask` modulo 64).
+    /// Resolve a fact's exact `source.pack` name via 32-bit `FactMetaV2::source_pack_id` (preserving
+    /// distinct pack names across up to 4.29B packs even when sharing the 64-bit `facet_mask` modulo 64).
     pub fn fact_pack_name(&self, dense_id: u32) -> Option<&str> {
-        let meta = self.fact_meta(dense_id)?;
+        let meta = self.fact_meta_v2(dense_id)?;
         if let Some((_, name)) = self.facet_names.get(meta.source_pack_id as usize) {
             return Some(name.as_str());
         }
@@ -1203,9 +2100,9 @@ impl Bpack {
         None
     }
 
-    /// Decode `FactMeta::recorded_at` back to an optional [`Day`].
+    /// Decode `FactMetaV2::recorded_at` back to an optional [`Day`].
     pub fn fact_recorded_day(&self, dense_id: u32) -> Option<Day> {
-        let meta = self.fact_meta(dense_id)?;
+        let meta = self.fact_meta_v2(dense_id)?;
         if meta.recorded_at == DAY_NONE {
             None
         } else {
@@ -1215,8 +2112,8 @@ impl Bpack {
 
     /// Returns `true` if `dense_id` was derived transitively at write time (`FLAG_DERIVED`).
     pub fn is_fact_derived(&self, dense_id: u32) -> bool {
-        self.fact_meta(dense_id)
-            .map(|m| (m.kind_flags & FLAG_DERIVED) != 0)
+        self.fact_meta_v2(dense_id)
+            .map(|m| m.is_derived())
             .unwrap_or(false)
     }
 
@@ -1229,15 +2126,29 @@ impl Bpack {
         }
         let sec = self.section_slice(TAG_ALIAS_CSR);
         let n_offsets = (self.header.num_facts as usize).saturating_add(1);
-        let Some(header_bytes) = n_offsets.checked_mul(4) else {
+        let alias_u64 = (self.header.flags & BPACK_FLAG_ALIAS_U64) != 0;
+        let stride = if alias_u64 { 8 } else { 4 };
+        let Some(header_bytes) = n_offsets.checked_mul(stride) else {
             return out;
         };
         if sec.len() < header_bytes {
             return out;
         }
         let idx = dense_id as usize;
-        let off_start = read_u32_le(sec, idx * 4) as usize;
-        let off_end = read_u32_le(sec, (idx + 1) * 4) as usize;
+        let (off_start, off_end) = if alias_u64 {
+            let Some(s) = usize::try_from(read_u64_le(sec, idx * 8)).ok() else {
+                return out;
+            };
+            let Some(e) = usize::try_from(read_u64_le(sec, (idx + 1) * 8)).ok() else {
+                return out;
+            };
+            (s, e)
+        } else {
+            (
+                read_u32_le(sec, idx * 4) as usize,
+                read_u32_le(sec, (idx + 1) * 4) as usize,
+            )
+        };
         let Some(abs_start) = header_bytes.checked_add(off_start) else {
             return out;
         };
@@ -1271,10 +2182,15 @@ impl Bpack {
         out
     }
 
-    /// Binary search a sorted posting dictionary section.
-    fn lookup_dict(&self, dict_tag: u32, key: u64) -> Option<PostingDictEntry> {
+    /// Binary search a sorted posting dictionary section (supporting both 32B v1 and 40B v2 entries).
+    fn lookup_dict(&self, dict_tag: u32, key: u64) -> Option<PostingDictEntryV2> {
         let dict = self.section_slice(dict_tag);
-        let n = dict.len() / 32;
+        let stride = if self.header.version >= BPACK_VERSION {
+            40
+        } else {
+            32
+        };
+        let n = dict.len() / stride;
         if n == 0 {
             return None;
         }
@@ -1282,13 +2198,18 @@ impl Bpack {
         let mut hi = n;
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            let k = read_u64_le(dict, mid * 32);
+            let base = mid * stride;
+            let k = read_u64_le(dict, base);
             if k < key {
                 lo = mid + 1;
             } else if k > key {
                 hi = mid;
             } else {
-                return Some(decode_dict_entry(&dict[mid * 32..mid * 32 + 32]));
+                return if stride == 40 {
+                    Some(decode_dict_entry_v2(&dict[base..base + 40]))
+                } else {
+                    Some(decode_dict_entry_v1_as_v2(&dict[base..base + 32]))
+                };
             }
         }
         None
@@ -1316,7 +2237,6 @@ impl Bpack {
             return Vec::new();
         }
         let key = fnv1a(entity_surface.to_lowercase().as_bytes());
-        // Lower bound binary search on src_entity_hash.
         let mut lo = 0usize;
         let mut hi = n;
         while lo < hi {
@@ -1349,9 +2269,154 @@ impl Bpack {
         out
     }
 
-    /// Exact Top-K retrieval using **Block-Max WAND** over 128-doc blocks,
-    /// with optional `facet_filter` (bitmask; `None` = all facets) and
-    /// optional `.btomb` tombstone bitmap.
+    /// Zero-copy cross-script Katakana ↔ ASCII phonetic search directly over `.bpack` v2's
+    /// precompiled `TAG_PHONETIC_INDEX` section (0 BPE decodes, 0 heap index build).
+    pub fn search_phonetic_cross_script(
+        &self,
+        q_phon: &[PhoneticToken],
+        facet_filter: Option<u64>,
+        tombstone: Option<&Tombstone>,
+        top_k: usize,
+    ) -> Vec<BpackHit> {
+        if q_phon.is_empty() || top_k == 0 {
+            return Vec::new();
+        }
+        let sec = self.section_slice(TAG_PHONETIC_INDEX);
+        if sec.len() < 16 {
+            return Vec::new();
+        }
+        let Some(kata_len) = usize::try_from(read_u64_le(sec, 0)).ok() else {
+            return Vec::new();
+        };
+        let Some(ascii_len) = usize::try_from(read_u64_le(sec, 8)).ok() else {
+            return Vec::new();
+        };
+        let Some(kata_end) = 16usize.checked_add(kata_len) else {
+            return Vec::new();
+        };
+        let Some(ascii_end) = kata_end.checked_add(ascii_len) else {
+            return Vec::new();
+        };
+        if ascii_end > sec.len() {
+            return Vec::new();
+        }
+        let Some(kata_sub) = ParsedPhoneticSub::parse(&sec[16..kata_end]) else {
+            return Vec::new();
+        };
+        let Some(ascii_sub) = ParsedPhoneticSub::parse(&sec[kata_end..ascii_end]) else {
+            return Vec::new();
+        };
+
+        let num_docs = (self.header.num_facts.max(2)) as f64;
+        let mut scores: HashMap<u32, f64> = HashMap::new();
+        let mut cand_sids: Vec<u32> = Vec::new();
+
+        for qt in q_phon {
+            if qt.skeleton.len() < 2 {
+                continue;
+            }
+            let target = if qt.is_katakana {
+                if ascii_sub.num_skels == 0 {
+                    continue;
+                }
+                &ascii_sub
+            } else {
+                if kata_sub.num_skels == 0 {
+                    continue;
+                }
+                &kata_sub
+            };
+
+            let qb = qt.skeleton.as_bytes();
+            let pre2 = u16::from_le_bytes([qb[0], qb[1]]);
+            let suf2 = u16::from_le_bytes([qb[qb.len() - 2], qb[qb.len() - 1]]);
+
+            cand_sids.clear();
+            ParsedPhoneticSub::collect_bucket_ids(
+                target.pre_buckets,
+                target.num_pre_b,
+                target.pre_ids,
+                pre2,
+                &mut cand_sids,
+            );
+            ParsedPhoneticSub::collect_bucket_ids(
+                target.suf_buckets,
+                target.num_suf_b,
+                target.suf_ids,
+                suf2,
+                &mut cand_sids,
+            );
+            cand_sids.sort_unstable();
+            cand_sids.dedup();
+
+            for &sid in &cand_sids {
+                let Some((skel_str, df, post_bytes)) = target.skel_record(sid) else {
+                    continue;
+                };
+                if !crate::reasoning::phonetic_skeletons_match(&qt.skeleton, skel_str) {
+                    continue;
+                }
+                let df_f = df.max(1) as f64;
+                let idf = ((num_docs + 1.0) / (df_f + 0.5)).log2().max(1.5);
+                let exact_bonus = if skel_str == qt.skeleton { 1.25 } else { 1.0 };
+                let weight = idf * 2.2 * exact_bonus;
+
+                let mut pos = 0usize;
+                let mut prev = 0u32;
+                let mut idx = 0u32;
+                while idx < df && pos < post_bytes.len() {
+                    let Some(delta) = read_varint(post_bytes, &mut pos) else {
+                        break;
+                    };
+                    let dense_id = if idx == 0 {
+                        delta
+                    } else {
+                        prev.saturating_add(delta)
+                    };
+                    prev = dense_id;
+                    idx += 1;
+
+                    if tombstone.is_some_and(|t| t.is_dead(dense_id)) {
+                        continue;
+                    }
+                    if let Some(mask) = facet_filter {
+                        let fm = self
+                            .fact_meta_v2(dense_id)
+                            .map(|m| m.facet_mask)
+                            .unwrap_or(0);
+                        if (fm & mask) == 0 {
+                            continue;
+                        }
+                    }
+                    *scores.entry(dense_id).or_insert(0.0) += weight;
+                }
+            }
+        }
+
+        let mut out: Vec<BpackHit> = scores
+            .into_iter()
+            .filter_map(|(dense_id, score)| {
+                let meta = self.fact_meta_v2(dense_id)?;
+                Some(BpackHit {
+                    dense_id,
+                    fact_id: meta.fact_id_hash,
+                    score,
+                })
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.dense_id.cmp(&b.dense_id))
+        });
+        out.truncate(top_k);
+        out
+    }
+
+    /// Exact Top-K retrieval using **Block-Max WAND** over 128-doc blocks
+    /// (with $O(\log B)$ separated `BlockSkipEntry` galloping/binary skips on `.bpack` v2),
+    /// optional `facet_filter` (bitmask; `None` = all facets), and optional `.btomb` tombstone bitmap.
     ///
     /// Returns `(hits sorted by (score desc, fact_id asc), SearchStats)`.
     pub fn search_block_max_wand(
@@ -1366,25 +2431,34 @@ impl Bpack {
             return (Vec::new(), stats);
         }
 
-        // Deduplicate query tokens.
         let mut uniq: Vec<TokenId> = query_tokens.to_vec();
         uniq.sort_unstable();
         uniq.dedup();
 
+        let separated_skip = self.has_separated_skip();
         let post_sec = self.section_slice(TAG_TOKEN_POSTINGS);
         let mut cursors: Vec<BlockCursor<'_>> = Vec::new();
         for tok in uniq {
             if let Some(entry) = self.lookup_dict(TAG_TOKEN_DICT, tok as u64) {
-                let start = entry.offset as usize;
-                let end = start + entry.byte_len as usize;
+                let Some(start) = usize::try_from(entry.offset).ok() else {
+                    continue;
+                };
+                let Some(blen) = usize::try_from(entry.byte_len).ok() else {
+                    continue;
+                };
+                let Some(end) = start.checked_add(blen) else {
+                    continue;
+                };
                 if end <= post_sec.len() && entry.num_blocks > 0 {
                     let surprisal =
                         (self.header.doc_count.max(1) as f64 / entry.df.max(1) as f64).log2();
                     let c = BlockCursor::new(
                         &post_sec[start..end],
                         entry.num_blocks as usize,
+                        entry.df as usize,
                         entry.max_score(),
                         surprisal,
+                        separated_skip,
                     );
                     if c.has_doc() {
                         cursors.push(c);
@@ -1396,17 +2470,14 @@ impl Bpack {
             return (Vec::new(), stats);
         }
 
-        // Min-heap of size <= top_k storing worst hit on top.
         let mut heap: BinaryHeap<HeapHit> = BinaryHeap::with_capacity(top_k + 1);
         let mut theta: f64 = 0.0;
 
         loop {
-            // Remove exhausted cursors.
             cursors.retain(|c| c.has_doc());
             if cursors.is_empty() {
                 break;
             }
-            // Sort by current doc_id ascending.
             cursors.sort_unstable_by_key(|c| c.cur_doc());
 
             // 1. Find pivot term where cumulative global upper bound > theta.
@@ -1424,14 +2495,13 @@ impl Bpack {
             };
             let pivot_doc = cursors[p_idx].cur_doc();
 
-            // Extend pivot_idx to include all cursors currently at pivot_doc.
             let mut p_end = p_idx;
             while p_end + 1 < cursors.len() && cursors[p_end + 1].cur_doc() == pivot_doc {
                 p_end += 1;
             }
 
             // 2. Block-Max check: sum block_max_score for all cursors up to p_end
-            //    aligned to blocks covering pivot_doc.
+            //    aligned to blocks covering pivot_doc ($O(\log B)$ via separated BlockSkipEntry on v2).
             let mut bm_sum = 0.0f64;
             let mut min_block_end = u32::MAX;
             for c in &mut cursors[..=p_end] {
@@ -1444,10 +2514,6 @@ impl Bpack {
             }
 
             if heap.len() >= top_k && bm_sum + 1e-6 < theta {
-                // Exact Ding & Suel Block-Max skip: clamp jump target to the next
-                // cursor beyond p_end so no higher-term doc in (pivot_doc..=min_block_end]
-                // can be skipped, and advance only the highest-UB cursor in 0..=p_end
-                // (or pivot_doc + 1 if clamped).
                 let next_after_pivot = if p_end + 1 < cursors.len() {
                     cursors[p_end + 1].cur_doc()
                 } else {
@@ -1471,7 +2537,7 @@ impl Bpack {
                 continue;
             }
 
-            // 3. If first cursor is at pivot_doc, score pivot_doc; otherwise advance cursors[0] to pivot_doc.
+            // 3. Score pivot_doc if cursors[0] is aligned; else advance cursors[..p_idx] to pivot_doc.
             if cursors[0].cur_doc() == pivot_doc {
                 let mut base_score = 0.0f64;
                 for c in &mut cursors[..=p_end] {
@@ -1481,10 +2547,9 @@ impl Bpack {
                     }
                 }
 
-                // Apply tombstone, supersession, and facet_mask filter.
                 let dead = tombstone.map_or(false, |t| t.is_dead(pivot_doc));
                 if !dead {
-                    if let Some(meta) = self.fact_meta(pivot_doc) {
+                    if let Some(meta) = self.fact_meta_v2(pivot_doc) {
                         let facet_ok = facet_filter
                             .map_or(true, |mask| (meta.facet_mask & mask) != 0);
                         if !meta.is_superseded() && facet_ok {
@@ -1511,7 +2576,6 @@ impl Bpack {
                     }
                 }
             } else {
-                // Advance cursors before pivot_doc to pivot_doc.
                 for c in &mut cursors[..p_idx] {
                     if c.cur_doc() < pivot_doc {
                         c.advance_to(pivot_doc, &mut stats);
@@ -1601,7 +2665,6 @@ impl PartialOrd for HeapHit {
 
 impl Ord for HeapHit {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        // Reverse order for min-heap: smaller score is "Greater" so it pops first.
         other
             .score
             .partial_cmp(&self.score)
@@ -1610,15 +2673,19 @@ impl Ord for HeapHit {
     }
 }
 
-/// Lazy cursor over Block-Max encoded postings for one term.
+/// Lazy cursor over Block-Max encoded postings for one term (supporting both
+/// `.bpack` v2 separated `BlockSkipEntry[]` $O(\log B)$ binary/galloping skips
+/// and legacy `.bpack` v1 interleaved 12B block headers).
 struct BlockCursor<'a> {
     data: &'a [u8],
+    separated_skip: bool,
+    skip_table_bytes: usize,
+    total_df: usize,
     num_blocks: usize,
     block_idx: usize,
     block_offset: usize,
     global_max: f32,
     surprisal: f64,
-    // Decoded current block state:
     decoded_block_idx: Option<usize>,
     block_docs: Vec<u32>,
     in_block_pos: usize,
@@ -1629,9 +2696,25 @@ struct BlockCursor<'a> {
 }
 
 impl<'a> BlockCursor<'a> {
-    fn new(data: &'a [u8], num_blocks: usize, global_max: f32, surprisal: f64) -> Self {
+    fn new(
+        data: &'a [u8],
+        num_blocks: usize,
+        total_df: usize,
+        global_max: f32,
+        surprisal: f64,
+        separated_skip: bool,
+    ) -> Self {
+        let skip_table_bytes = if separated_skip {
+            num_blocks.saturating_mul(12)
+        } else {
+            0
+        };
+        let valid = num_blocks > 0 && (!separated_skip || skip_table_bytes <= data.len());
         let mut c = Self {
             data,
+            separated_skip,
+            skip_table_bytes,
+            total_df,
             num_blocks,
             block_idx: 0,
             block_offset: 0,
@@ -1643,7 +2726,7 @@ impl<'a> BlockCursor<'a> {
             cur_block_last: 0,
             cur_block_max: 0.0,
             cur_block_next_off: 0,
-            exhausted: num_blocks == 0,
+            exhausted: !valid,
         };
         if !c.exhausted {
             c.read_current_block_header();
@@ -1662,37 +2745,144 @@ impl<'a> BlockCursor<'a> {
         self.block_docs[self.in_block_pos]
     }
 
+    #[inline]
+    fn v2_skip_last_doc(&self, idx: usize) -> u32 {
+        read_u32_le(self.data, idx * 12)
+    }
+
+    #[inline]
+    fn v2_skip_max_score(&self, idx: usize) -> f32 {
+        f32::from_bits(read_u32_le(self.data, idx * 12 + 4))
+    }
+
+    #[inline]
+    fn v2_payload_bounds(&self, idx: usize) -> Option<(usize, usize)> {
+        let rel_start = if idx == 0 {
+            0usize
+        } else {
+            read_u32_le(self.data, (idx - 1) * 12 + 8) as usize
+        };
+        let rel_end = read_u32_le(self.data, idx * 12 + 8) as usize;
+        let abs_start = self.skip_table_bytes.checked_add(rel_start)?;
+        let abs_end = self.skip_table_bytes.checked_add(rel_end)?;
+        if abs_start <= abs_end && abs_end <= self.data.len() {
+            Some((abs_start, abs_end))
+        } else {
+            None
+        }
+    }
+
+    /// Galloping (exponential) + binary search over contiguous 12B `BlockSkipEntry[]`
+    /// starting at `start_idx` ($O(\log \Delta B)$, zero varint payload page touches).
+    #[inline]
+    fn v2_find_block_from(&self, start_idx: usize, target_doc: u32) -> Option<usize> {
+        if start_idx >= self.num_blocks {
+            return None;
+        }
+        if self.v2_skip_last_doc(start_idx) >= target_doc {
+            return Some(start_idx);
+        }
+        let mut prev = start_idx;
+        let mut step = 1usize;
+        let mut hi = start_idx + 1;
+        while hi < self.num_blocks && self.v2_skip_last_doc(hi) < target_doc {
+            prev = hi;
+            step = step.saturating_mul(2);
+            hi = start_idx.saturating_add(step);
+        }
+        let mut lo = prev + 1;
+        let mut right = hi.min(self.num_blocks - 1) + 1;
+        while lo < right {
+            let mid = lo + (right - lo) / 2;
+            if self.v2_skip_last_doc(mid) < target_doc {
+                lo = mid + 1;
+            } else {
+                right = mid;
+            }
+        }
+        if lo < self.num_blocks && self.v2_skip_last_doc(lo) >= target_doc {
+            Some(lo)
+        } else {
+            None
+        }
+    }
+
     fn read_current_block_header(&mut self) {
-        if self.block_idx >= self.num_blocks || self.block_offset + 12 > self.data.len() {
+        if self.block_idx >= self.num_blocks {
             self.exhausted = true;
             return;
         }
-        let off = self.block_offset;
-        self.cur_block_last = read_u32_le(self.data, off);
-        self.cur_block_max = f32::from_bits(read_u32_le(self.data, off + 4));
-        let payload_len = read_u16_le(self.data, off + 10) as usize;
-        self.cur_block_next_off = off + 12 + payload_len;
+        if self.separated_skip {
+            self.cur_block_last = self.v2_skip_last_doc(self.block_idx);
+            self.cur_block_max = self.v2_skip_max_score(self.block_idx);
+        } else {
+            if self.block_offset + 12 > self.data.len() {
+                self.exhausted = true;
+                return;
+            }
+            let off = self.block_offset;
+            self.cur_block_last = read_u32_le(self.data, off);
+            self.cur_block_max = f32::from_bits(read_u32_le(self.data, off + 4));
+            let payload_len = read_u16_le(self.data, off + 10) as usize;
+            self.cur_block_next_off = off + 12 + payload_len;
+        }
     }
 
     fn decode_current_block(&mut self) {
-        if self.exhausted {
+        if self.exhausted || self.decoded_block_idx == Some(self.block_idx) {
             return;
         }
-        if self.decoded_block_idx == Some(self.block_idx) {
-            return;
-        }
-        let off = self.block_offset;
-        let count = read_u16_le(self.data, off + 8) as usize;
-        let payload_len = read_u16_le(self.data, off + 10) as usize;
-        let payload = &self.data[off + 12..off + 12 + payload_len];
         self.block_docs.clear();
-        let mut pos = 0usize;
-        let mut prev = 0u32;
-        for i in 0..count {
-            if let Some(delta) = read_varint(payload, &mut pos) {
+        if self.separated_skip {
+            let Some((p_start, p_end)) = self.v2_payload_bounds(self.block_idx) else {
+                self.exhausted = true;
+                return;
+            };
+            let payload = &self.data[p_start..p_end];
+            let expected_count = if self.block_idx + 1 < self.num_blocks {
+                BLOCK_SIZE
+            } else {
+                self.total_df
+                    .saturating_sub(self.block_idx * BLOCK_SIZE)
+                    .min(BLOCK_SIZE)
+            };
+            let mut pos = 0usize;
+            let mut prev = 0u32;
+            let mut i = 0usize;
+            while pos < payload.len() && (expected_count == 0 || i < expected_count) {
+                let Some(delta) = read_varint(payload, &mut pos) else {
+                    break;
+                };
                 let doc = if i == 0 { delta } else { prev + delta };
                 self.block_docs.push(doc);
                 prev = doc;
+                i += 1;
+            }
+        } else {
+            let off = self.block_offset;
+            if off + 12 > self.data.len() {
+                self.exhausted = true;
+                return;
+            }
+            let count = read_u16_le(self.data, off + 8) as usize;
+            let payload_len = read_u16_le(self.data, off + 10) as usize;
+            let Some(end) = (off + 12).checked_add(payload_len) else {
+                self.exhausted = true;
+                return;
+            };
+            if end > self.data.len() {
+                self.exhausted = true;
+                return;
+            }
+            let payload = &self.data[off + 12..end];
+            let mut pos = 0usize;
+            let mut prev = 0u32;
+            for i in 0..count {
+                if let Some(delta) = read_varint(payload, &mut pos) {
+                    let doc = if i == 0 { delta } else { prev + delta };
+                    self.block_docs.push(doc);
+                    prev = doc;
+                }
             }
         }
         self.in_block_pos = 0;
@@ -1703,10 +2893,14 @@ impl<'a> BlockCursor<'a> {
     }
 
     /// Shallowly inspect the block header covering `target_doc` without decoding
-    /// intermediate blocks.
+    /// intermediate blocks ($O(\log \Delta B)$ binary/galloping lookup on `.bpack` v2).
     fn shallow_block_for(&self, target_doc: u32, _stats: &mut SearchStats) -> Option<(f32, u32)> {
         if self.exhausted {
             return None;
+        }
+        if self.separated_skip {
+            let b_idx = self.v2_find_block_from(self.block_idx, target_doc)?;
+            return Some((self.v2_skip_max_score(b_idx), self.v2_skip_last_doc(b_idx)));
         }
         let mut b_idx = self.block_idx;
         let mut off = self.block_offset;
@@ -1732,7 +2926,9 @@ impl<'a> BlockCursor<'a> {
             return;
         }
         self.block_idx += 1;
-        self.block_offset = self.cur_block_next_off;
+        if !self.separated_skip {
+            self.block_offset = self.cur_block_next_off;
+        }
         if self.block_idx >= self.num_blocks {
             self.exhausted = true;
             return;
@@ -1748,16 +2944,32 @@ impl<'a> BlockCursor<'a> {
         if self.exhausted || self.cur_doc() >= target_doc {
             return;
         }
-        // Skip whole blocks whose last_doc < target_doc without decoding.
-        while !self.exhausted && self.cur_block_last < target_doc {
-            self.block_idx += 1;
-            self.block_offset = self.cur_block_next_off;
-            stats.blocks_skipped += 1;
-            if self.block_idx >= self.num_blocks {
-                self.exhausted = true;
-                return;
+        if self.cur_block_last < target_doc {
+            if self.separated_skip {
+                match self.v2_find_block_from(self.block_idx + 1, target_doc) {
+                    Some(target_idx) => {
+                        stats.blocks_skipped += target_idx - self.block_idx;
+                        self.block_idx = target_idx;
+                        self.read_current_block_header();
+                    }
+                    None => {
+                        stats.blocks_skipped += self.num_blocks - self.block_idx;
+                        self.exhausted = true;
+                        return;
+                    }
+                }
+            } else {
+                while !self.exhausted && self.cur_block_last < target_doc {
+                    self.block_idx += 1;
+                    self.block_offset = self.cur_block_next_off;
+                    stats.blocks_skipped += 1;
+                    if self.block_idx >= self.num_blocks {
+                        self.exhausted = true;
+                        return;
+                    }
+                    self.read_current_block_header();
+                }
             }
-            self.read_current_block_header();
         }
         if self.exhausted {
             return;
@@ -1766,7 +2978,6 @@ impl<'a> BlockCursor<'a> {
             stats.blocks_decoded += 1;
             self.decode_current_block();
         }
-        // Binary search within current decoded block.
         let slice = &self.block_docs[self.in_block_pos..];
         match slice.binary_search(&target_doc) {
             Ok(rel) => self.in_block_pos += rel,

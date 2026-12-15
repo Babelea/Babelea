@@ -18,13 +18,13 @@ Babelea shifts fact atomization, calendar date resolution, entity typing, contra
 - **Entity Typing & Auto-Supersession (`src/entities.rs`, `src/ingest.rs`)**: Extracts typed entities (`Person`, `Org`, `Place`, `Date`, `Number`, `CodeSymbol`) and predicate signatures, linking older facts via `superseded_by` and excluding them from active packs whenever a newer statement updates an active single-valued `(subject, predicate_frame)` with overlapping validity.
 - **Write-Time Relational Derivation (`src/derive.rs`)**: Computes bounded transitive `located-in` / `subclass-of` / `part-of` / `depends-on` closures and retracts derived conclusions automatically when any premise is superseded or removed.
 
-## 3. Binary `.bpack` Format & 2-Layer LSM `OverlayEngine`
+## 3. Binary `.bpack` Format (`v1` / `v2`) & 2-Layer LSM `OverlayEngine`
 
-- **`.bpack` (`src/bpack.rs`)**: Little-endian, 64-byte-header, `mmap`-backed (`MADV_RANDOM`) immutable container storing:
-  - Tokenizer verification hash and 64-bit FNV-1a payload checksum.
-  - Pre-encoded fact token blocks, surprisal weights, 64-bit facet bitmasks, and CSR bidirectional relation edges.
-  - 128-doc blocked postings lists queried via **Block-Max WAND** exact top-$K$ pruning.
-  - Optional `.bsrc` verbatim span sidecar for sub-span promotion.
+- **`.bpack` (`src/bpack.rs`)**: Little-endian, 64-byte-header, `mmap`-backed (`MADV_RANDOM`) immutable container supporting `.bpack` v2 generation alongside full `.bpack` v1 read compatibility:
+  - Tokenizer verification hash, $O(1)$ header-and-directory FNV-1a verification on `mmap` open, and 64-bit payload integrity verification (`Bpack::verify_integrity`).
+  - 64-byte cache-line-aligned `FactMetaV2` records (`48-bit` token offsets, `32-bit` `source_pack_id`, `64-bit` `.bsrc` byte offsets, and `40-bit` zero-false-negative content-feature Bloom masks), packed `u24` (3-byte) `TokenArena` storage for vocabularies up to `16,777,216` tokens, 64-bit facet bitmasks, and CSR bidirectional relation edges.
+  - 128-doc blocked postings lists with contiguous `BlockSkipEntry` tables queried via $O(\log B)$ galloping/binary **Block-Max WAND** exact top-$K$ pruning.
+  - Write-time precompiled cross-script Katakana ↔ ASCII phonetic skeleton CSR postings (`TAG_PHONETIC_INDEX`) and optional `.bsrc` verbatim span sidecar for sub-span promotion.
 - **`OverlayEngine` (`src/overlay.rs`)**: Combines a read-only `mmap` `.bpack` base with:
   - `.btomb` non-destructive tombstone bitset sidecar.
   - `.bwal` CRC-verified write-ahead log replaying uncompacted `upsert_fact`, `tombstone_fact`, and `append_memory_turn` mutations on startup.
