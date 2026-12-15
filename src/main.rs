@@ -25,7 +25,8 @@ use babelea::ingest::{ingest, ingest_raw_facts, RawFact};
 use babelea::ingest::Atomizer;
 use babelea::neveremem::{
     apply_deterministic_decay, build_repository_index, ingest_raw_text_to_repo,
-    inject_within_budget_with_tokenizer, load_memory_repo, IngestOptions,
+    inject_within_budget_with_tokenizer, is_initialized_memory_repo, load_memory_repo,
+    IngestOptions,
 };
 use babelea::normalize::canonical_iso_date;
 use babelea::overlay::OverlayEngine;
@@ -1837,12 +1838,17 @@ fn main() {
                     usage();
                 }
             }
+            let repo_p = Path::new(&repo_dir);
             let (updated, archived) =
-                apply_deterministic_decay(Path::new(&repo_dir), &today_iso).unwrap_or_else(|e| {
+                apply_deterministic_decay(repo_p, &today_iso).unwrap_or_else(|e| {
                     eprintln!("mem-decay error: {e}");
                     std::process::exit(1);
                 });
-            let active = build_repository_index(Path::new(&repo_dir)).unwrap_or(0);
+            let active = if is_initialized_memory_repo(repo_p) {
+                build_repository_index(repo_p).unwrap_or(0)
+            } else {
+                0
+            };
             println!(
                 "mem-decay complete: updated={updated} archived={archived} total_active={active}"
             );

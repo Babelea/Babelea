@@ -14,7 +14,8 @@
 use crate::memory::MemoryConfig;
 use crate::neveremem::{
     apply_deterministic_decay, build_repository_index, ingest_raw_text_to_repo,
-    inject_within_budget_with_tokenizer, load_memory_repo, IngestOptions, DEFAULT_NEVEREMEM_BUDGET,
+    inject_within_budget_with_tokenizer, is_initialized_memory_repo, load_memory_repo,
+    IngestOptions, DEFAULT_NEVEREMEM_BUDGET,
 };
 use crate::normalize::canonical_iso_date;
 use crate::overlay::{OverlayEngine, OverlaySource};
@@ -1313,7 +1314,11 @@ fn dispatch_tool<T: Tokenizer>(
                 .unwrap_or_else(current_utc_iso);
             let (updated_count, archived_count) =
                 apply_deterministic_decay(&repo_path, &today_iso)?;
-            let total_active = build_repository_index(&repo_path)?;
+            let total_active = if is_initialized_memory_repo(&repo_path) {
+                build_repository_index(&repo_path)?
+            } else {
+                0
+            };
             Ok(obj(vec![
                 (
                     "repo_dir",

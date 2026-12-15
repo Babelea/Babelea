@@ -159,6 +159,23 @@ pub struct OverlayStigmergyResult {
 }
 
 /// Two-layer LSM-style retrieval, WAL persistence, and unified episodic memory engine.
+#[derive(Clone, Debug)]
+struct WalTurnEntry {
+    day: Day,
+    session_id: String,
+    turn_id: String,
+    text: String,
+}
+
+#[derive(Clone, Debug)]
+struct WalUpsertEntry {
+    ids: Vec<FactId>,
+    day: Day,
+    pack: String,
+    title: Option<String>,
+    text: String,
+}
+
 pub struct OverlayEngine {
     base: Bpack,
     tombstone: Tombstone,
@@ -169,7 +186,9 @@ pub struct OverlayEngine {
     delta_store: Store,
     delta_index: Index,
     delta_facets: HashMap<FactId, u64>,
+    delta_upsert_log: Vec<WalUpsertEntry>,
     memory: MemoryIndex,
+    memory_turn_log: Vec<WalTurnEntry>,
     next_delta_salt: u64,
     pending_compaction: Option<PendingCompaction>,
     phonetic_index: std::sync::OnceLock<crate::reasoning::PhoneticBpackIndex>,
@@ -180,6 +199,7 @@ pub struct OverlayEngine {
 struct PendingCompaction {
     handle: std::thread::JoinHandle<io::Result<PathBuf>>,
     frozen_delta_ids: HashSet<FactId>,
+    concurrent_tombstones: Vec<FactId>,
 }
 
 fn today_day() -> Day {
@@ -211,7 +231,9 @@ impl OverlayEngine {
             delta_store: Store::new(),
             delta_index: Index::new(),
             delta_facets: HashMap::new(),
+            delta_upsert_log: Vec::new(),
             memory: MemoryIndex::new(),
+            memory_turn_log: Vec::new(),
             next_delta_salt: 1,
             pending_compaction: None,
             phonetic_index: std::sync::OnceLock::new(),
@@ -311,7 +333,9 @@ impl OverlayEngine {
             delta_store: Store::new(),
             delta_index: Index::new(),
             delta_facets: HashMap::new(),
+            delta_upsert_log: Vec::new(),
             memory: MemoryIndex::new(),
+            memory_turn_log: Vec::new(),
             next_delta_salt: 1,
             pending_compaction: None,
             phonetic_index: std::sync::OnceLock::new(),
@@ -468,6 +492,15 @@ impl OverlayEngine {
         for &id in &ids {
             self.delta_facets.insert(id, facet_bit);
         }
+        if !ids.is_empty() {
+            self.delta_upsert_log.push(WalUpsertEntry {
+                ids: ids.clone(),
+                day,
+                pack: pack.to_string(),
+                title: title.map(str::to_string),
+                text: text.to_string(),
+            });
+        }
         self.next_delta_salt = self.next_delta_salt.wrapping_add(1);
         ids
     }
@@ -581,6 +614,12 @@ impl OverlayEngine {
         let sid = session_id.into();
         let tid = turn_id.into();
         let idx = self.memory.add_turn(tokenizer, sid.clone(), tid.clone(), day, text);
+        self.memory_turn_log.push(WalTurnEntry {
+            day,
+            session_id: sid.clone(),
+            turn_id: tid.clone(),
+            text: text.to_string(),
+        });
         if let Some(wp) = &self.wal_path {
             append_wal_memory_turn(wp, day, &sid, &tid, text)?;
         }
@@ -785,6 +824,7 @@ impl OverlayEngine {
                             self.delta_index.remove(&fact);
                             self.delta_facets.remove(&fid);
                         }
+                        self.remove_delta_upsert_id(fid);
                     }
                 }
                 WAL_TAG_MEMORY_TURN => {
@@ -795,7 +835,13 @@ impl OverlayEngine {
                         read_str(payload, &mut p),
                         read_str(payload, &mut p),
                     ) {
-                        self.memory.add_turn(tokenizer, sid, tid, day, &text);
+                        self.memory.add_turn(tokenizer, sid.clone(), tid.clone(), day, &text);
+                        self.memory_turn_log.push(WalTurnEntry {
+                            day,
+                            session_id: sid,
+                            turn_id: tid,
+                            text,
+                        });
                     }
                 }
                 _ => break,
@@ -856,14 +902,25 @@ impl OverlayEngine {
         if let Some(fact) = self.delta_store.remove(fact_id) {
             self.delta_index.remove(&fact);
             self.delta_facets.remove(&fact_id);
+            self.remove_delta_upsert_id(fact_id);
             touched = true;
         }
         if touched {
+            if let Some(pending) = self.pending_compaction.as_mut() {
+                pending.concurrent_tombstones.push(fact_id);
+            }
             if let Some(wp) = &self.wal_path {
                 append_wal_tombstone(wp, fact_id)?;
             }
         }
         Ok(touched)
+    }
+
+    fn remove_delta_upsert_id(&mut self, fact_id: FactId) {
+        for entry in &mut self.delta_upsert_log {
+            entry.ids.retain(|&id| id != fact_id);
+        }
+        self.delta_upsert_log.retain(|e| !e.ids.is_empty());
     }
 
     /// Persist the current `.btomb` sidecar to `path`.
@@ -1454,9 +1511,12 @@ impl OverlayEngine {
         let opts = BuildOptions {
             pack_facets: pack_to_bit,
         };
-        write_bpack(out_path, &merged_store, &merged_index, tokenizer, &opts)?;
+        let tmp_bpack = out_path.with_extension("bpack.compact.tmp");
+        write_bpack(&tmp_bpack, &merged_store, &merged_index, tokenizer, &opts)?;
+        std::fs::rename(&tmp_bpack, out_path)?;
 
-        // Swap to compacted mmap base and clear delta + tombstone.
+        // Swap to compacted mmap base and clear delta + tombstone, while durably
+        // checkpointing any episodic memory turns into the rotated WAL.
         self.base = Bpack::open(out_path)?;
         self.phonetic_index = std::sync::OnceLock::new();
         self.tombstone = Tombstone::new(self.base.num_facts());
@@ -1466,8 +1526,9 @@ impl OverlayEngine {
         self.delta_store = Store::new();
         self.delta_index = Index::new();
         self.delta_facets.clear();
+        self.delta_upsert_log.clear();
         if let Some(wp) = &self.wal_path {
-            reset_wal(wp)?;
+            checkpoint_wal(wp, &self.memory_turn_log, &[])?;
         }
 
         Ok(self.stats())
@@ -1512,10 +1573,57 @@ fn append_wal_record(path: &Path, tag: u8, payload: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn reset_wal(path: &Path) -> io::Result<()> {
-    let mut f = File::create(path)?;
-    f.write_all(&BWAL_MAGIC)?;
-    f.sync_data()?;
+fn encode_wal_record_into(out: &mut Vec<u8>, tag: u8, payload: &[u8]) {
+    let mut check = Vec::with_capacity(1 + payload.len());
+    check.push(tag);
+    check.extend_from_slice(payload);
+    let crc = fnv1a(&check);
+
+    out.push(tag);
+    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(payload);
+    out.extend_from_slice(&crc.to_le_bytes());
+}
+
+fn checkpoint_wal(
+    path: &Path,
+    turns: &[WalTurnEntry],
+    surviving_upserts: &[WalUpsertEntry],
+) -> io::Result<()> {
+    let mut buf = Vec::with_capacity(8 + turns.len() * 64 + surviving_upserts.len() * 64);
+    buf.extend_from_slice(&BWAL_MAGIC);
+
+    for u in surviving_upserts {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&u.day.to_le_bytes());
+        write_str(&mut payload, &u.pack);
+        match &u.title {
+            Some(t) => {
+                payload.push(1);
+                write_str(&mut payload, t);
+            }
+            None => payload.push(0),
+        }
+        write_str(&mut payload, &u.text);
+        encode_wal_record_into(&mut buf, WAL_TAG_UPSERT, &payload);
+    }
+
+    for t in turns {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&t.day.to_le_bytes());
+        write_str(&mut payload, &t.session_id);
+        write_str(&mut payload, &t.turn_id);
+        write_str(&mut payload, &t.text);
+        encode_wal_record_into(&mut buf, WAL_TAG_MEMORY_TURN, &payload);
+    }
+
+    let tmp_path = path.with_extension("bwal.compact.tmp");
+    {
+        let mut f = File::create(&tmp_path)?;
+        f.write_all(&buf)?;
+        f.sync_data()?;
+    }
+    std::fs::rename(&tmp_path, path)?;
     Ok(())
 }
 
@@ -1693,6 +1801,7 @@ impl OverlayEngine {
         self.pending_compaction = Some(PendingCompaction {
             handle,
             frozen_delta_ids,
+            concurrent_tombstones: Vec::new(),
         });
         Ok(true)
     }
@@ -1733,6 +1842,11 @@ impl OverlayEngine {
         self.base = new_base;
         self.phonetic_index = std::sync::OnceLock::new();
         self.tombstone = new_tomb;
+        for fid in &pending.concurrent_tombstones {
+            if let Some(dense_id) = self.find_base_dense_id(*fid) {
+                self.tombstone.mark_dead(dense_id);
+            }
+        }
 
         let mut surviving_store = Store::new();
         let mut surviving_index = Index::new();
@@ -1751,11 +1865,16 @@ impl OverlayEngine {
         self.delta_index = surviving_index;
         self.delta_facets = surviving_facets;
 
+        for entry in &mut self.delta_upsert_log {
+            entry.ids.retain(|id| !pending.frozen_delta_ids.contains(id));
+        }
+        self.delta_upsert_log.retain(|e| !e.ids.is_empty());
+
         if let Some(ref tp) = self.tombstone_path {
             self.tombstone.save_to_path(tp)?;
         }
         if let Some(ref wp) = self.wal_path {
-            let _ = std::fs::write(wp, BWAL_MAGIC);
+            checkpoint_wal(wp, &self.memory_turn_log, &self.delta_upsert_log)?;
         }
         Ok(Some(self.stats()))
     }
@@ -2544,6 +2663,37 @@ mod tests {
         assert!(eng2.stats().base_facts >= 3);
         assert!(compact_path.exists());
 
+        // Regression check (Issue #1): drop eng2 and reopen compacted .bpack with same WAL;
+        // saved memory turns must survive compaction + restart without loss or duplication.
+        drop(eng2);
+        let mut eng3 = OverlayEngine::open_with_wal(
+            &compact_path,
+            Some(&tomb_path),
+            Some(&wal_path),
+            &tok,
+        )
+        .unwrap();
+        assert_eq!(eng3.stats().delta_facts, 0);
+        assert_eq!(eng3.stats().memory_turns, 1);
+        let hp3 = eng3.hybrid_pack(&tok, "ceramic teapot", None, &[], None, 64, 0.5);
+        assert_eq!(hp3.memory_pack.hits.len(), 1);
+        assert_eq!(hp3.memory_pack.hits[0].turn_id, "t1");
+
+        // Repeat compaction and reopening: turn must still be restored exactly once.
+        eng3.compact_to_path(&tok, &compact_path).unwrap();
+        drop(eng3);
+        let eng4 = OverlayEngine::open_with_wal(
+            &compact_path,
+            Some(&tomb_path),
+            Some(&wal_path),
+            &tok,
+        )
+        .unwrap();
+        assert_eq!(eng4.stats().memory_turns, 1);
+        let hp4 = eng4.hybrid_pack(&tok, "ceramic teapot", None, &[], None, 64, 0.5);
+        assert_eq!(hp4.memory_pack.hits.len(), 1);
+        assert_eq!(hp4.memory_pack.hits[0].turn_id, "t1");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2602,6 +2752,42 @@ mod tests {
         assert!(!eng.is_compacting());
         assert_eq!(stats.base_live, 2, "base + beta should be compacted");
         assert_eq!(stats.delta_facts, 1, "concurrent gamma must be preserved in delta");
+
+        // Also verify WAL durability across async compaction + restart (memory turns + concurrent delta).
+        let wal_path = dir.join("async.bwal");
+        let tomb_path = dir.join("async.btomb");
+        let out_path2 = dir.join("compacted2.bpack");
+        let mut weng = OverlayEngine::open_with_wal(
+            &out_path,
+            Some(&tomb_path),
+            Some(&wal_path),
+            tok.as_ref(),
+        )
+        .unwrap();
+        weng.append_memory_turn(tok.as_ref(), "s1", "t1", 19810, "Bob: Keep the porcelain mug.")
+            .unwrap();
+        weng.upsert_fact(tok.as_ref(), "Delta fact delta.", "live", None, vec![], None)
+            .unwrap();
+        assert!(weng
+            .start_async_compaction(std::sync::Arc::clone(&tok), out_path2.clone())
+            .unwrap());
+        weng.upsert_fact(tok.as_ref(), "Concurrent fact epsilon.", "live", None, vec![], None)
+            .unwrap();
+        weng.wait_compaction().unwrap();
+        drop(weng);
+
+        let reopened = OverlayEngine::open_with_wal(
+            &out_path2,
+            Some(&tomb_path),
+            Some(&wal_path),
+            tok.as_ref(),
+        )
+        .unwrap();
+        assert_eq!(reopened.stats().memory_turns, 1);
+        assert_eq!(reopened.stats().delta_facts, 1);
+        let mp = reopened.memory_pack(tok.as_ref(), "porcelain mug", None, &MemoryConfig::default());
+        assert_eq!(mp.hits.len(), 1);
+        assert_eq!(mp.hits[0].turn_id, "t1");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

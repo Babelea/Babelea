@@ -265,7 +265,86 @@ pub fn parse_entry_markdown(raw: &str, path: &Path) -> Result<MemoryEntry, Strin
     })
 }
 
-pub fn serialize_entry_markdown(e: &MemoryEntry) -> String {
+const NEVEREMEM_FRONTMATTER_KEYS: &[&str] = &[
+    "id",
+    "type",
+    "subject",
+    "updated",
+    "event_date",
+    "decayed",
+    "salience",
+    "status",
+    "related",
+    "parent",
+    "keywords",
+    "for",
+    "depth",
+    "pin",
+    "ttl_days",
+    "locked",
+];
+
+/// Returns `true` iff `repo_dir` has an initialized `entries/` subdirectory (or is itself named `entries`).
+pub fn is_initialized_memory_repo(repo_dir: &Path) -> bool {
+    repo_dir.join("entries").is_dir()
+        || (repo_dir.is_dir() && repo_dir.file_name().and_then(|s| s.to_str()) == Some("entries"))
+}
+
+/// Returns `true` iff `raw` carries an explicit Neveremem frontmatter block (`id` + valid `type`
+/// in `{"fact", "episode", "intention"}` and zero unrecognized frontmatter keys), ensuring general
+/// Obsidian / Hugo / Jekyll Markdown notes are never mistaken for mutable Neveremem entries.
+pub fn is_neveremem_entry_markdown(raw: &str) -> bool {
+    let normalized = raw.replace("\r\n", "\n");
+    let Some(rest) = normalized.strip_prefix("---\n") else {
+        return false;
+    };
+    let Some(end_idx) = rest.find("\n---\n").or_else(|| rest.find("\n---")) else {
+        return false;
+    };
+    let fm_text = &rest[..end_idx];
+    let mut has_id = false;
+    let mut has_valid_type = false;
+    for line in fm_text.lines() {
+        let l = line.trim();
+        if l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = l.split_once(':') else {
+            return false;
+        };
+        let key = k.trim();
+        if !NEVEREMEM_FRONTMATTER_KEYS.contains(&key) {
+            return false;
+        }
+        let val = unquote(v.trim());
+        match key {
+            "id" if !val.is_empty() => has_id = true,
+            "type" if matches!(val.as_str(), "fact" | "episode" | "intention") => {
+                has_valid_type = true;
+            }
+            _ => {}
+        }
+    }
+    has_id && has_valid_type
+}
+
+fn extract_raw_markdown_body(raw: &str) -> Option<&str> {
+    let rest = raw
+        .strip_prefix("---\n")
+        .or_else(|| raw.strip_prefix("---\r\n"))?;
+    if let Some(pos) = rest.find("\n---\n") {
+        Some(&rest[pos + 5..])
+    } else if let Some(pos) = rest.find("\r\n---\r\n") {
+        Some(&rest[pos + 7..])
+    } else if let Some(pos) = rest.find("\n---") {
+        let after = &rest[pos + 4..];
+        Some(after.strip_prefix("\r\n").or_else(|| after.strip_prefix('\n')).unwrap_or(after))
+    } else {
+        None
+    }
+}
+
+fn serialize_entry_frontmatter(e: &MemoryEntry) -> String {
     let mut out = String::from("---\n");
     out.push_str(&format!("id: {}\n", e.id));
     out.push_str(&format!("type: {}\n", e.etype.as_str()));
@@ -304,16 +383,38 @@ pub fn serialize_entry_markdown(e: &MemoryEntry) -> String {
         out.push_str("locked: true\n");
     }
     out.push_str("---\n\n");
+    out
+}
+
+pub fn serialize_entry_markdown(e: &MemoryEntry) -> String {
+    let mut out = serialize_entry_frontmatter(e);
     out.push_str(e.body.trim());
     out.push('\n');
     out
 }
 
+fn serialize_entry_preserving_disk_body(e: &MemoryEntry) -> String {
+    if let Ok(existing_raw) = fs::read_to_string(&e.path) {
+        if let Some(raw_body) = extract_raw_markdown_body(&existing_raw) {
+            let trimmed = raw_body.trim();
+            if !trimmed.is_empty() {
+                let mut out = serialize_entry_frontmatter(e);
+                out.push_str(trimmed);
+                out.push('\n');
+                return out;
+            }
+        }
+    }
+    serialize_entry_markdown(e)
+}
+
 pub fn load_memory_repo(repo_dir: &Path) -> Result<Vec<MemoryEntry>, String> {
     let entries_dir = if repo_dir.join("entries").is_dir() {
         repo_dir.join("entries")
-    } else {
+    } else if repo_dir.is_dir() {
         repo_dir.to_path_buf()
+    } else {
+        return Ok(Vec::new());
     };
     let rd = fs::read_dir(&entries_dir)
         .map_err(|e| format!("cannot read entries dir {}: {e}", entries_dir.display()))?;
@@ -328,7 +429,7 @@ pub fn load_memory_repo(repo_dir: &Path) -> Result<Vec<MemoryEntry>, String> {
     for p in paths {
         let raw =
             fs::read_to_string(&p).map_err(|e| format!("failed to read {}: {e}", p.display()))?;
-        if raw.starts_with("---\n") || raw.starts_with("---\r\n") {
+        if is_neveremem_entry_markdown(&raw) {
             entries.push(parse_entry_markdown(&raw, &p)?);
         }
     }
@@ -632,7 +733,14 @@ pub fn apply_deterministic_decay(
 ) -> Result<(usize, usize), String> {
     let now_days = parse_iso_day(today_iso)
         .ok_or_else(|| format!("invalid ISO date '{today_iso}' (expected YYYY-MM-DD)"))?;
-    let archive_dir = repo_dir.join("archive");
+    if !is_initialized_memory_repo(repo_dir) {
+        return Ok((0, 0));
+    }
+    let archive_dir = if repo_dir.file_name().and_then(|s| s.to_str()) == Some("entries") {
+        repo_dir.parent().unwrap_or(repo_dir).join("archive")
+    } else {
+        repo_dir.join("archive")
+    };
     let entries = load_memory_repo(repo_dir)?;
 
     let mut updated_count = 0usize;
@@ -698,11 +806,13 @@ pub fn apply_deterministic_decay(
                 .file_name()
                 .ok_or_else(|| "invalid entry filename".to_string())?;
             let dst = archive_dir.join(fname);
-            fs::write(&dst, serialize_entry_markdown(&e)).map_err(|err| err.to_string())?;
+            let rendered = serialize_entry_preserving_disk_body(&e);
+            fs::write(&dst, rendered).map_err(|err| err.to_string())?;
             fs::remove_file(&e.path).map_err(|err| err.to_string())?;
             archived_count += 1;
         } else if changed {
-            fs::write(&e.path, serialize_entry_markdown(&e)).map_err(|err| err.to_string())?;
+            let rendered = serialize_entry_preserving_disk_body(&e);
+            fs::write(&e.path, rendered).map_err(|err| err.to_string())?;
             updated_count += 1;
         }
     }
@@ -865,7 +975,7 @@ pub fn ingest_raw_text_to_repo(
             if opts.pin {
                 old.pin = true;
             }
-            fs::write(&old.path, serialize_entry_markdown(old)).map_err(|e| e.to_string())?;
+            fs::write(&old.path, serialize_entry_preserving_disk_body(old)).map_err(|e| e.to_string())?;
             if !report.updated_ids.contains(&old.id) {
                 report.updated_ids.push(old.id.clone());
             }
@@ -892,7 +1002,7 @@ pub fn ingest_raw_text_to_repo(
                     if !old.related.contains(&new_id) && old.related.len() < MAX_RELATED {
                         old.related.push(new_id.clone());
                     }
-                    fs::write(&old.path, serialize_entry_markdown(old))
+                    fs::write(&old.path, serialize_entry_preserving_disk_body(old))
                         .map_err(|e| e.to_string())?;
                     if !report.superseded_ids.contains(&old.id) {
                         report.superseded_ids.push(old.id.clone());
@@ -904,7 +1014,7 @@ pub fn ingest_raw_text_to_repo(
             if !linked && shares_strong_keyword_bridge(&keywords, &old.keywords, &old.body) {
                 if !old.related.contains(&new_id) && old.related.len() < MAX_RELATED {
                     old.related.push(new_id.clone());
-                    let _ = fs::write(&old.path, serialize_entry_markdown(old));
+                    let _ = fs::write(&old.path, serialize_entry_preserving_disk_body(old));
                 }
                 linked = true;
             }
@@ -1539,5 +1649,78 @@ mod tests {
         assert!(compressed.used_tokens <= 40);
         assert_eq!(compressed.items.len(), 2);
         assert!(!compressed.to_unlabeled_prose().contains("[CURRENT]"));
+    }
+
+    #[test]
+    fn mem_decay_leaves_unrelated_markdown_untouched_outside_and_inside_entries() {
+        let base = std::env::temp_dir().join(format!(
+            "babelea_issue1_neveremem_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+
+        // 1. Exact Issue #1 case: directory without `entries/` containing a normal Markdown note
+        let sample = base.join("sample");
+        fs::create_dir_all(&sample).unwrap();
+        let note_content = "---
+updated: 2026-01-01
+tags: [garden]
+---
+# Garden plan
+
+- Plant basil
+";
+        let sample_note = sample.join("note.md");
+        fs::write(&sample_note, note_content).unwrap();
+
+        let (upd, arch) = apply_deterministic_decay(&sample, "2026-02-01").unwrap();
+        assert_eq!((upd, arch), (0, 0));
+        assert_eq!(fs::read_to_string(&sample_note).unwrap(), note_content);
+        assert!(!sample.join("archive").exists());
+        assert!(!sample.join("INDEX.md").exists());
+
+        // 2. Unrelated Markdown note dropped directly inside `repo/entries/` + valid entry with Markdown formatting
+        let repo = base.join("repo");
+        let entries_dir = repo.join("entries");
+        fs::create_dir_all(&entries_dir).unwrap();
+        let foreign_note = entries_dir.join("note.md");
+        fs::write(&foreign_note, note_content).unwrap();
+
+        let valid_formatted = "---
+id: garden-01
+type: fact
+subject: garden
+updated: 2026-01-01
+salience: 3
+status: active
+related: []
+---
+
+# Garden plan
+
+- Plant basil
+";
+        let valid_path = entries_dir.join("garden-01.md");
+        fs::write(&valid_path, valid_formatted).unwrap();
+
+        let (upd2, arch2) = apply_deterministic_decay(&repo, "2026-02-01").unwrap();
+        assert_eq!((upd2, arch2), (1, 0));
+        assert_eq!(
+            fs::read_to_string(&foreign_note).unwrap(),
+            note_content,
+            "unrecognized Markdown note inside entries/ must remain byte-for-byte untouched"
+        );
+        let decayed_valid = fs::read_to_string(&valid_path).unwrap();
+        assert!(decayed_valid.contains("depth: settled
+"));
+        assert!(
+            decayed_valid.contains("# Garden plan
+
+- Plant basil
+"),
+            "valid Neveremem entry must preserve headings and list markers in disk body: {decayed_valid}"
+        );
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
