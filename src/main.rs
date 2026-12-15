@@ -448,7 +448,7 @@ fn eval_smoke_pack<T: Tokenizer>(
         engine.add_peer_mount(mname, mdom, peer_eng);
     }
 
-    let raw = fs::read_to_string(cases_path).unwrap_or_else(|e| {
+    let raw = std::fs::read_to_string(cases_path).unwrap_or_else(|e| {
         eprintln!("error: failed to read cases file {cases_path}: {e}");
         std::process::exit(1);
     });
