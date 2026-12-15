@@ -5276,16 +5276,15 @@ impl OverlayEngine {
         };
 
         let wave1 = search_all_shards(query, anchors, top_k.max(16));
-        let w1_scored: Vec<(f64, Vec<TokenId>)> = wave1
+        let top1_scored: Vec<(f64, Vec<TokenId>)> = wave1
             .iter()
-            .take(6)
+            .take(1)
             .map(|(_, h, toks)| (h.score, toks.clone()))
             .collect();
-        let w1_conf = crate::pack::assess_hit_confidence(tokenizer, query, &w1_scored);
+        let top1_conf = crate::pack::assess_hit_confidence(tokenizer, query, &top1_scored);
         if wave1.is_empty()
-            || w1_conf.top_score < 1.5
-            || (w1_conf.level == crate::pack::PackConfidence::Insufficient
-                && w1_conf.query_coverage < 0.25)
+            || top1_conf.top_score < 1.5
+            || top1_conf.query_coverage < 0.20
         {
             return OverlayStigmergyResult {
                 passthrough: true,
@@ -5394,9 +5393,7 @@ impl OverlayEngine {
             .map(|(_, h, toks, _)| (h.score, toks.clone()))
             .collect();
         let final_conf = crate::pack::assess_hit_confidence(tokenizer, query, &final_scored);
-        if final_conf.level == crate::pack::PackConfidence::Insufficient
-            && final_conf.query_coverage < 0.30
-        {
+        if final_conf.level == crate::pack::PackConfidence::Insufficient {
             return OverlayStigmergyResult {
                 passthrough: true,
                 waves_fired,

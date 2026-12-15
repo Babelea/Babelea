@@ -782,16 +782,13 @@ impl FederatedMount {
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
 
-        let w1_scored: Vec<(f64, Vec<TokenId>)> = wave1_all
+        let top1_scored: Vec<(f64, Vec<TokenId>)> = wave1_all
             .iter()
-            .take(6)
+            .take(1)
             .map(|fh| (fh.routed_score, fh.tokens.clone()))
             .collect();
-        let w1_conf = crate::pack::assess_hit_confidence(tokenizer, query, &w1_scored);
-        if w1_conf.top_score < 1.5
-            || (w1_conf.level == crate::pack::PackConfidence::Insufficient
-                && w1_conf.query_coverage < 0.25)
-        {
+        let top1_conf = crate::pack::assess_hit_confidence(tokenizer, query, &top1_scored);
+        if top1_conf.top_score < 1.5 || top1_conf.query_coverage < 0.20 {
             return (Vec::new(), 0, Vec::new(), Vec::new());
         }
         let top_w1 = wave1_all[0].routed_score;
