@@ -1364,7 +1364,20 @@ fn compile_to_bytes_with_version<T: Tokenizer>(
                         ascii_phon_map.entry(pt.skeleton).or_default().push(dense_id);
                     }
                 }
-                crate::reasoning::compute_fact_content_bloom40(&decoded)
+                let mut bmask = crate::reasoning::compute_fact_content_bloom40(&decoded);
+                for ent in &f.entities {
+                    for seq in &ent.alias_token_seqs {
+                        if !seq.is_empty() {
+                            bmask |= crate::reasoning::compute_fact_content_bloom40(&tokenizer.decode(seq));
+                        }
+                    }
+                }
+                for seq in &f.predicate_token_seqs {
+                    if !seq.is_empty() {
+                        bmask |= crate::reasoning::compute_fact_content_bloom40(&tokenizer.decode(seq));
+                    }
+                }
+                bmask
             } else {
                 0
             };
@@ -2231,12 +2244,17 @@ impl Bpack {
     /// Look up all compact relation edges incident on `entity_surface`
     /// (direction 0 = outgoing, 1 = incoming).
     pub fn relation_edges(&self, entity_surface: &str) -> Vec<CompactRelationEdge> {
+        let key = fnv1a(entity_surface.to_lowercase().as_bytes());
+        self.relation_edges_by_hash(key)
+    }
+
+    /// Look up all compact relation edges incident on a pre-hashed lowercase entity key (`O(log E)`).
+    pub fn relation_edges_by_hash(&self, key: u64) -> Vec<CompactRelationEdge> {
         let sec = self.section_slice(TAG_RELATION_CSR);
         let n = sec.len() / 24;
         if n == 0 {
             return Vec::new();
         }
-        let key = fnv1a(entity_surface.to_lowercase().as_bytes());
         let mut lo = 0usize;
         let mut hi = n;
         while lo < hi {
@@ -2267,6 +2285,144 @@ impl Bpack {
             idx += 1;
         }
         out
+    }
+
+    /// Returns `true` iff at least one relation edge in `TAG_RELATION_CSR` belongs to a tombstoned fact.
+    pub fn has_dead_relation_edge(&self, tombstone: &Tombstone) -> bool {
+        if tombstone.dead_count() == 0 {
+            return false;
+        }
+        let sec = self.section_slice(TAG_RELATION_CSR);
+        let n = sec.len() / 24;
+        for idx in 0..n {
+            let d = read_u32_le(sec, idx * 24 + 16);
+            if tombstone.is_dead(d) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Collects sorted unique non-dead, non-derived relation premise `dense_id`s within `max_hops`
+    /// of `seed_hashes` across `TAG_RELATION_CSR` (localized relation closure without full-pack decode).
+    pub fn collect_relation_neighborhood_dense_ids(
+        &self,
+        seed_hashes: &[u64],
+        max_hops: usize,
+        tombstone: Option<&Tombstone>,
+    ) -> Vec<u32> {
+        if seed_hashes.is_empty() || max_hops == 0 || self.section_slice(TAG_RELATION_CSR).len() < 24 {
+            return Vec::new();
+        }
+        let mut visited_entities: std::collections::HashSet<u64> =
+            seed_hashes.iter().copied().collect();
+        let mut frontier: Vec<u64> = visited_entities.iter().copied().collect();
+        let mut dense_ids: Vec<u32> = Vec::new();
+
+        for _ in 0..max_hops {
+            if frontier.is_empty() {
+                break;
+            }
+            let mut next_frontier = Vec::new();
+            for eh in frontier {
+                for edge in self.relation_edges_by_hash(eh) {
+                    let d = edge.fact_dense_id;
+                    if tombstone.is_some_and(|t| t.is_dead(d)) || self.is_fact_derived(d) {
+                        continue;
+                    }
+                    dense_ids.push(d);
+                    if visited_entities.insert(edge.dst_entity_hash) {
+                        next_frontier.push(edge.dst_entity_hash);
+                    }
+                }
+            }
+            frontier = next_frontier;
+        }
+        dense_ids.sort_unstable();
+        dense_ids.dedup();
+        dense_ids
+    }
+
+    /// Collects all surviving non-derived relation premise `dense_id`s referenced in `TAG_RELATION_CSR`.
+    pub fn all_live_relation_premise_dense_ids(&self, tombstone: Option<&Tombstone>) -> Vec<u32> {
+        let sec = self.section_slice(TAG_RELATION_CSR);
+        let n = sec.len() / 24;
+        let mut out = Vec::new();
+        for idx in 0..n {
+            let d = read_u32_le(sec, idx * 24 + 16);
+            if tombstone.is_some_and(|t| t.is_dead(d)) || self.is_fact_derived(d) {
+                continue;
+            }
+            out.push(d);
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    #[inline]
+    pub(crate) fn raw_token_arena_slice(&self) -> &[u8] {
+        self.section_slice(TAG_TOKEN_ARENA)
+    }
+
+    #[inline]
+    pub(crate) fn raw_title_bytes(&self, meta: &FactMetaV2) -> &[u8] {
+        if meta.title_len == 0 {
+            return &[];
+        }
+        let pool = self.section_slice(TAG_STRING_POOL);
+        let start = meta.title_off as usize;
+        let Some(end) = start.checked_add(meta.title_len as usize) else {
+            return &[];
+        };
+        if end <= pool.len() {
+            &pool[start..end]
+        } else {
+            &[]
+        }
+    }
+
+    #[inline]
+    pub(crate) fn raw_alias_payload_slice(&self, dense_id: u32) -> &[u8] {
+        if dense_id >= self.header.num_facts {
+            return &[];
+        }
+        let sec = self.section_slice(TAG_ALIAS_CSR);
+        let n_offsets = (self.header.num_facts as usize).saturating_add(1);
+        let alias_u64 = (self.header.flags & BPACK_FLAG_ALIAS_U64) != 0;
+        let stride = if alias_u64 { 8 } else { 4 };
+        let Some(header_bytes) = n_offsets.checked_mul(stride) else {
+            return &[];
+        };
+        if sec.len() < header_bytes {
+            return &[];
+        }
+        let idx = dense_id as usize;
+        let (off_start, off_end) = if alias_u64 {
+            let Some(s) = usize::try_from(read_u64_le(sec, idx * 8)).ok() else {
+                return &[];
+            };
+            let Some(e) = usize::try_from(read_u64_le(sec, (idx + 1) * 8)).ok() else {
+                return &[];
+            };
+            (s, e)
+        } else {
+            (
+                read_u32_le(sec, idx * 4) as usize,
+                read_u32_le(sec, (idx + 1) * 4) as usize,
+            )
+        };
+        let Some(abs_start) = header_bytes.checked_add(off_start) else {
+            return &[];
+        };
+        let Some(abs_end) = header_bytes.checked_add(off_end) else {
+            return &[];
+        };
+        if abs_start <= abs_end && abs_end <= sec.len() {
+            &sec[abs_start..abs_end]
+        } else {
+            &[]
+        }
     }
 
     /// Zero-copy cross-script Katakana ↔ ASCII phonetic search directly over `.bpack` v2's
@@ -2991,6 +3147,869 @@ impl<'a> BlockCursor<'a> {
     }
 }
 
+
+// ============================================================================
+// Phase 2: Zero-Retokenize K-Way Binary Streaming Merge (`merge_bpacks*`)
+// ============================================================================
+
+#[derive(Clone, Copy, Debug)]
+struct FactMergeHead {
+    fact_id_hash: u64,
+    shard_idx: usize,
+    dense_id: u32,
+    meta: FactMetaV2,
+}
+
+impl PartialEq for FactMergeHead {
+    fn eq(&self, other: &Self) -> bool {
+        self.fact_id_hash == other.fact_id_hash && self.shard_idx == other.shard_idx
+    }
+}
+impl Eq for FactMergeHead {}
+
+impl PartialOrd for FactMergeHead {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for FactMergeHead {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        // Min-heap on `fact_id_hash` ascending; on tie, NEWER shard (`shard_idx` higher) pops first.
+        other
+            .fact_id_hash
+            .cmp(&self.fact_id_hash)
+            .then_with(|| self.shard_idx.cmp(&other.shard_idx))
+    }
+}
+
+fn next_live_shard_fact(
+    pack: &Bpack,
+    tomb: Option<&Tombstone>,
+    mut start_dense: u32,
+) -> Option<(u32, FactMetaV2)> {
+    let n = pack.num_facts();
+    while start_dense < n {
+        let d = start_dense;
+        start_dense += 1;
+        if tomb.is_some_and(|t| t.is_dead(d)) {
+            continue;
+        }
+        let Some(meta) = pack.fact_meta_v2(d) else {
+            continue;
+        };
+        if meta.is_superseded() {
+            continue;
+        }
+        return Some((d, meta));
+    }
+    None
+}
+
+struct ShardDictIter<'a> {
+    dict: &'a [u8],
+    post: &'a [u8],
+    stride: usize,
+    separated_skip: bool,
+    idx: usize,
+    count: usize,
+}
+
+impl<'a> ShardDictIter<'a> {
+    fn new(pack: &'a Bpack, dict_tag: u32, post_tag: u32) -> Self {
+        let dict = pack.section_slice(dict_tag);
+        let post = pack.section_slice(post_tag);
+        let stride = if pack.version() >= BPACK_VERSION { 40 } else { 32 };
+        let count = dict.len() / stride;
+        Self {
+            dict,
+            post,
+            stride,
+            separated_skip: pack.has_separated_skip(),
+            idx: 0,
+            count,
+        }
+    }
+
+    #[inline]
+    fn current_entry(&self) -> Option<PostingDictEntryV2> {
+        if self.idx >= self.count {
+            return None;
+        }
+        let base = self.idx * self.stride;
+        if self.stride == 40 {
+            Some(decode_dict_entry_v2(&self.dict[base..base + 40]))
+        } else {
+            Some(decode_dict_entry_v1_as_v2(&self.dict[base..base + 32]))
+        }
+    }
+
+    #[inline]
+    fn advance(&mut self) {
+        self.idx += 1;
+    }
+
+    fn decode_remapped_into(&self, entry: &PostingDictEntryV2, remap: &[u32], out: &mut Vec<u32>) {
+        if entry.num_blocks == 0 || entry.df == 0 {
+            return;
+        }
+        let Some(start) = usize::try_from(entry.offset).ok() else {
+            return;
+        };
+        let Some(blen) = usize::try_from(entry.byte_len).ok() else {
+            return;
+        };
+        let Some(end) = start.checked_add(blen) else {
+            return;
+        };
+        if end > self.post.len() {
+            return;
+        }
+        let data = &self.post[start..end];
+        let num_blocks = entry.num_blocks as usize;
+        let total_df = entry.df as usize;
+
+        if self.separated_skip {
+            let Some(skip_bytes) = num_blocks.checked_mul(12) else {
+                return;
+            };
+            if skip_bytes > data.len() {
+                return;
+            }
+            for b in 0..num_blocks {
+                let rel_start = if b == 0 {
+                    0usize
+                } else {
+                    read_u32_le(data, (b - 1) * 12 + 8) as usize
+                };
+                let rel_end = read_u32_le(data, b * 12 + 8) as usize;
+                let Some(abs_start) = skip_bytes.checked_add(rel_start) else {
+                    break;
+                };
+                let Some(abs_end) = skip_bytes.checked_add(rel_end) else {
+                    break;
+                };
+                if abs_start > abs_end || abs_end > data.len() {
+                    break;
+                }
+                let payload = &data[abs_start..abs_end];
+                let expected = if b + 1 < num_blocks {
+                    BLOCK_SIZE
+                } else {
+                    total_df.saturating_sub(b * BLOCK_SIZE).min(BLOCK_SIZE)
+                };
+                let mut pos = 0usize;
+                let mut prev = 0u32;
+                let mut i = 0usize;
+                while pos < payload.len() && (expected == 0 || i < expected) {
+                    let Some(delta) = read_varint(payload, &mut pos) else {
+                        break;
+                    };
+                    let doc = if i == 0 { delta } else { prev.saturating_add(delta) };
+                    prev = doc;
+                    i += 1;
+                    if let Some(&new_d) = remap.get(doc as usize) {
+                        if new_d != u32::MAX {
+                            out.push(new_d);
+                        }
+                    }
+                }
+            }
+        } else {
+            let mut off = 0usize;
+            for _ in 0..num_blocks {
+                if off.checked_add(12).map_or(true, |e| e > data.len()) {
+                    break;
+                }
+                let count = read_u16_le(data, off + 8) as usize;
+                let plen = read_u16_le(data, off + 10) as usize;
+                let Some(p_end) = (off + 12).checked_add(plen) else {
+                    break;
+                };
+                if p_end > data.len() {
+                    break;
+                }
+                let payload = &data[off + 12..p_end];
+                let mut pos = 0usize;
+                let mut prev = 0u32;
+                for i in 0..count {
+                    let Some(delta) = read_varint(payload, &mut pos) else {
+                        break;
+                    };
+                    let doc = if i == 0 { delta } else { prev.saturating_add(delta) };
+                    prev = doc;
+                    if let Some(&new_d) = remap.get(doc as usize) {
+                        if new_d != u32::MAX {
+                            out.push(new_d);
+                        }
+                    }
+                }
+                off = p_end;
+            }
+        }
+    }
+}
+
+/// K-way streaming merge of one Block-Max dictionary + postings channel without building
+/// a corpus-wide `HashMap<u64, Vec<u32>>`. Holds at most one term's postings in RAM at a time.
+fn merge_posting_channel_streaming(
+    inputs: &[(&Bpack, Option<&Tombstone>)],
+    remap: &[Vec<u32>],
+    dict_tag: u32,
+    post_tag: u32,
+    new_doc_count: u64,
+    fact_kind_weights: &[f32],
+) -> (Vec<u8>, Vec<u8>, u32) {
+    let mut iters: Vec<ShardDictIter<'_>> = inputs
+        .iter()
+        .map(|(pack, _)| ShardDictIter::new(pack, dict_tag, post_tag))
+        .collect();
+    let mut heap: BinaryHeap<std::cmp::Reverse<(u64, usize)>> =
+        BinaryHeap::with_capacity(iters.len());
+    for (s, it) in iters.iter().enumerate() {
+        if let Some(e) = it.current_entry() {
+            heap.push(std::cmp::Reverse((e.key, s)));
+        }
+    }
+
+    let mut dict_bytes = Vec::new();
+    let mut post_bytes = Vec::new();
+    let mut distinct_keys = 0u32;
+
+    let mut merged_docs: Vec<u32> = Vec::new();
+    let mut skip_buf: Vec<u8> = Vec::new();
+    let mut payload_buf: Vec<u8> = Vec::new();
+    let n = new_doc_count.max(1) as f64;
+
+    while let Some(std::cmp::Reverse((key, _))) = heap.peek().copied() {
+        merged_docs.clear();
+        while let Some(std::cmp::Reverse((k2, s))) = heap.peek().copied() {
+            if k2 != key {
+                break;
+            }
+            heap.pop();
+            if let Some(entry) = iters[s].current_entry() {
+                iters[s].decode_remapped_into(&entry, &remap[s], &mut merged_docs);
+            }
+            iters[s].advance();
+            if let Some(next_e) = iters[s].current_entry() {
+                heap.push(std::cmp::Reverse((next_e.key, s)));
+            }
+        }
+
+        if merged_docs.is_empty() {
+            continue;
+        }
+        merged_docs.sort_unstable();
+        merged_docs.dedup();
+        distinct_keys = distinct_keys.saturating_add(1);
+
+        let df = merged_docs.len() as u32;
+        let surprisal = (n / df as f64).log2() as f32;
+        let start_off = post_bytes.len() as u64;
+        let mut global_max: f32 = 0.0;
+        let num_blocks = ((merged_docs.len() + BLOCK_SIZE - 1) / BLOCK_SIZE) as u32;
+
+        skip_buf.clear();
+        skip_buf.reserve((num_blocks as usize) * 12);
+        payload_buf.clear();
+        payload_buf.reserve(merged_docs.len() * 2);
+
+        for chunk in merged_docs.chunks(BLOCK_SIZE) {
+            let last_doc = *chunk.last().unwrap();
+            let mut block_max: f32 = 0.0;
+            for &d in chunk {
+                let s = surprisal * fact_kind_weights[d as usize];
+                if s > block_max {
+                    block_max = s;
+                }
+            }
+            if block_max > global_max {
+                global_max = block_max;
+            }
+            let mut prev = 0u32;
+            for (i, &d) in chunk.iter().enumerate() {
+                let delta = if i == 0 { d } else { d - prev };
+                write_varint(delta, &mut payload_buf);
+                prev = d;
+            }
+            let rel_payload_end = payload_buf.len().min(u32::MAX as usize) as u32;
+            skip_buf.extend_from_slice(&last_doc.to_le_bytes());
+            skip_buf.extend_from_slice(&block_max.to_bits().to_le_bytes());
+            skip_buf.extend_from_slice(&rel_payload_end.to_le_bytes());
+        }
+
+        post_bytes.extend_from_slice(&skip_buf);
+        post_bytes.extend_from_slice(&payload_buf);
+
+        let byte_len = post_bytes.len() as u64 - start_off;
+        encode_dict_entry_v2(
+            &PostingDictEntryV2 {
+                key,
+                offset: start_off,
+                byte_len,
+                df,
+                num_blocks,
+                max_score_bits: global_max.to_bits(),
+                reserved: 0,
+            },
+            &mut dict_bytes,
+        );
+    }
+
+    (dict_bytes, post_bytes, distinct_keys)
+}
+
+fn remap_phonetic_subtable_into(
+    sub: &ParsedPhoneticSub<'_>,
+    shard_remap: &[u32],
+    dest: &mut HashMap<String, Vec<u32>>,
+) {
+    let mut local_ids = Vec::new();
+    for sid in 0..(sub.num_skels as u32) {
+        let Some((skel_str, df, post_bytes)) = sub.skel_record(sid) else {
+            continue;
+        };
+        local_ids.clear();
+        let mut pos = 0usize;
+        let mut prev = 0u32;
+        let mut idx = 0u32;
+        while idx < df && pos < post_bytes.len() {
+            let Some(delta) = read_varint(post_bytes, &mut pos) else {
+                break;
+            };
+            let old_d = if idx == 0 { delta } else { prev.saturating_add(delta) };
+            prev = old_d;
+            idx += 1;
+            if let Some(&new_d) = shard_remap.get(old_d as usize) {
+                if new_d != u32::MAX {
+                    local_ids.push(new_d);
+                }
+            }
+        }
+        if !local_ids.is_empty() {
+            dest.entry(skel_str.to_string())
+                .or_default()
+                .extend_from_slice(&local_ids);
+        }
+    }
+}
+
+fn merge_bpacks_core(
+    inputs: &[(&Bpack, Option<&Tombstone>)],
+    v1_decode_fn: Option<&dyn Fn(&[TokenId]) -> String>,
+    opts: &BuildOptions,
+) -> io::Result<Vec<u8>> {
+    if inputs.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "merge_bpacks requires at least one input .bpack",
+        ));
+    }
+
+    let mut tokenizer_hash = inputs[0].0.header().tokenizer_hash;
+    for &(pack, _) in inputs {
+        if pack.num_facts() > 0 {
+            if tokenizer_hash == 0 {
+                tokenizer_hash = pack.header().tokenizer_hash;
+            } else if pack.header().tokenizer_hash != tokenizer_hash {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "cannot merge .bpack shards compiled with different tokenizers",
+                ));
+            }
+        }
+    }
+
+    // 1. Build unified FacetTable & per-shard O(1) `(new_source_pack_id, new_facet_mask)` lookup.
+    let mut pack_to_bit: HashMap<String, u8> = opts.pack_facets.clone();
+    let mut all_pack_names: Vec<String> = opts.pack_facets.keys().cloned().collect();
+    for &(pack, _) in inputs {
+        for &(bit, ref name) in pack.facet_names() {
+            pack_to_bit.entry(name.clone()).or_insert(bit);
+            all_pack_names.push(name.clone());
+        }
+    }
+    all_pack_names.sort();
+    all_pack_names.dedup();
+
+    let mut pack_to_new_id: HashMap<String, u32> = HashMap::with_capacity(all_pack_names.len());
+    let mut facet_table_entries: Vec<(u8, String)> = Vec::with_capacity(all_pack_names.len());
+    for (idx, name) in all_pack_names.iter().enumerate() {
+        let bit = pack_to_bit
+            .get(name)
+            .copied()
+            .unwrap_or((idx % 64) as u8);
+        pack_to_bit.insert(name.clone(), bit);
+        pack_to_new_id.insert(name.clone(), idx as u32);
+        facet_table_entries.push((bit, name.clone()));
+    }
+
+    let mut shard_pack_lookup: Vec<Vec<(u32, u64)>> = Vec::with_capacity(inputs.len());
+    for &(pack, _) in inputs {
+        let mut table = Vec::with_capacity(pack.facet_names().len());
+        for &(_old_bit, ref name) in pack.facet_names() {
+            let nid = *pack_to_new_id.get(name).unwrap_or(&0);
+            let nbit = *pack_to_bit.get(name).unwrap_or(&0);
+            table.push((nid, 1u64 << (nbit & 63)));
+        }
+        shard_pack_lookup.push(table);
+    }
+
+    // 2. Determine `use_u24` in O(K) when all shards already use u24; scan only non-u24 shards.
+    let mut use_u24 = true;
+    let mut tok_scratch: Vec<TokenId> = Vec::new();
+    for &(pack, tomb) in inputs {
+        if pack.num_facts() == 0 || pack.is_u24_arena() {
+            continue;
+        }
+        for d in 0..pack.num_facts() {
+            if tomb.is_some_and(|t| t.is_dead(d)) {
+                continue;
+            }
+            pack.fact_tokens_into(d, &mut tok_scratch);
+            if tok_scratch.iter().any(|&t| t > U24_MAX) {
+                use_u24 = false;
+                break;
+            }
+        }
+        if !use_u24 {
+            break;
+        }
+    }
+
+    // 3. Pass 1: K-way merge over sorted `FactMeta` streams (0 BPE decodes on .bpack v2 shards).
+    let mut remap: Vec<Vec<u32>> = inputs
+        .iter()
+        .map(|(p, _)| vec![u32::MAX; p.num_facts() as usize])
+        .collect();
+    let mut heap: BinaryHeap<FactMergeHead> = BinaryHeap::with_capacity(inputs.len());
+    for (s, &(pack, tomb)) in inputs.iter().enumerate() {
+        if let Some((d, meta)) = next_live_shard_fact(pack, tomb, 0) {
+            heap.push(FactMergeHead {
+                fact_id_hash: meta.fact_id_hash,
+                shard_idx: s,
+                dense_id: d,
+                meta,
+            });
+        }
+    }
+
+    let mut string_pool: Vec<u8> = Vec::new();
+    let mut token_arena: Vec<u8> = Vec::new();
+    let mut fact_metas: Vec<u8> = Vec::new();
+    let mut fact_kind_weights: Vec<f32> = Vec::new();
+    let mut alias_offsets: Vec<u64> = Vec::new();
+    let mut alias_payload: Vec<u8> = Vec::new();
+    let mut v1_kata_phon: HashMap<String, Vec<u32>> = HashMap::new();
+    let mut v1_ascii_phon: HashMap<String, Vec<u32>> = HashMap::new();
+
+    let mut token_word_offset: u64 = 0;
+    let mut next_new_dense: u32 = 0;
+
+    while let Some(winner) = heap.pop() {
+        if let Some((nd, nmeta)) =
+            next_live_shard_fact(inputs[winner.shard_idx].0, inputs[winner.shard_idx].1, winner.dense_id + 1)
+        {
+            heap.push(FactMergeHead {
+                fact_id_hash: nmeta.fact_id_hash,
+                shard_idx: winner.shard_idx,
+                dense_id: nd,
+                meta: nmeta,
+            });
+        }
+        // Discard older shard duplicates with the exact same `fact_id_hash`.
+        while let Some(dup) = heap.peek().copied() {
+            if dup.fact_id_hash != winner.fact_id_hash {
+                break;
+            }
+            heap.pop();
+            if let Some((nd, nmeta)) =
+                next_live_shard_fact(inputs[dup.shard_idx].0, inputs[dup.shard_idx].1, dup.dense_id + 1)
+            {
+                heap.push(FactMergeHead {
+                    fact_id_hash: nmeta.fact_id_hash,
+                    shard_idx: dup.shard_idx,
+                    dense_id: nd,
+                    meta: nmeta,
+                });
+            }
+        }
+
+        let new_dense_id = next_new_dense;
+        next_new_dense = next_new_dense.checked_add(1).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "merged fact count exceeds u32::MAX")
+        })?;
+        remap[winner.shard_idx][winner.dense_id as usize] = new_dense_id;
+
+        let src_pack = inputs[winner.shard_idx].0;
+        let wm = winner.meta;
+        fact_kind_weights.push(kind_weight(wm.kind()) as f32);
+
+        // Direct binary copy of TokenArena slice (zero BPE decode).
+        let block_off64 = token_word_offset.min(U48_MAX);
+        let count = wm.block_len as usize;
+        if count > 0 {
+            let src_arena = src_pack.raw_token_arena_slice();
+            let src_off = usize::try_from(wm.block_offset()).unwrap_or(usize::MAX);
+            if src_pack.is_u24_arena() && use_u24 {
+                if let Some(b_start) = src_off.checked_mul(3) {
+                    if let Some(b_end) = count.checked_mul(3).and_then(|n| b_start.checked_add(n)) {
+                        if b_end <= src_arena.len() {
+                            token_arena.extend_from_slice(&src_arena[b_start..b_end]);
+                        }
+                    }
+                }
+            } else if !src_pack.is_u24_arena() && !use_u24 {
+                if let Some(b_start) = src_off.checked_mul(4) {
+                    if let Some(b_end) = count.checked_mul(4).and_then(|n| b_start.checked_add(n)) {
+                        if b_end <= src_arena.len() {
+                            token_arena.extend_from_slice(&src_arena[b_start..b_end]);
+                        }
+                    }
+                }
+            } else {
+                src_pack.fact_tokens_into(winner.dense_id, &mut tok_scratch);
+                if use_u24 {
+                    for &tok in &tok_scratch {
+                        let le = tok.to_le_bytes();
+                        token_arena.push(le[0]);
+                        token_arena.push(le[1]);
+                        token_arena.push(le[2]);
+                    }
+                } else {
+                    for &tok in &tok_scratch {
+                        token_arena.extend_from_slice(&tok.to_le_bytes());
+                    }
+                }
+            }
+        }
+        token_word_offset = token_word_offset.saturating_add(wm.block_len as u64);
+
+        // Direct binary copy of StringPool title bytes.
+        let raw_title = src_pack.raw_title_bytes(&wm);
+        let (title_off, title_len) = if !raw_title.is_empty() {
+            let off = string_pool.len().min(u32::MAX as usize) as u32;
+            let len = raw_title.len().min(u16::MAX as usize);
+            string_pool.extend_from_slice(&raw_title[..len]);
+            (off, len as u16)
+        } else {
+            (0, 0)
+        };
+
+        // Direct binary copy of AliasCsr raw token sequence slice.
+        alias_offsets.push(alias_payload.len() as u64);
+        let raw_aliases = src_pack.raw_alias_payload_slice(winner.dense_id);
+        if !raw_aliases.is_empty() {
+            alias_payload.extend_from_slice(raw_aliases);
+        }
+
+        // Remap source_pack_id & facet_mask.
+        let (new_source_pack_id, new_facet_mask) = shard_pack_lookup[winner.shard_idx]
+            .get(wm.source_pack_id as usize)
+            .copied()
+            .unwrap_or((0, wm.facet_mask));
+
+        // Preserve 40-bit content Bloom directly on v2 shards; upgrade v1 shards cleanly.
+        let content_bloom40 = if src_pack.has_content_bloom() {
+            wm.content_bloom40()
+        } else if let Some(dec) = v1_decode_fn {
+            src_pack.fact_tokens_into(winner.dense_id, &mut tok_scratch);
+            if tok_scratch.is_empty() {
+                0
+            } else {
+                let decoded = dec(&tok_scratch);
+                for pt in crate::reasoning::extract_phonetic_tokens(&decoded) {
+                    if pt.is_katakana {
+                        v1_kata_phon.entry(pt.skeleton).or_default().push(new_dense_id);
+                    } else {
+                        v1_ascii_phon.entry(pt.skeleton).or_default().push(new_dense_id);
+                    }
+                }
+                crate::reasoning::compute_fact_content_bloom40(&decoded)
+            }
+        } else {
+            (1u64 << 40) - 1
+        };
+
+        let span_len24 = (wm.span_len() as u64).min(U24_MAX as u64);
+        let new_meta = FactMetaV2 {
+            fact_id_hash: wm.fact_id_hash,
+            facet_mask: new_facet_mask,
+            block_off_lo: (block_off64 & 0xffff_ffff) as u32,
+            block_off_hi: ((block_off64 >> 32) & 0xffff) as u16,
+            block_len: wm.block_len,
+            kind_flags: wm.kind_flags & !FLAG_SUPERSEDED,
+            title_len,
+            source_pack_id: new_source_pack_id,
+            valid_from: wm.valid_from,
+            valid_to: wm.valid_to,
+            recorded_at: wm.recorded_at,
+            title_off,
+            span_start: wm.span_start,
+            content_bloom_and_span_len: (content_bloom40 << 24) | span_len24,
+        };
+        encode_fact_meta_v2(&new_meta, &mut fact_metas);
+    }
+
+    if use_u24 && !token_arena.is_empty() {
+        token_arena.push(0);
+    }
+
+    alias_offsets.push(alias_payload.len() as u64);
+    let alias_u64 = alias_payload.len() > (u32::MAX as usize);
+    let mut alias_csr = Vec::with_capacity(
+        alias_offsets.len() * if alias_u64 { 8 } else { 4 } + alias_payload.len(),
+    );
+    if alias_u64 {
+        for off in alias_offsets {
+            alias_csr.extend_from_slice(&off.to_le_bytes());
+        }
+    } else {
+        for off in alias_offsets {
+            alias_csr.extend_from_slice(&(off as u32).to_le_bytes());
+        }
+    }
+    alias_csr.extend_from_slice(&alias_payload);
+
+    // 4. Pass 2: K-way streaming dictionary & postings merge across Token, Word, and Entity channels.
+    let new_num_facts = next_new_dense;
+    let new_doc_count = new_num_facts as u64;
+
+    let (tok_dict, tok_post, _) = merge_posting_channel_streaming(
+        inputs,
+        &remap,
+        TAG_TOKEN_DICT,
+        TAG_TOKEN_POSTINGS,
+        new_doc_count,
+        &fact_kind_weights,
+    );
+    let (word_dict, word_post, _) = merge_posting_channel_streaming(
+        inputs,
+        &remap,
+        TAG_WORD_DICT,
+        TAG_WORD_POSTINGS,
+        new_doc_count,
+        &fact_kind_weights,
+    );
+    let (ent_dict, ent_post, num_entities) = merge_posting_channel_streaming(
+        inputs,
+        &remap,
+        TAG_ENTITY_DICT,
+        TAG_ENTITY_POSTINGS,
+        new_doc_count,
+        &fact_kind_weights,
+    );
+
+    // 5. Pass 3: Remap RelationCsr and PhoneticIndex without BPE decoding on v2 shards.
+    let mut rel_edges: Vec<CompactRelationEdge> = Vec::new();
+    for (s, &(pack, _)) in inputs.iter().enumerate() {
+        let sec = pack.section_slice(TAG_RELATION_CSR);
+        let n = sec.len() / 24;
+        for idx in 0..n {
+            let off = idx * 24;
+            let old_d = read_u32_le(sec, off + 16);
+            if let Some(&new_d) = remap[s].get(old_d as usize) {
+                if new_d != u32::MAX {
+                    rel_edges.push(CompactRelationEdge {
+                        src_entity_hash: read_u64_le(sec, off),
+                        dst_entity_hash: read_u64_le(sec, off + 8),
+                        fact_dense_id: new_d,
+                        rel_kind: sec[off + 20],
+                        direction: sec[off + 21],
+                        pad: 0,
+                    });
+                }
+            }
+        }
+    }
+    rel_edges.sort_unstable_by_key(|e| (e.src_entity_hash, e.direction, e.fact_dense_id, e.dst_entity_hash, e.rel_kind));
+    rel_edges.dedup();
+    let mut rel_csr = Vec::with_capacity(rel_edges.len() * 24);
+    for e in &rel_edges {
+        rel_csr.extend_from_slice(&e.src_entity_hash.to_le_bytes());
+        rel_csr.extend_from_slice(&e.dst_entity_hash.to_le_bytes());
+        rel_csr.extend_from_slice(&e.fact_dense_id.to_le_bytes());
+        rel_csr.push(e.rel_kind);
+        rel_csr.push(e.direction);
+        rel_csr.extend_from_slice(&e.pad.to_le_bytes());
+    }
+
+    let mut kata_phon_map = v1_kata_phon;
+    let mut ascii_phon_map = v1_ascii_phon;
+    for (s, &(pack, _)) in inputs.iter().enumerate() {
+        if !pack.has_phonetic_index() {
+            continue;
+        }
+        let sec = pack.section_slice(TAG_PHONETIC_INDEX);
+        if sec.len() < 16 {
+            continue;
+        }
+        let Ok(kata_len) = usize::try_from(read_u64_le(sec, 0)) else {
+            continue;
+        };
+        let Ok(ascii_len) = usize::try_from(read_u64_le(sec, 8)) else {
+            continue;
+        };
+        let Some(kata_end) = 16usize.checked_add(kata_len) else {
+            continue;
+        };
+        let Some(ascii_end) = kata_end.checked_add(ascii_len) else {
+            continue;
+        };
+        if ascii_end > sec.len() {
+            continue;
+        }
+        if let Some(ksub) = ParsedPhoneticSub::parse(&sec[16..kata_end]) {
+            remap_phonetic_subtable_into(&ksub, &remap[s], &mut kata_phon_map);
+        }
+        if let Some(asub) = ParsedPhoneticSub::parse(&sec[kata_end..ascii_end]) {
+            remap_phonetic_subtable_into(&asub, &remap[s], &mut ascii_phon_map);
+        }
+    }
+    for list in kata_phon_map.values_mut() {
+        list.sort_unstable();
+        list.dedup();
+    }
+    for list in ascii_phon_map.values_mut() {
+        list.sort_unstable();
+        list.dedup();
+    }
+    let phonetic_sec = encode_phonetic_section(&kata_phon_map, &ascii_phon_map);
+
+    // 6. Facet table & final `.bpack` v2 assembly.
+    let mut facet_table = Vec::new();
+    facet_table.extend_from_slice(&(facet_table_entries.len() as u32).to_le_bytes());
+    for (bit, name) in &facet_table_entries {
+        let nb = name.as_bytes();
+        let nlen = nb.len().min(u16::MAX as usize);
+        facet_table.push(*bit);
+        facet_table.extend_from_slice(&(nlen as u16).to_le_bytes());
+        facet_table.extend_from_slice(&nb[..nlen]);
+    }
+
+    let sections_data: Vec<(u32, Vec<u8>)> = vec![
+        (TAG_FACT_META, fact_metas),
+        (TAG_TOKEN_ARENA, token_arena),
+        (TAG_TOKEN_DICT, tok_dict),
+        (TAG_TOKEN_POSTINGS, tok_post),
+        (TAG_WORD_DICT, word_dict),
+        (TAG_WORD_POSTINGS, word_post),
+        (TAG_ENTITY_DICT, ent_dict),
+        (TAG_ENTITY_POSTINGS, ent_post),
+        (TAG_ALIAS_CSR, alias_csr),
+        (TAG_RELATION_CSR, rel_csr),
+        (TAG_STRING_POOL, string_pool),
+        (TAG_FACET_TABLE, facet_table),
+        (TAG_PHONETIC_INDEX, phonetic_sec),
+    ];
+
+    let num_sections = sections_data.len() as u32;
+    let dir_end = 64 + sections_data.len() * 24;
+    let mut out = vec![0u8; dir_end];
+    pad_to_align(&mut out, SECTION_ALIGN);
+
+    let mut dir_entries: Vec<SectionEntry> = Vec::with_capacity(sections_data.len());
+    for (tag, data) in sections_data {
+        pad_to_align(&mut out, SECTION_ALIGN);
+        let offset = out.len() as u64;
+        let length = data.len() as u64;
+        out.extend_from_slice(&data);
+        dir_entries.push(SectionEntry {
+            tag,
+            reserved: 0,
+            offset,
+            length,
+        });
+    }
+
+    for (i, entry) in dir_entries.iter().enumerate() {
+        let base = 64 + i * 24;
+        out[base..base + 4].copy_from_slice(&entry.tag.to_le_bytes());
+        out[base + 4..base + 8].copy_from_slice(&entry.reserved.to_le_bytes());
+        out[base + 8..base + 16].copy_from_slice(&entry.offset.to_le_bytes());
+        out[base + 16..base + 24].copy_from_slice(&entry.length.to_le_bytes());
+    }
+
+    let mut hdr_flags = BPACK_FLAG_SEPARATED_SKIP | BPACK_FLAG_HEADER_CRC_O1;
+    if use_u24 {
+        hdr_flags |= BPACK_FLAG_ARENA_U24;
+    }
+    if alias_u64 {
+        hdr_flags |= BPACK_FLAG_ALIAS_U64;
+    }
+
+    let mut header = BpackHeader {
+        magic: BPACK_MAGIC,
+        version: BPACK_VERSION,
+        flags: hdr_flags,
+        tokenizer_hash,
+        num_facts: new_num_facts,
+        num_entities,
+        num_sections,
+        reserved: 0,
+        doc_count: new_doc_count,
+        checksum: 0,
+        pad: 0,
+    };
+    write_header(&header, &mut out[0..64]);
+    header.checksum = compute_v2_header_checksum(&out, dir_end);
+    header.pad = compute_v2_payload_checksum(&out, dir_end);
+    write_header(&header, &mut out[0..64]);
+    Ok(out)
+}
+
+/// Zero-retokenize K-way binary merge of `inputs` (ordered oldest `0` to newest `K - 1`,
+/// so newer shards win on `FactId` collisions) into `.bpack` v2 bytes without requiring a `Tokenizer`.
+pub fn merge_bpacks_to_bytes(
+    inputs: &[(&Bpack, Option<&Tombstone>)],
+    opts: &BuildOptions,
+) -> io::Result<Vec<u8>> {
+    merge_bpacks_core(inputs, None, opts)
+}
+
+/// Zero-retokenize K-way binary merge of `inputs` written directly to `out_path` (no `Tokenizer` required).
+pub fn merge_bpacks(
+    inputs: &[(&Bpack, Option<&Tombstone>)],
+    out_path: &Path,
+    opts: &BuildOptions,
+) -> io::Result<usize> {
+    let bytes = merge_bpacks_core(inputs, None, opts)?;
+    let mut f = File::create(out_path)?;
+    f.write_all(&bytes)?;
+    Ok(bytes.len())
+}
+
+/// Zero-retokenize K-way binary merge into `.bpack` v2 bytes. `.bpack` v2 shards incur zero
+/// `tokenizer.decode` calls; optional `tokenizer` is used strictly to upgrade legacy `.bpack` v1
+/// shards with exact 40-bit content Bloom masks and phonetic postings.
+pub fn merge_bpacks_to_bytes_with_tokenizer<T: Tokenizer>(
+    inputs: &[(&Bpack, Option<&Tombstone>)],
+    tokenizer: Option<&T>,
+    opts: &BuildOptions,
+) -> io::Result<Vec<u8>> {
+    match tokenizer {
+        Some(tok) => {
+            let dec = |toks: &[TokenId]| tok.decode(toks);
+            merge_bpacks_core(inputs, Some(&dec), opts)
+        }
+        None => merge_bpacks_core(inputs, None, opts),
+    }
+}
+
+/// Zero-retokenize K-way binary merge written directly to `out_path` (`.bpack` v2 shards incur
+/// zero `tokenizer.decode` calls).
+pub fn merge_bpacks_with_tokenizer<T: Tokenizer>(
+    inputs: &[(&Bpack, Option<&Tombstone>)],
+    out_path: &Path,
+    tokenizer: Option<&T>,
+    opts: &BuildOptions,
+) -> io::Result<usize> {
+    let bytes = merge_bpacks_to_bytes_with_tokenizer(inputs, tokenizer, opts)?;
+    let mut f = File::create(out_path)?;
+    f.write_all(&bytes)?;
+    Ok(bytes.len())
+}
 
 // ============================================================================
 // U3: .bsrc Verbatim Source Sidecar (mmap) & High-Confidence Verbatim Promotion

@@ -588,3 +588,459 @@ fn v2_write_time_phonetic_section_zero_decode_parity_and_overlay_search() {
 
     let _ = std::fs::remove_file(&path);
 }
+
+
+#[test]
+fn phase2_zero_tokenizer_k_way_merge_bpacks_across_shards_tombstones_and_collisions() {
+    use babelea::bpack::{merge_bpacks, BPACK_VERSION};
+    use babelea::ingest::{ingest_raw_facts, RawFact};
+    use babelea::reasoning::{extract_phonetic_tokens, PhoneticBpackIndex};
+    use babelea::tokenizer::O200kTokenizer;
+
+    let tok = O200kTokenizer::new();
+
+    // Shard A (oldest): 2 facts (one will be tombstoned, one will collide with Shard C)
+    let mut st_a = Store::new();
+    let mut ix_a = Index::new();
+    ingest_raw_facts(
+        &mut st_a,
+        &mut ix_a,
+        &tok,
+        &[
+            RawFact {
+                statement: "Deprecated proxy listens on port 8080.".to_string(),
+                source_span: (10, 48),
+                aliases: vec![],
+                title: Some("OldProxy".to_string()),
+            },
+            RawFact {
+                statement: "Shared cache cluster uses allkeys-lru eviction.".to_string(),
+                source_span: (100, 147),
+                aliases: vec![],
+                title: Some("TitleV1".to_string()),
+            },
+        ],
+        "pack_a",
+        19_500,
+    );
+    let p_a = temp_path("p2_shard_a.bpack");
+    write_bpack(&p_a, &st_a, &ix_a, &tok, &BuildOptions::default()).unwrap();
+    let pack_a = Bpack::open(&p_a).unwrap();
+
+    // Tombstone the "Deprecated proxy" fact in Shard A.
+    let mut tomb_a = Tombstone::new(pack_a.num_facts());
+    for d in 0..pack_a.num_facts() {
+        if tok.decode(&pack_a.fact_tokens(d)).contains("8080") {
+            tomb_a.mark_dead(d);
+        }
+    }
+    assert_eq!(tomb_a.dead_count(), 1);
+
+    // Shard B: 70 distinct packs + Katakana fact
+    let mut st_b = Store::new();
+    let mut ix_b = Index::new();
+    for idx in 0..70usize {
+        ingest_raw_facts(
+            &mut st_b,
+            &mut ix_b,
+            &tok,
+            &[RawFact {
+                statement: format!("WorkerShard{idx} handles partition stream {idx}."),
+                source_span: (idx * 100, idx * 100 + 40),
+                aliases: vec![],
+                title: None,
+            }],
+            &format!("mod_{idx:03}"),
+            19_600 + (idx as i64),
+        );
+    }
+    ingest_raw_facts(
+        &mut st_b,
+        &mut ix_b,
+        &tok,
+        &[RawFact {
+            statement: "メトリクスサーバーはポート9090で監視を提供します。".to_string(),
+            source_span: (9000, 9060),
+            aliases: vec![],
+            title: None,
+        }],
+        "monitoring",
+        19_700,
+    );
+    let p_b = temp_path("p2_shard_b.bpack");
+    write_bpack(&p_b, &st_b, &ix_b, &tok, &BuildOptions::default()).unwrap();
+    let pack_b = Bpack::open(&p_b).unwrap();
+
+    // Shard C (newest): collides on "Shared cache cluster uses allkeys-lru eviction." with updated title & recorded_at
+    let mut st_c = Store::new();
+    let mut ix_c = Index::new();
+    ingest_raw_facts(
+        &mut st_c,
+        &mut ix_c,
+        &tok,
+        &[RawFact {
+            statement: "Shared cache cluster uses allkeys-lru eviction.".to_string(),
+            source_span: (500, 547),
+            aliases: vec![],
+            title: Some("TitleV2Newest".to_string()),
+        }],
+        "pack_c_new",
+        20_200,
+    );
+    let p_c = temp_path("p2_shard_c.bpack");
+    write_bpack(&p_c, &st_c, &ix_c, &tok, &BuildOptions::default()).unwrap();
+    let pack_c = Bpack::open(&p_c).unwrap();
+
+    // Pure binary token-space merge without passing ANY Tokenizer!
+    let p_merged = temp_path("p2_merged.bpack");
+    merge_bpacks(
+        &[
+            (&pack_a, Some(&tomb_a)),
+            (&pack_b, None),
+            (&pack_c, None),
+        ],
+        &p_merged,
+        &BuildOptions::default(),
+    )
+    .unwrap();
+
+    let merged = Bpack::open(&p_merged).unwrap();
+    merged.verify_integrity().unwrap();
+    assert_eq!(merged.version(), BPACK_VERSION);
+    assert!(merged.is_u24_arena());
+    assert_eq!(merged.num_facts(), 1 + 71);
+
+    // Tombstoned 8080 fact must be absent.
+    let (dead_hits, _) = merged.search_block_max_wand(&tok.encode_text("8080 Deprecated proxy"), None, None, 5);
+    for h in &dead_hits {
+        assert!(!tok.decode(&merged.fact_tokens(h.dense_id)).contains("8080"));
+    }
+
+    // FactId collision must retain Shard C's newest title, pack name, span, and recorded_at.
+    let (cache_hits, _) = merged.search_block_max_wand(&tok.encode_text("allkeys-lru eviction"), None, None, 3);
+    assert!(!cache_hits.is_empty());
+    let top_d = cache_hits[0].dense_id;
+    assert_eq!(merged.fact_title(top_d), Some("TitleV2Newest"));
+    assert_eq!(merged.fact_pack_name(top_d), Some("pack_c_new"));
+    assert_eq!(merged.fact_recorded_day(top_d), Some(20_200));
+    assert_eq!(merged.fact_span(top_d), Some((500, 547)));
+
+    // Cross-script TAG_PHONETIC_INDEX works in both directions after binary merge without re-decoding.
+    let pidx = PhoneticBpackIndex::build(&merged, &tok);
+    assert!(pidx.is_zero_copy_section());
+    let ph_hits = pidx.search_cross_script(
+        &merged,
+        &extract_phonetic_tokens("キャッシュの設定"),
+        None,
+        None,
+        5,
+    );
+    assert!(!ph_hits.is_empty());
+    let ph_hits2 = pidx.search_cross_script(
+        &merged,
+        &extract_phonetic_tokens("metrics server port"),
+        None,
+        None,
+        5,
+    );
+    assert!(!ph_hits2.is_empty());
+
+    // Mismatched tokenizer shards must return Err(InvalidData).
+    let mut st_naive = Store::new();
+    let mut ix_naive = Index::new();
+    ingest(
+        &mut st_naive,
+        &mut ix_naive,
+        &SentenceAtomizer,
+        &NaiveTokenizer,
+        "Naive tokenizer fact.",
+        "naive",
+        20_000,
+    );
+    let p_naive = temp_path("p2_naive.bpack");
+    write_bpack(&p_naive, &st_naive, &ix_naive, &NaiveTokenizer, &BuildOptions::default()).unwrap();
+    let pack_naive = Bpack::open(&p_naive).unwrap();
+    let p_bad = temp_path("p2_bad_merge.bpack");
+    assert!(merge_bpacks(&[(&merged, None), (&pack_naive, None)], &p_bad, &BuildOptions::default()).is_err());
+
+    let _ = std::fs::remove_file(&p_a);
+    let _ = std::fs::remove_file(&p_b);
+    let _ = std::fs::remove_file(&p_c);
+    let _ = std::fs::remove_file(&p_merged);
+    let _ = std::fs::remove_file(&p_naive);
+    let _ = std::fs::remove_file(&p_bad);
+}
+
+#[test]
+fn phase2_overlay_compaction_incurs_zero_base_bpe_decodes_and_preserves_64bit_spans_and_multi_entity_aliases() {
+    use babelea::fact::TokenId;
+    use babelea::ingest::{ingest_raw_facts, RawFact};
+    use babelea::overlay::OverlayEngine;
+    use babelea::tokenizer::O200kTokenizer;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingTokenizer {
+        inner: O200kTokenizer,
+        decodes: AtomicUsize,
+        encodes: AtomicUsize,
+    }
+    impl Tokenizer for CountingTokenizer {
+        fn id(&self) -> &str {
+            self.inner.id()
+        }
+        fn encode_fact(&self, text: &str) -> babelea::fact::TokenBlock {
+            self.encodes.fetch_add(1, Ordering::Relaxed);
+            self.inner.encode_fact(text)
+        }
+        fn encode_text(&self, text: &str) -> Vec<TokenId> {
+            self.encodes.fetch_add(1, Ordering::Relaxed);
+            self.inner.encode_text(text)
+        }
+        fn decode(&self, tokens: &[TokenId]) -> String {
+            self.decodes.fetch_add(1, Ordering::Relaxed);
+            self.inner.decode(tokens)
+        }
+        fn delimiter(&self) -> TokenId {
+            self.inner.delimiter()
+        }
+    }
+
+    let ctok = CountingTokenizer {
+        inner: O200kTokenizer::new(),
+        decodes: AtomicUsize::new(0),
+        encodes: AtomicUsize::new(0),
+    };
+
+    let mut store = Store::new();
+    let mut index = Index::new();
+    let mut raws = Vec::with_capacity(601);
+    for i in 0..600usize {
+        raws.push(RawFact {
+            statement: format!("TelemetryCollector{i} aggregates node counter sample {i}."),
+            source_span: (i * 64, i * 64 + 52),
+            aliases: Vec::new(),
+            title: None,
+        });
+    }
+    let big_span = if usize::BITS >= 64 {
+        (6_000_000_000usize, 6_000_000_088usize)
+    } else {
+        (120_000usize, 120_088usize)
+    };
+    raws.push(RawFact {
+        statement: "Paris is located in France.".to_string(),
+        source_span: big_span,
+        aliases: vec![
+            ("Paris".to_string(), "光の都".to_string()),
+            ("France".to_string(), "仏国".to_string()),
+        ],
+        title: Some("GeoAtlas".to_string()),
+    });
+    ingest_raw_facts(&mut store, &mut index, &ctok, &raws, "atlas", 20_050);
+
+    let p_base = temp_path("p2_zero_dec_base.bpack");
+    let p_out = temp_path("p2_zero_dec_out.bpack");
+    write_bpack(&p_base, &store, &index, &ctok, &BuildOptions::default()).unwrap();
+
+    let mut engine = OverlayEngine::open(&p_base, None).unwrap();
+    engine
+        .upsert_fact(
+            &ctok,
+            "ChronoRouter dispatches quorum heartbeats every 250ms.",
+            "router",
+            None,
+            Vec::new(),
+            None,
+        )
+        .unwrap();
+
+    // Reset tokenizer counters right before compaction: 601 base facts must incur ZERO decodes & ZERO encodes!
+    ctok.decodes.store(0, Ordering::SeqCst);
+    ctok.encodes.store(0, Ordering::SeqCst);
+
+    let st = engine.compact_to_path(&ctok, &p_out).unwrap();
+    let dec_during_compact = ctok.decodes.load(Ordering::SeqCst);
+    let enc_during_compact = ctok.encodes.load(Ordering::SeqCst);
+
+    assert_eq!(st.base_facts, 602);
+    assert_eq!(st.delta_facts, 0);
+    assert_eq!(
+        enc_during_compact, 0,
+        "zero-retokenize compaction must run 0 BPE encode calls (got {enc_during_compact})"
+    );
+    assert!(
+        dec_during_compact <= 1,
+        "601 base facts must incur 0 BPE decodes (at most 1 delta fact decoded, got {dec_during_compact})"
+    );
+
+    // Verify 64-bit >4 GiB verbatim span AND both multi-entity aliases survived compaction intact!
+    let mut found_paris = false;
+    for d in 0..engine.base().num_facts() {
+        if engine.base().fact_title(d) == Some("GeoAtlas") {
+            assert_eq!(engine.base().fact_span(d), Some(big_span));
+            assert_eq!(engine.base().fact_alias_token_seqs(d).len(), 2);
+            found_paris = true;
+        }
+    }
+    assert!(found_paris);
+
+    let (h_alias1, _) = engine.search(&ctok, "光の都", &[], None, 4);
+    let (h_alias2, _) = engine.search(&ctok, "仏国", &[], None, 4);
+    assert!(!h_alias1.is_empty(), "first entity alias must match after compaction");
+    assert!(!h_alias2.is_empty(), "second entity alias must match after compaction");
+
+    let _ = std::fs::remove_file(&p_base);
+    let _ = std::fs::remove_file(&p_out);
+}
+
+#[test]
+fn phase2_localized_cross_layer_relational_derivation_and_retraction_across_compaction() {
+    use babelea::overlay::OverlayEngine;
+    use babelea::tokenizer::O200kTokenizer;
+
+    let tok = O200kTokenizer::new();
+    let mut store = Store::new();
+    let mut index = Index::new();
+    ingest(
+        &mut store,
+        &mut index,
+        &SentenceAtomizer,
+        &tok,
+        "Albert Einstein was born in Ulm.",
+        "bio",
+        20_000,
+    );
+    for i in 0..200 {
+        ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            &format!("Unrelated background service{i} reports healthy status."),
+            "ops",
+            20_000,
+        );
+    }
+
+    let p_base = temp_path("p2_rel_base.bpack");
+    let p_c1 = temp_path("p2_rel_c1.bpack");
+    let p_c2 = temp_path("p2_rel_c2.bpack");
+    write_bpack(&p_base, &store, &index, &tok, &BuildOptions::default()).unwrap();
+
+    // 1) Add second-hop relation in delta and compact -> localized 3-hop derivation must mint
+    //    "Albert Einstein was born in Germany." without full-base re-ingestion.
+    let mut engine = OverlayEngine::open(&p_base, None).unwrap();
+    let ulm_ids = engine
+        .upsert_fact(&tok, "Ulm is located in Germany.", "geo", None, Vec::new(), None)
+        .unwrap();
+    assert_eq!(ulm_ids.len(), 1);
+    engine.compact_to_path(&tok, &p_c1).unwrap();
+
+    let mut derived_found = false;
+    for d in 0..engine.base().num_facts() {
+        let txt = tok.decode(&engine.base().fact_tokens(d));
+        if txt.contains("Albert Einstein was born in Germany") {
+            assert!(engine.base().is_fact_derived(d));
+            derived_found = true;
+        }
+    }
+    assert!(derived_found, "cross-layer transitive conclusion must be derived on compaction");
+
+    // 2) Tombstone "Ulm is located in Germany." and compact again -> derived conclusion must be retracted!
+    assert!(engine.tombstone_fact(ulm_ids[0]).unwrap());
+    engine.compact_to_path(&tok, &p_c2).unwrap();
+
+    for d in 0..engine.base().num_facts() {
+        let txt = tok.decode(&engine.base().fact_tokens(d));
+        assert!(
+            !txt.contains("Albert Einstein was born in Germany"),
+            "retracted derived conclusion leaked after premise tombstone: {txt}"
+        );
+    }
+
+    let _ = std::fs::remove_file(&p_base);
+    let _ = std::fs::remove_file(&p_c1);
+    let _ = std::fs::remove_file(&p_c2);
+}
+
+#[test]
+fn phase2_mixed_v1_and_v2_streaming_merge_upgrades_cleanly() {
+    use babelea::bpack::{merge_bpacks, merge_bpacks_with_tokenizer, write_bpack_v1, BPACK_VERSION};
+    use babelea::reasoning::{extract_phonetic_tokens, PhoneticBpackIndex};
+    use babelea::tokenizer::O200kTokenizer;
+
+    let tok = O200kTokenizer::new();
+    let mut s1 = Store::new();
+    let mut i1 = Index::new();
+    ingest(
+        &mut s1,
+        &mut i1,
+        &SentenceAtomizer,
+        &tok,
+        "Legacy PostgreSQL database listens on port 5432.",
+        "v1_pack",
+        19_900,
+    );
+    let p_v1 = temp_path("p2_mix_v1.bpack");
+    write_bpack_v1(&p_v1, &s1, &i1, &tok, &BuildOptions::default()).unwrap();
+    let pack_v1 = Bpack::open(&p_v1).unwrap();
+
+    let mut s2 = Store::new();
+    let mut i2 = Index::new();
+    ingest(
+        &mut s2,
+        &mut i2,
+        &SentenceAtomizer,
+        &tok,
+        "Modern Redis cache expires keys after 600 seconds.",
+        "v2_pack",
+        20_100,
+    );
+    let p_v2 = temp_path("p2_mix_v2.bpack");
+    write_bpack(&p_v2, &s2, &i2, &tok, &BuildOptions::default()).unwrap();
+    let pack_v2 = Bpack::open(&p_v2).unwrap();
+
+    let p_no_tok = temp_path("p2_mix_out_notok.bpack");
+    let p_with_tok = temp_path("p2_mix_out_withtok.bpack");
+    merge_bpacks(&[(&pack_v1, None), (&pack_v2, None)], &p_no_tok, &BuildOptions::default()).unwrap();
+    merge_bpacks_with_tokenizer(
+        &[(&pack_v1, None), (&pack_v2, None)],
+        &p_with_tok,
+        Some(&tok),
+        &BuildOptions::default(),
+    )
+    .unwrap();
+
+    let m_notok = Bpack::open(&p_no_tok).unwrap();
+    let m_withtok = Bpack::open(&p_with_tok).unwrap();
+    assert_eq!(m_notok.version(), BPACK_VERSION);
+    assert_eq!(m_withtok.version(), BPACK_VERSION);
+    assert!(m_notok.is_u24_arena());
+    assert!(m_withtok.is_u24_arena());
+
+    // WAND matches both v1 and v2 facts in both outputs.
+    let (h_a, _) = m_notok.search_block_max_wand(&tok.encode_text("PostgreSQL 5432"), None, None, 4);
+    let (h_b, _) = m_withtok.search_block_max_wand(&tok.encode_text("PostgreSQL 5432"), None, None, 4);
+    assert!(!h_a.is_empty());
+    assert_eq!(h_a, h_b);
+    assert!(tok
+        .decode(&m_notok.fact_tokens(h_a[0].dense_id))
+        .contains("PostgreSQL"));
+
+    // Upgraded v1 shard also gets zero-copy TAG_PHONETIC_INDEX entries when merged with tokenizer!
+    let pidx = PhoneticBpackIndex::build(&m_withtok, &tok);
+    assert!(pidx.is_zero_copy_section());
+    let ph = pidx.search_cross_script(
+        &m_withtok,
+        &extract_phonetic_tokens("データベースのポート"),
+        None,
+        None,
+        4,
+    );
+    assert!(!ph.is_empty());
+
+    let _ = std::fs::remove_file(&p_v1);
+    let _ = std::fs::remove_file(&p_v2);
+    let _ = std::fs::remove_file(&p_no_tok);
+    let _ = std::fs::remove_file(&p_with_tok);
+}

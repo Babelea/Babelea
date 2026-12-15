@@ -25,10 +25,10 @@ Babelea shifts fact atomization, calendar date resolution, entity typing, contra
   - 64-byte cache-line-aligned `FactMetaV2` records (`48-bit` token offsets, `32-bit` `source_pack_id`, `64-bit` `.bsrc` byte offsets, and `40-bit` zero-false-negative content-feature Bloom masks), packed `u24` (3-byte) `TokenArena` storage for vocabularies up to `16,777,216` tokens, 64-bit facet bitmasks, and CSR bidirectional relation edges.
   - 128-doc blocked postings lists with contiguous `BlockSkipEntry` tables queried via $O(\log B)$ galloping/binary **Block-Max WAND** exact top-$K$ pruning.
   - Write-time precompiled cross-script Katakana ↔ ASCII phonetic skeleton CSR postings (`TAG_PHONETIC_INDEX`) and optional `.bsrc` verbatim span sidecar for sub-span promotion.
-- **`OverlayEngine` (`src/overlay.rs`)**: Combines a read-only `mmap` `.bpack` base with:
+- **`OverlayEngine` (`src/overlay.rs`) & Zero-Retokenize Binary Merge (`merge_bpacks`)**: Combines a read-only `Arc<Bpack>` `mmap` base with:
   - `.btomb` non-destructive tombstone bitset sidecar.
   - `.bwal` CRC-verified write-ahead log replaying uncompacted `upsert_fact`, `tombstone_fact`, and `append_memory_turn` mutations on startup.
-  - Cross-layer auto-supersession and zero-stall background double-buffer compaction (`start_async_compaction`).
+  - Zero-retokenize K-way binary streaming compaction (`merge_bpacks`, `compact_to_path`, and $O(1)$-snapshot `start_async_compaction`) merging sorted `FactMetaV2`, `TokenArena`, `AliasCsr`, Block-Max dictionaries, `RelationCsr`, and `TAG_PHONETIC_INDEX` sections directly in token space without BPE decoding `.bpack` v2 base facts, paired with localized 3-hop `RelationCsr` derivation when relation edges change.
 
 ## 4. Pre-Existing Cognitive State & Clean No-Match Passthrough
 

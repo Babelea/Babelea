@@ -9,7 +9,10 @@
 //!   in-memory `Store`/`Index` for the base corpus.
 //! - `compact_to_path` merges base + delta - tombstones into a fresh `.bpack`.
 
-use crate::bpack::{write_bpack, Bpack, BuildOptions, SearchStats, Tombstone};
+use crate::bpack::{
+    compile_to_bytes, merge_bpacks_with_tokenizer, write_bpack, Bpack, BuildOptions, SearchStats,
+    Tombstone,
+};
 use crate::entities::extract_entities;
 use crate::fact::{fnv1a, Day, FactId, TokenId};
 use crate::index::Index;
@@ -270,7 +273,7 @@ struct WalUpsertEntry {
 }
 
 pub struct OverlayEngine {
-    base: Bpack,
+    base: std::sync::Arc<Bpack>,
     bpack_path: Option<PathBuf>,
     tombstone: Tombstone,
     tombstone_path: Option<PathBuf>,
@@ -320,7 +323,7 @@ impl OverlayEngine {
             _ => Tombstone::new(num_facts),
         };
         Ok(Self {
-            base,
+            base: std::sync::Arc::new(base),
             bpack_path: Some(bpack_path.to_path_buf()),
             tombstone,
             tombstone_path: tombstone_path.map(Path::to_path_buf),
@@ -432,7 +435,7 @@ impl OverlayEngine {
     pub fn from_bpack(base: Bpack) -> Self {
         let num_facts = base.num_facts();
         Self {
-            base,
+            base: std::sync::Arc::new(base),
             bpack_path: None,
             tombstone: Tombstone::new(num_facts),
             tombstone_path: None,
@@ -538,7 +541,7 @@ impl OverlayEngine {
         if bpack_changed || wal_rotated {
             if let Some(ref bp) = self.bpack_path {
                 if bp.exists() {
-                    self.base = Bpack::open(bp)?;
+                    self.base = std::sync::Arc::new(Bpack::open(bp)?);
                     self.phonetic_index = std::sync::OnceLock::new();
                 }
             }
@@ -1479,7 +1482,26 @@ impl OverlayEngine {
                         }
                     }
                 }
-                q_matcher.matches_fact(&self.hit_text(tokenizer, h))
+                if q_matcher.matches_fact(&self.hit_text(tokenizer, h)) {
+                    return true;
+                }
+                match h.source {
+                    OverlaySource::Base { dense_id } => self
+                        .base
+                        .fact_alias_token_seqs(dense_id)
+                        .into_iter()
+                        .any(|(_, seq)| q_matcher.matches_fact(&tokenizer.decode(&seq))),
+                    OverlaySource::Delta => self.delta_store.get(h.fact_id).is_some_and(|f| {
+                        f.entities.iter().any(|e| {
+                            e.alias_token_seqs
+                                .iter()
+                                .any(|seq| q_matcher.matches_fact(&tokenizer.decode(seq)))
+                        }) || f
+                            .predicate_token_seqs
+                            .iter()
+                            .any(|seq| q_matcher.matches_fact(&tokenizer.decode(seq)))
+                    }),
+                }
             })
             .collect();
         results.sort_by(|a, b| {
@@ -1768,111 +1790,160 @@ impl OverlayEngine {
         self.pack_hits(tokenizer, &hits, budget_tokens, 1.0, stats)
     }
 
-    fn collect_compaction_batches<T: Tokenizer>(
+    /// Prepare an $O(1)$-base-snapshot compaction plan that merges `base` + `delta_store`
+    /// directly in binary token space (`0` BPE decodes on `.bpack` v2 base facts, preserving
+    /// 64-bit `.bsrc` spans and multi-entity `AliasCsr` byte-for-byte), running localized
+    /// `TAG_RELATION_CSR` neighborhood derivation strictly when relation edges were added or tombstoned.
+    fn prepare_zero_retokenize_compaction<T: Tokenizer>(
         &self,
         tokenizer: &T,
-    ) -> (
-        HashMap<String, u8>,
-        BTreeMap<(String, Day), Vec<RawFact>>,
+    ) -> io::Result<(
+        std::sync::Arc<Bpack>,
+        Tombstone,
+        Option<Bpack>,
+        BuildOptions,
         HashSet<FactId>,
-    ) {
+    )> {
+        let base_arc = std::sync::Arc::clone(&self.base);
+        let mut effective_tomb = self.tombstone.clone();
+
         let mut pack_to_bit: HashMap<String, u8> = HashMap::new();
-        let mut by_pack_day: BTreeMap<(String, Day), Vec<RawFact>> = BTreeMap::new();
-        let bit_to_pack: HashMap<u8, String> = self.base.facet_names().iter().cloned().collect();
-        for (bit, name) in self.base.facet_names() {
+        for (bit, name) in base_arc.facet_names() {
             pack_to_bit.insert(name.clone(), *bit);
         }
-
-        let fallback_day = today_day();
-        let n = self.base.num_facts();
-        for dense_id in 0..n {
-            if self.tombstone.is_dead(dense_id) || self.base.is_fact_derived(dense_id) {
-                continue;
-            }
-            let Some(meta) = self.base.fact_meta(dense_id) else {
-                continue;
-            };
-            let toks = self.base.fact_tokens(dense_id);
-            let text = tokenizer.decode(&toks);
-            let title = self.base.fact_title(dense_id).map(str::to_string);
-            let pack = self
-                .base
-                .fact_pack_name(dense_id)
-                .map(str::to_string)
-                .unwrap_or_else(|| first_pack_name(meta.facet_mask, &bit_to_pack));
-            let rec_day = self.base.fact_recorded_day(dense_id).unwrap_or(fallback_day);
-
-            let raw_alias_seqs = self.base.fact_alias_token_seqs(dense_id);
-            let mut aliases = Vec::new();
-            if !raw_alias_seqs.is_empty() {
-                let first_ent = extract_entities(&text, tokenizer)
-                    .into_iter()
-                    .next()
-                    .map(|e| e.surface)
-                    .unwrap_or_default();
-                for (kind, seq) in raw_alias_seqs {
-                    let alias_txt = tokenizer.decode(&seq);
-                    if !alias_txt.is_empty() {
-                        let surf = if kind == 1 {
-                            "P0".to_string()
-                        } else {
-                            first_ent.clone()
-                        };
-                        aliases.push((surf, alias_txt));
-                    }
-                }
-            }
-
-            let next_bit = (pack_to_bit.len() % 64) as u8;
-            pack_to_bit.entry(pack.clone()).or_insert(next_bit);
-            by_pack_day.entry((pack, rec_day)).or_default().push(RawFact {
-                source_span: (0, text.len()),
-                statement: text,
-                aliases,
-                title,
-            });
-        }
-
         let mut frozen_delta_ids = HashSet::new();
         for fact in self.delta_store.all_facts() {
             frozen_delta_ids.insert(fact.id);
-            if !fact.derived_from.is_empty() {
-                continue;
+            let next_bit = (pack_to_bit.len() % 64) as u8;
+            pack_to_bit.entry(fact.source.pack.clone()).or_insert(next_bit);
+        }
+        let opts = BuildOptions {
+            pack_facets: pack_to_bit,
+        };
+
+        let has_dead_rel = base_arc.has_dead_relation_edge(&effective_tomb);
+        let has_delta_rel = self.delta_store.all_facts().any(|f| f.relation.is_some());
+
+        let delta_bpack = if !has_dead_rel && !has_delta_rel {
+            if self.delta_store.is_empty() {
+                None
+            } else {
+                let bytes = compile_to_bytes(&self.delta_store, &self.delta_index, tokenizer, &opts);
+                Some(Bpack::from_bytes(bytes)?)
             }
-            let text = tokenizer.decode(&fact.block.tokens);
-            let pack = fact.source.pack.clone();
-            let rec_day = fact.recorded_at;
-            let mut aliases = Vec::new();
-            for ent in &fact.entities {
-                for seq in &ent.alias_token_seqs {
-                    let alias_txt = tokenizer.decode(seq);
-                    if !alias_txt.is_empty() {
-                        aliases.push((ent.surface.clone(), alias_txt));
+        } else {
+            let rel_base_dense = if has_dead_rel {
+                for d in 0..base_arc.num_facts() {
+                    if base_arc.is_fact_derived(d) {
+                        effective_tomb.mark_dead(d);
                     }
                 }
-            }
-            for seq in &fact.predicate_token_seqs {
-                let pred_txt = tokenizer.decode(seq);
-                if !pred_txt.is_empty() {
-                    aliases.push(("P0".to_string(), pred_txt));
+                base_arc.all_live_relation_premise_dense_ids(Some(&effective_tomb))
+            } else {
+                let mut seed_hashes = Vec::new();
+                for f in self.delta_store.active_facts() {
+                    if let Some(ref rel) = f.relation {
+                        seed_hashes.push(fnv1a(rel.subject.to_lowercase().as_bytes()));
+                        seed_hashes.push(fnv1a(rel.object.to_lowercase().as_bytes()));
+                    }
+                }
+                base_arc.collect_relation_neighborhood_dense_ids(
+                    &seed_hashes,
+                    usize::from(crate::derive::MAX_DERIVATION_DEPTH),
+                    Some(&effective_tomb),
+                )
+            };
+
+            if rel_base_dense.is_empty() && !has_dead_rel {
+                if self.delta_store.is_empty() {
+                    None
+                } else {
+                    let bytes =
+                        compile_to_bytes(&self.delta_store, &self.delta_index, tokenizer, &opts);
+                    Some(Bpack::from_bytes(bytes)?)
+                }
+            } else {
+                let bit_to_pack: HashMap<u8, String> =
+                    base_arc.facet_names().iter().cloned().collect();
+                let fallback_day = today_day();
+                let mut by_pack_day: BTreeMap<(String, Day), Vec<RawFact>> = BTreeMap::new();
+
+                for &d in &rel_base_dense {
+                    let Some(meta) = base_arc.fact_meta_v2(d) else {
+                        continue;
+                    };
+                    let toks = base_arc.fact_tokens(d);
+                    let text = tokenizer.decode(&toks);
+                    let title = base_arc.fact_title(d).map(str::to_string);
+                    let pack = base_arc
+                        .fact_pack_name(d)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| first_pack_name(meta.facet_mask, &bit_to_pack));
+                    let rec_day = base_arc.fact_recorded_day(d).unwrap_or(fallback_day);
+                    let span = base_arc.fact_span(d).unwrap_or((0, text.len()));
+                    by_pack_day.entry((pack, rec_day)).or_default().push(RawFact {
+                        source_span: span,
+                        statement: text,
+                        aliases: Vec::new(),
+                        title,
+                    });
+                }
+
+                for f in self.delta_store.active_facts() {
+                    if !f.derived_from.is_empty() || f.relation.is_none() {
+                        continue;
+                    }
+                    let text = tokenizer.decode(&f.block.tokens);
+                    by_pack_day
+                        .entry((f.source.pack.clone(), f.recorded_at))
+                        .or_default()
+                        .push(RawFact {
+                            source_span: f.source.span,
+                            statement: text,
+                            aliases: Vec::new(),
+                            title: f.source.title.clone(),
+                        });
+                }
+
+                let mut rel_store = Store::new();
+                let mut rel_index = Index::new();
+                for ((pack, rec_day), raws) in &by_pack_day {
+                    ingest_raw_facts(&mut rel_store, &mut rel_index, tokenizer, raws, pack, *rec_day);
+                }
+
+                let mut delta_merge_store = Store::new();
+                let mut delta_merge_index = Index::new();
+                for f in self.delta_store.all_facts() {
+                    delta_merge_index.add(f);
+                    delta_merge_store.insert(f.clone());
+                }
+                for df in rel_store.active_facts() {
+                    if !df.derived_from.is_empty() && delta_merge_store.get(df.id).is_none() {
+                        delta_merge_index.add(df);
+                        delta_merge_store.insert(df.clone());
+                    }
+                }
+
+                if delta_merge_store.is_empty() {
+                    None
+                } else {
+                    let bytes = compile_to_bytes(
+                        &delta_merge_store,
+                        &delta_merge_index,
+                        tokenizer,
+                        &opts,
+                    );
+                    Some(Bpack::from_bytes(bytes)?)
                 }
             }
-            let next_bit = (pack_to_bit.len() % 64) as u8;
-            pack_to_bit.entry(pack.clone()).or_insert(next_bit);
-            by_pack_day.entry((pack, rec_day)).or_default().push(RawFact {
-                source_span: (0, text.len()),
-                statement: text,
-                aliases,
-                title: fact.source.title.clone(),
-            });
-        }
+        };
 
-        (pack_to_bit, by_pack_day, frozen_delta_ids)
+        Ok((base_arc, effective_tomb, delta_bpack, opts, frozen_delta_ids))
     }
 
     /// Compact `base` (excluding tombstoned facts) + `delta_store` into a new
-    /// `.bpack` file at `out_path`, then swap `self.base` to the compacted
-    /// `mmap` and clear the delta & tombstone layers.
+    /// `.bpack` v2 file at `out_path` via zero-retokenize K-way binary merge,
+    /// then swap `self.base` to the compacted `mmap` and clear the delta & tombstone layers.
     pub fn compact_to_path<T: Tokenizer>(
         &mut self,
         tokenizer: &T,
@@ -1888,34 +1959,37 @@ impl OverlayEngine {
         tokenizer: &T,
         out_path: &Path,
     ) -> io::Result<OverlayStats> {
-        let (pack_to_bit, by_pack_day, _) = self.collect_compaction_batches(tokenizer);
-        let mut merged_store = Store::new();
-        let mut merged_index = Index::new();
-        for ((pack, rec_day), raw_facts) in &by_pack_day {
-            ingest_raw_facts(
-                &mut merged_store,
-                &mut merged_index,
-                tokenizer,
-                raw_facts,
-                pack,
-                *rec_day,
-            );
-        }
+        let (base_arc, effective_tomb, delta_bpack, opts, _) =
+            self.prepare_zero_retokenize_compaction(tokenizer)?;
 
-        let opts = BuildOptions {
-            pack_facets: pack_to_bit,
-        };
         let tmp_bpack = PathBuf::from(format!(
             "{}.compact.{}.tmp",
             out_path.display(),
             std::process::id()
         ));
-        write_bpack(&tmp_bpack, &merged_store, &merged_index, tokenizer, &opts)?;
+        match delta_bpack.as_ref() {
+            Some(dbp) => {
+                merge_bpacks_with_tokenizer(
+                    &[(&base_arc, Some(&effective_tomb)), (dbp, None)],
+                    &tmp_bpack,
+                    Some(tokenizer),
+                    &opts,
+                )?;
+            }
+            None => {
+                merge_bpacks_with_tokenizer(
+                    &[(&base_arc, Some(&effective_tomb))],
+                    &tmp_bpack,
+                    Some(tokenizer),
+                    &opts,
+                )?;
+            }
+        }
         std::fs::rename(&tmp_bpack, out_path)?;
 
         // Swap to compacted mmap base and clear delta + tombstone, while durably
         // checkpointing any episodic memory turns into the rotated WAL.
-        self.base = Bpack::open(out_path)?;
+        self.base = std::sync::Arc::new(Bpack::open(out_path)?);
         self.bpack_path = Some(out_path.to_path_buf());
         self.phonetic_index = std::sync::OnceLock::new();
         self.tombstone = Tombstone::new(self.base.num_facts());
@@ -2147,31 +2221,33 @@ impl OverlayEngine {
             return Ok(false);
         }
 
-        let (pack_to_bit, by_pack_day, frozen_delta_ids) =
-            self.collect_compaction_batches(tokenizer.as_ref());
+        let (base_arc, effective_tomb, delta_bpack, opts, frozen_delta_ids) =
+            self.prepare_zero_retokenize_compaction(tokenizer.as_ref())?;
 
         let handle = std::thread::spawn(move || -> io::Result<PathBuf> {
-            let mut merged_store = Store::new();
-            let mut merged_index = Index::new();
-            for ((pack, rec_day), raw_facts) in &by_pack_day {
-                ingest_raw_facts(
-                    &mut merged_store,
-                    &mut merged_index,
-                    tokenizer.as_ref(),
-                    raw_facts,
-                    pack,
-                    *rec_day,
-                );
-            }
-            let opts = BuildOptions {
-                pack_facets: pack_to_bit,
-            };
             let tmp_path = PathBuf::from(format!(
                 "{}.async.{}.tmp",
                 out_path.display(),
                 std::process::id()
             ));
-            write_bpack(&tmp_path, &merged_store, &merged_index, tokenizer.as_ref(), &opts)?;
+            match delta_bpack.as_ref() {
+                Some(dbp) => {
+                    merge_bpacks_with_tokenizer(
+                        &[(&base_arc, Some(&effective_tomb)), (dbp, None)],
+                        &tmp_path,
+                        Some(tokenizer.as_ref()),
+                        &opts,
+                    )?;
+                }
+                None => {
+                    merge_bpacks_with_tokenizer(
+                        &[(&base_arc, Some(&effective_tomb))],
+                        &tmp_path,
+                        Some(tokenizer.as_ref()),
+                        &opts,
+                    )?;
+                }
+            }
             std::fs::rename(&tmp_path, &out_path)?;
             Ok(out_path)
         });
@@ -2217,7 +2293,7 @@ impl OverlayEngine {
 
         let new_base = Bpack::open(&out_path)?;
         let new_tomb = Tombstone::new(new_base.num_facts());
-        self.base = new_base;
+        self.base = std::sync::Arc::new(new_base);
         self.phonetic_index = std::sync::OnceLock::new();
         self.tombstone = new_tomb;
         for fid in &pending.concurrent_tombstones {

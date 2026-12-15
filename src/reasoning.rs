@@ -1183,7 +1183,12 @@ pub fn search_bpack_extended<T: Tokenizer>(
                         }
                     }
                 }
-                q_matcher.matches_fact(&tokenizer.decode(&pack.fact_tokens(h.dense_id)))
+                if q_matcher.matches_fact(&tokenizer.decode(&pack.fact_tokens(h.dense_id))) {
+                    return true;
+                }
+                pack.fact_alias_token_seqs(h.dense_id)
+                    .into_iter()
+                    .any(|(_, seq)| q_matcher.matches_fact(&tokenizer.decode(&seq)))
             })
             .collect();
         list.sort_by(|a, b| {
