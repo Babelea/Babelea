@@ -716,7 +716,7 @@ fn dispatch_tool<T: Tokenizer>(
                     .iter()
                     .map(|h| {
                         let src = match h.source {
-                            OverlaySource::Base { .. } => "base",
+                            OverlaySource::Base { .. } | OverlaySource::Shard { .. } => "base",
                             OverlaySource::Delta => "delta",
                         };
                         obj(vec![
@@ -1511,6 +1511,7 @@ fn dispatch_tool<T: Tokenizer>(
                 ("delta_facts", JsonVal::Num(st.delta_facts as f64)),
                 ("total_live", JsonVal::Num(st.total_live as f64)),
                 ("memory_turns", JsonVal::Num(st.memory_turns as f64)),
+                ("base_shards", JsonVal::Num(engine.num_shards() as f64)),
             ]))
         }
         other => Err(format!("unknown tool '{other}'")),

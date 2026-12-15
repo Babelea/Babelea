@@ -1,17 +1,13 @@
-//! Two-layer LSM-style overlay engine: immutable `mmap`-backed `.bpack` base
-//! + `.btomb` tombstone bitset + small live in-memory `Store`/`Index` delta.
-//!
-//! Designed for sub-millisecond cold start and live agent sessions:
-//! - Base knowledge stays zero-copy in `.bpack` (Block-Max WAND).
-//! - Live facts written during a session land in the tiny delta layer in O(1).
-//! - Deletions / supersessions of base facts flip a bit in `.btomb`.
-//! - `repack` runs directly against the 2-layer engine without rebuilding an
-//!   in-memory `Store`/`Index` for the base corpus.
-//! - `compact_to_path` merges base + delta - tombstones into a fresh `.bpack`.
+//! Hierarchical 3-tier LSM overlay engine:
+//! - `L0`: live in-memory `Store`/`Index` delta + crash-safe `.bwal` write-ahead log,
+//! - `L1`: immutable `mmap`-backed minor `.bpack` v2 delta shards flushed in $O(|\Delta|)$ without rewriting `L2`,
+//! - `L2+`: size-tiered / partitioned `mmap`-backed `.bpack` v2 base shards tracked by CRC-verified `.bmanifest`,
+//!   queried via per-shard 64-Kbit Bloom pruning + Unified Global IDF + Shared-Theta Multi-Shard Block-Max WAND.
 
 use crate::bpack::{
-    compile_to_bytes, merge_bpacks_with_tokenizer, write_bpack, Bpack, BuildOptions, SearchStats,
-    Tombstone,
+    compile_to_bytes, merge_bpacks_partitioned_with_tokenizer, merge_bpacks_with_tokenizer,
+    search_multi_shard_block_max_wand, search_multi_shard_phonetic_cross_script, write_bpack,
+    Bpack, BuildOptions, SearchStats, Tombstone,
 };
 use crate::entities::extract_entities;
 use crate::fact::{fnv1a, Day, FactId, TokenId};
@@ -33,14 +29,42 @@ const WAL_TAG_UPSERT: u8 = 1;
 const WAL_TAG_TOMBSTONE: u8 = 2;
 const WAL_TAG_MEMORY_TURN: u8 = 3;
 
+const BMAN_MAGIC: [u8; 8] = *b"BMAN\x00\x01\x00\x00";
+const MAX_MANIFEST_SHARDS: usize = 4096;
+
 /// Origin of a hit returned by [`OverlayEngine`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverlaySource {
     Base { dense_id: u32 },
+    Shard { shard_idx: u16, dense_id: u32 },
     Delta,
 }
 
-/// One merged search hit from either the `.bpack` base or the live delta layer.
+#[inline]
+fn make_shard_source(shard_idx: usize, dense_id: u32) -> OverlaySource {
+    if shard_idx == 0 {
+        OverlaySource::Base { dense_id }
+    } else {
+        OverlaySource::Shard {
+            shard_idx: shard_idx.min(u16::MAX as usize) as u16,
+            dense_id,
+        }
+    }
+}
+
+#[inline]
+fn shard_and_dense_of(src: OverlaySource) -> Option<(usize, u32)> {
+    match src {
+        OverlaySource::Base { dense_id } => Some((0, dense_id)),
+        OverlaySource::Shard {
+            shard_idx,
+            dense_id,
+        } => Some((shard_idx as usize, dense_id)),
+        OverlaySource::Delta => None,
+    }
+}
+
+/// One merged search hit from either an immutable `.bpack` shard or the live delta layer.
 #[derive(Clone, Debug)]
 pub struct OverlayHit {
     pub fact_id: FactId,
@@ -53,8 +77,262 @@ pub struct OverlayHit {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct OverlaySearchStats {
     pub base_stats: SearchStats,
+    pub shards_evaluated: usize,
+    pub shards_bloom_pruned: usize,
+    pub shards_theta_pruned: usize,
     pub delta_candidates: usize,
     pub elapsed_us: u128,
+}
+
+/// Configuration for hierarchical 3-tier LSM multi-shard compaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LsmConfig {
+    /// Consecutive same-tier shard count triggering a logarithmic Size-Tiered Merge (default `4`).
+    pub tier_merge_fanout: usize,
+    /// Size ratio (`older.live <= combined_newer.live * size_tier_ratio`) for cascading into older tiers (default `4`).
+    pub size_tier_ratio: usize,
+    /// Maximum surviving facts per `.bpack` v2 partition during major `L2` consolidation (default `64_000_000`).
+    pub max_shard_facts: u32,
+}
+
+impl Default for LsmConfig {
+    fn default() -> Self {
+        Self {
+            tier_merge_fanout: 4,
+            size_tier_ratio: 4,
+            max_shard_facts: 64_000_000,
+        }
+    }
+}
+
+/// One shard record inside a CRC-verified `.bmanifest` directory file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BmanifestEntry {
+    pub shard_id: u64,
+    pub level: u8,
+    pub bpack_rel: String,
+    pub btomb_rel: String,
+}
+
+/// CRC-verified multi-shard LSM manifest (`<stem>.bmanifest`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bmanifest {
+    pub generation: u64,
+    pub next_shard_id: u64,
+    pub entries: Vec<BmanifestEntry>,
+}
+
+/// Strictly validates that `name` is a single normal basename with zero directory traversal.
+pub fn is_safe_manifest_filename(name: &str) -> bool {
+    if name.is_empty()
+        || name.len() > 255
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+    {
+        return false;
+    }
+    let mut comps = Path::new(name).components();
+    matches!(comps.next(), Some(std::path::Component::Normal(_))) && comps.next().is_none()
+}
+
+/// Derive the `.bmanifest` path corresponding to an anchor `.bpack` path.
+pub fn manifest_path_for(bpack_path: &Path) -> PathBuf {
+    if bpack_path.extension().and_then(|e| e.to_str()) == Some("bpack") {
+        bpack_path.with_extension("bmanifest")
+    } else {
+        PathBuf::from(format!("{}.bmanifest", bpack_path.display()))
+    }
+}
+
+fn anchor_parent_dir(anchor_path: &Path) -> PathBuf {
+    match anchor_path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
+    }
+}
+
+fn anchor_stem_prefix(anchor_path: &Path) -> io::Result<String> {
+    let fname = anchor_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid anchor .bpack filename"))?;
+    if !is_safe_manifest_filename(fname) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "unsafe anchor .bpack filename",
+        ));
+    }
+    Ok(fname.strip_suffix(".bpack").unwrap_or(fname).to_string())
+}
+
+fn shard_bpack_rel(anchor_path: &Path, shard_id: u64) -> io::Result<String> {
+    let stem = anchor_stem_prefix(anchor_path)?;
+    Ok(format!("{stem}.s{shard_id:08x}.bpack"))
+}
+
+fn shard_btomb_rel(anchor_path: &Path, shard_id: u64) -> io::Result<String> {
+    let stem = anchor_stem_prefix(anchor_path)?;
+    Ok(format!("{stem}.s{shard_id:08x}.btomb"))
+}
+
+impl Bmanifest {
+    pub fn encode(&self) -> io::Result<Vec<u8>> {
+        if self.entries.is_empty() || self.entries.len() > MAX_MANIFEST_SHARDS {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid shard count in .bmanifest",
+            ));
+        }
+        let mut buf = Vec::with_capacity(64 + self.entries.len() * 64);
+        buf.extend_from_slice(&BMAN_MAGIC);
+        buf.extend_from_slice(&self.generation.to_le_bytes());
+        buf.extend_from_slice(&self.next_shard_id.to_le_bytes());
+        buf.extend_from_slice(&(self.entries.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        for e in &self.entries {
+            if !is_safe_manifest_filename(&e.bpack_rel)
+                || (!e.btomb_rel.is_empty() && !is_safe_manifest_filename(&e.btomb_rel))
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "unsafe shard filename in .bmanifest",
+                ));
+            }
+            buf.extend_from_slice(&e.shard_id.to_le_bytes());
+            buf.push(e.level);
+            write_str(&mut buf, &e.bpack_rel);
+            write_str(&mut buf, &e.btomb_rel);
+        }
+        let crc = fnv1a(&buf);
+        buf.extend_from_slice(&crc.to_le_bytes());
+        Ok(buf)
+    }
+
+    pub fn decode(buf: &[u8]) -> io::Result<Self> {
+        if buf.len() < 40 || buf[..8] != BMAN_MAGIC {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid .bmanifest magic or truncated header",
+            ));
+        }
+        let payload_end = buf.len() - 8;
+        let expected_crc = u64::from_le_bytes(buf[payload_end..].try_into().unwrap());
+        if fnv1a(&buf[..payload_end]) != expected_crc {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                ".bmanifest checksum mismatch",
+            ));
+        }
+        let mut pos = 8usize;
+        let generation = read_u64(buf, &mut pos).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "truncated .bmanifest generation")
+        })?;
+        let next_shard_id = read_u64(buf, &mut pos).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "truncated .bmanifest next_shard_id")
+        })?;
+        let num_shards = read_u32(buf, &mut pos).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "truncated .bmanifest num_shards")
+        })? as usize;
+        let _reserved = read_u32(buf, &mut pos).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "truncated .bmanifest reserved")
+        })?;
+        if num_shards == 0 || num_shards > MAX_MANIFEST_SHARDS {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "out-of-range shard count in .bmanifest",
+            ));
+        }
+        let mut entries = Vec::with_capacity(num_shards);
+        for _ in 0..num_shards {
+            let shard_id = read_u64(buf, &mut pos).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "truncated .bmanifest shard_id")
+            })?;
+            let level = read_u8(buf, &mut pos).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "truncated .bmanifest level")
+            })?;
+            let bpack_rel = read_str(buf, &mut pos).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "truncated .bmanifest bpack_rel")
+            })?;
+            let btomb_rel = read_str(buf, &mut pos).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "truncated .bmanifest btomb_rel")
+            })?;
+            if pos > payload_end {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "corrupt .bmanifest entry bounds",
+                ));
+            }
+            if !is_safe_manifest_filename(&bpack_rel)
+                || (!btomb_rel.is_empty() && !is_safe_manifest_filename(&btomb_rel))
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "unsafe shard path in .bmanifest",
+                ));
+            }
+            entries.push(BmanifestEntry {
+                shard_id,
+                level: level.max(1),
+                bpack_rel,
+                btomb_rel,
+            });
+        }
+        if pos != payload_end {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "trailing bytes in .bmanifest payload",
+            ));
+        }
+        Ok(Self {
+            generation,
+            next_shard_id,
+            entries,
+        })
+    }
+
+    pub fn load_from_path(path: &Path) -> io::Result<Self> {
+        let bytes = std::fs::read(path)?;
+        Self::decode(&bytes)
+    }
+
+    pub fn save_atomic(&self, path: &Path) -> io::Result<()> {
+        let bytes = self.encode()?;
+        let tmp_path = PathBuf::from(format!(
+            "{}.tmp.{}.{}",
+            path.display(),
+            std::process::id(),
+            self.generation
+        ));
+        {
+            let mut f = File::create(&tmp_path)?;
+            f.write_all(&bytes)?;
+            f.sync_data()?;
+        }
+        std::fs::rename(&tmp_path, path)?;
+        Ok(())
+    }
+}
+
+/// One immutable `mmap`-backed `.bpack` shard + per-shard `.btomb` bitset in [`OverlayEngine`].
+pub struct OverlayShard {
+    pub shard_id: u64,
+    pub level: u8,
+    pub bpack: std::sync::Arc<Bpack>,
+    pub bpack_path: Option<PathBuf>,
+    pub tombstone: Tombstone,
+    pub tombstone_path: Option<PathBuf>,
+    last_bpack_sig: Option<FileSig>,
+    last_tomb_sig: Option<FileSig>,
+    phonetic_index: std::sync::OnceLock<crate::reasoning::PhoneticBpackIndex>,
+}
+
+impl OverlayShard {
+    pub fn live_facts(&self) -> usize {
+        (self.bpack.num_facts() as usize).saturating_sub(self.tombstone.dead_count())
+    }
 }
 
 /// Result of a fixed-budget pack or checkpoint repack over [`OverlayEngine`].
@@ -80,7 +358,7 @@ pub struct HybridPack {
     pub total_tokens: usize,
 }
 
-/// Summary statistics for the 2-layer engine.
+/// Summary statistics for the multi-shard LSM engine.
 #[derive(Clone, Copy, Debug)]
 pub struct OverlayStats {
     pub base_facts: u32,
@@ -161,7 +439,6 @@ pub struct OverlayStigmergyResult {
     pub elapsed_us: u128,
 }
 
-/// Two-layer LSM-style retrieval, WAL persistence, and unified episodic memory engine.
 #[derive(Clone, Debug)]
 struct WalTurnEntry {
     day: Day,
@@ -273,13 +550,15 @@ struct WalUpsertEntry {
 }
 
 pub struct OverlayEngine {
-    base: std::sync::Arc<Bpack>,
+    shards: Vec<OverlayShard>,
     bpack_path: Option<PathBuf>,
-    tombstone: Tombstone,
     tombstone_path: Option<PathBuf>,
+    manifest_path: Option<PathBuf>,
+    last_manifest_sig: Option<FileSig>,
+    manifest_generation: u64,
+    next_shard_id: u64,
+    lsm_config: LsmConfig,
     wal_path: Option<PathBuf>,
-    last_bpack_sig: Option<FileSig>,
-    last_tomb_sig: Option<FileSig>,
     last_wal_ino: u64,
     wal_read_offset: u64,
     auto_compact: Option<(usize, PathBuf)>,
@@ -292,15 +571,23 @@ pub struct OverlayEngine {
     memory_turn_log: Vec<WalTurnEntry>,
     next_delta_salt: u64,
     pending_compaction: Option<PendingCompaction>,
-    phonetic_index: std::sync::OnceLock<crate::reasoning::PhoneticBpackIndex>,
     sessions: HashMap<String, OverlaySessionState>,
     peer_mounts: Vec<(String, crate::federated::PackDomain, OverlayEngine)>,
 }
 
+struct AsyncCompactionOutput {
+    anchor_path: PathBuf,
+    extra_shards: Vec<(u64, PathBuf, PathBuf)>,
+    manifest_written: bool,
+    manifest_generation: u64,
+    next_shard_id: u64,
+}
+
 struct PendingCompaction {
-    handle: std::thread::JoinHandle<io::Result<PathBuf>>,
+    handle: std::thread::JoinHandle<io::Result<AsyncCompactionOutput>>,
     frozen_delta_ids: HashSet<FactId>,
     concurrent_tombstones: Vec<FactId>,
+    retired_shard_files: Vec<PathBuf>,
 }
 
 fn today_day() -> Day {
@@ -311,25 +598,164 @@ fn today_day() -> Day {
         / 86_400) as Day
 }
 
-impl OverlayEngine {
-    /// Open an immutable `.bpack` via `mmap` and attach an optional `.btomb`
-    /// sidecar. If `tombstone_path` does not exist yet, starts with an empty
-    /// tombstone bitset and saves to that path when mutated.
-    pub fn open(bpack_path: &Path, tombstone_path: Option<&Path>) -> io::Result<Self> {
-        let base = Bpack::open(bpack_path)?;
-        let num_facts = base.num_facts();
-        let tombstone = match tombstone_path {
+fn find_bpack_dense_id(pack: &Bpack, fact_id: FactId) -> Option<u32> {
+    let n = pack.num_facts();
+    if n == 0 {
+        return None;
+    }
+    let mut lo: u32 = 0;
+    let mut hi: u32 = n;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let meta = pack.fact_meta(mid)?;
+        if meta.fact_id_hash == fact_id {
+            return Some(mid);
+        } else if meta.fact_id_hash < fact_id {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    None
+}
+
+fn load_shards_for_anchor(
+    bpack_path: &Path,
+    primary_tomb_path: Option<&Path>,
+    reuse_pool: Option<&[OverlayShard]>,
+) -> io::Result<(Vec<OverlayShard>, Option<FileSig>, u64, u64)> {
+    let mpath = manifest_path_for(bpack_path);
+    let try_reuse = |sp: &Path| -> io::Result<(std::sync::Arc<Bpack>, Option<FileSig>)> {
+        let sig = file_signature(sp);
+        if let (Some(pool), Some(cur_sig)) = (reuse_pool, sig) {
+            for old in pool {
+                if old.bpack_path.as_deref() == Some(sp) && old.last_bpack_sig == Some(cur_sig) {
+                    return Ok((std::sync::Arc::clone(&old.bpack), sig));
+                }
+            }
+        }
+        Ok((std::sync::Arc::new(Bpack::open(sp)?), sig))
+    };
+
+    if mpath.exists() {
+        let manifest = Bmanifest::load_from_path(&mpath)?;
+        let msig = file_signature(&mpath);
+        let dir = anchor_parent_dir(bpack_path);
+        let mut shards = Vec::with_capacity(manifest.entries.len());
+        let mut max_sid = 0u64;
+
+        for (idx, entry) in manifest.entries.iter().enumerate() {
+            max_sid = max_sid.max(entry.shard_id);
+            let sp = dir.join(&entry.bpack_rel);
+            let (bpack, bsig) = try_reuse(&sp)?;
+            let nfacts = bpack.num_facts();
+            let manifest_tp = if entry.btomb_rel.is_empty() {
+                None
+            } else {
+                Some(dir.join(&entry.btomb_rel))
+            };
+            let effective_tp = if idx == 0 {
+                primary_tomb_path
+                    .map(Path::to_path_buf)
+                    .or_else(|| manifest_tp.clone())
+            } else {
+                manifest_tp
+                    .clone()
+                    .or_else(|| shard_btomb_rel(bpack_path, entry.shard_id).ok().map(|r| dir.join(r)))
+            };
+
+            let mut tomb = match effective_tp.as_deref() {
+                Some(p) if p.exists() => Tombstone::load_from_path(p)?,
+                _ => Tombstone::new(nfacts),
+            };
+            if idx == 0 {
+                if let (Some(ptp), Some(mtp)) = (primary_tomb_path, manifest_tp.as_deref()) {
+                    if ptp != mtp && mtp.exists() {
+                        if let Ok(extra) = Tombstone::load_from_path(mtp) {
+                            for d in 0..nfacts {
+                                if extra.is_dead(d) {
+                                    tomb.mark_dead(d);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let tsig = effective_tp.as_deref().and_then(file_signature);
+            shards.push(OverlayShard {
+                shard_id: entry.shard_id,
+                level: entry.level,
+                bpack,
+                bpack_path: Some(sp),
+                tombstone: tomb,
+                tombstone_path: effective_tp,
+                last_bpack_sig: bsig,
+                last_tomb_sig: tsig,
+                phonetic_index: std::sync::OnceLock::new(),
+            });
+        }
+        let next_sid = manifest.next_shard_id.max(max_sid.saturating_add(1));
+        Ok((shards, msig, manifest.generation, next_sid))
+    } else {
+        let (bpack, bsig) = try_reuse(bpack_path)?;
+        let nfacts = bpack.num_facts();
+        let tombstone = match primary_tomb_path {
             Some(p) if p.exists() => Tombstone::load_from_path(p)?,
-            _ => Tombstone::new(num_facts),
+            _ => Tombstone::new(nfacts),
         };
-        Ok(Self {
-            base: std::sync::Arc::new(base),
+        let shard0 = OverlayShard {
+            shard_id: 0,
+            level: 2,
+            bpack,
             bpack_path: Some(bpack_path.to_path_buf()),
             tombstone,
+            tombstone_path: primary_tomb_path.map(Path::to_path_buf),
+            last_bpack_sig: bsig,
+            last_tomb_sig: primary_tomb_path.and_then(file_signature),
+            phonetic_index: std::sync::OnceLock::new(),
+        };
+        Ok((vec![shard0], None, 0, 1))
+    }
+}
+
+fn write_bytes_atomic(target: &Path, bytes: &[u8], tag: &str) -> io::Result<()> {
+    if let Some(parent) = target.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let tmp = PathBuf::from(format!(
+        "{}.{}.{}.tmp",
+        target.display(),
+        tag,
+        std::process::id()
+    ));
+    {
+        let mut f = File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_data()?;
+    }
+    std::fs::rename(&tmp, target)?;
+    Ok(())
+}
+
+impl OverlayEngine {
+    /// Open an immutable `.bpack` (and any companion `.bmanifest` LSM shard hierarchy)
+    /// via `mmap` and attach an optional `.btomb` sidecar.
+    pub fn open(bpack_path: &Path, tombstone_path: Option<&Path>) -> io::Result<Self> {
+        let (shards, last_manifest_sig, manifest_generation, next_shard_id) =
+            load_shards_for_anchor(bpack_path, tombstone_path, None)?;
+        let mpath = manifest_path_for(bpack_path);
+        Ok(Self {
+            shards,
+            bpack_path: Some(bpack_path.to_path_buf()),
             tombstone_path: tombstone_path.map(Path::to_path_buf),
+            manifest_path: Some(mpath),
+            last_manifest_sig,
+            manifest_generation,
+            next_shard_id,
+            lsm_config: LsmConfig::default(),
             wal_path: None,
-            last_bpack_sig: file_signature(bpack_path),
-            last_tomb_sig: tombstone_path.and_then(file_signature),
             last_wal_ino: 0,
             wal_read_offset: 0,
             auto_compact: None,
@@ -342,15 +768,12 @@ impl OverlayEngine {
             memory_turn_log: Vec::new(),
             next_delta_salt: 1,
             pending_compaction: None,
-            phonetic_index: std::sync::OnceLock::new(),
             sessions: HashMap::new(),
             peer_mounts: Vec::new(),
         })
     }
 
-    /// Open `.bpack` with an optional `.btomb` sidecar and crash-safe `.bwal` write-ahead log.
-    /// Any committed records in `wal_path` are replayed deterministically into the live delta
-    /// and episodic memory layers; torn trailing records at EOF are safely ignored.
+    /// Open `.bpack` (and optional `.bmanifest` shard tree) with `.btomb` and crash-safe `.bwal`.
     pub fn open_with_wal<T: Tokenizer>(
         bpack_path: &Path,
         tombstone_path: Option<&Path>,
@@ -422,7 +845,8 @@ impl OverlayEngine {
         Self::open_with_wal(bpack_path, tombstone_path, wal_path, tokenizer)
     }
 
-    /// Configure automatic compaction to `out_path` whenever `delta_store.len() >= max_delta_facts`.
+    /// Configure automatic `L0 -> L1` shard flush (and logarithmic Size-Tiered Merge) anchored at
+    /// `out_path` whenever `delta_store.len() >= max_delta_facts`.
     pub fn set_auto_compact(&mut self, max_delta_facts: usize, out_path: PathBuf) {
         if max_delta_facts > 0 {
             self.auto_compact = Some((max_delta_facts, out_path));
@@ -431,17 +855,62 @@ impl OverlayEngine {
         }
     }
 
+    /// Configure 3-tier LSM compaction parameters (`tier_merge_fanout`, `size_tier_ratio`, `max_shard_facts`).
+    pub fn set_lsm_config(&mut self, mut cfg: LsmConfig) {
+        cfg.tier_merge_fanout = cfg.tier_merge_fanout.max(2);
+        cfg.size_tier_ratio = cfg.size_tier_ratio.max(1);
+        cfg.max_shard_facts = cfg.max_shard_facts.max(1);
+        self.lsm_config = cfg;
+    }
+
+    pub fn lsm_config(&self) -> LsmConfig {
+        self.lsm_config
+    }
+
+    pub fn num_shards(&self) -> usize {
+        self.shards.len()
+    }
+
+    pub fn shards(&self) -> &[OverlayShard] {
+        &self.shards
+    }
+
+    pub fn shard_levels(&self) -> Vec<u8> {
+        self.shards.iter().map(|s| s.level).collect()
+    }
+
+    pub fn manifest_path(&self) -> Option<&Path> {
+        self.manifest_path.as_deref()
+    }
+
+    pub fn manifest_generation(&self) -> u64 {
+        self.manifest_generation
+    }
+
     /// Construct an engine from an already-loaded [`Bpack`] (useful for tests).
     pub fn from_bpack(base: Bpack) -> Self {
         let num_facts = base.num_facts();
-        Self {
-            base: std::sync::Arc::new(base),
+        let shard0 = OverlayShard {
+            shard_id: 0,
+            level: 2,
+            bpack: std::sync::Arc::new(base),
             bpack_path: None,
             tombstone: Tombstone::new(num_facts),
             tombstone_path: None,
-            wal_path: None,
             last_bpack_sig: None,
             last_tomb_sig: None,
+            phonetic_index: std::sync::OnceLock::new(),
+        };
+        Self {
+            shards: vec![shard0],
+            bpack_path: None,
+            tombstone_path: None,
+            manifest_path: None,
+            last_manifest_sig: None,
+            manifest_generation: 0,
+            next_shard_id: 1,
+            lsm_config: LsmConfig::default(),
+            wal_path: None,
             last_wal_ino: 0,
             wal_read_offset: 0,
             auto_compact: None,
@@ -454,7 +923,6 @@ impl OverlayEngine {
             memory_turn_log: Vec::new(),
             next_delta_salt: 1,
             pending_compaction: None,
-            phonetic_index: std::sync::OnceLock::new(),
             sessions: HashMap::new(),
             peer_mounts: Vec::new(),
         }
@@ -469,7 +937,7 @@ impl OverlayEngine {
     }
 
     pub fn base(&self) -> &Bpack {
-        &self.base
+        &self.shards[0].bpack
     }
 
     pub fn bpack_path(&self) -> Option<&Path> {
@@ -481,8 +949,11 @@ impl OverlayEngine {
     }
 
     fn refresh_disk_signatures(&mut self) {
-        self.last_bpack_sig = self.bpack_path.as_deref().and_then(file_signature);
-        self.last_tomb_sig = self.tombstone_path.as_deref().and_then(file_signature);
+        self.last_manifest_sig = self.manifest_path.as_deref().and_then(file_signature);
+        for sh in &mut self.shards {
+            sh.last_bpack_sig = sh.bpack_path.as_deref().and_then(file_signature);
+            sh.last_tomb_sig = sh.tombstone_path.as_deref().and_then(file_signature);
+        }
         if let Some(ref wp) = self.wal_path {
             let (ino, len) = wal_ino_and_len(wp);
             self.last_wal_ino = ino;
@@ -491,14 +962,21 @@ impl OverlayEngine {
     }
 
     fn needs_external_sync(&self) -> bool {
-        if let Some(ref bp) = self.bpack_path {
-            if file_signature(bp) != self.last_bpack_sig {
+        if let Some(ref mp) = self.manifest_path {
+            if file_signature(mp) != self.last_manifest_sig {
                 return true;
             }
         }
-        if let Some(ref tp) = self.tombstone_path {
-            if file_signature(tp) != self.last_tomb_sig {
-                return true;
+        for sh in &self.shards {
+            if let Some(ref sp) = sh.bpack_path {
+                if file_signature(sp) != sh.last_bpack_sig {
+                    return true;
+                }
+            }
+            if let Some(ref tp) = sh.tombstone_path {
+                if file_signature(tp) != sh.last_tomb_sig {
+                    return true;
+                }
             }
         }
         if let Some(ref wp) = self.wal_path {
@@ -509,9 +987,9 @@ impl OverlayEngine {
         false
     }
 
-    /// Synchronize any external updates (`.bwal` appends, `.btomb` bit flips, or external
-    /// `.bpack` compaction swaps) committed by sibling agent processes sharing the same store.
-    /// Fast-paths in ~1 µs (`stat` only, zero locking) when no external files changed.
+    /// Synchronize any external updates (`.bwal` appends, per-shard `.btomb` bit flips,
+    /// `.bmanifest` L1/L2 shard flushes, or `.bpack` compaction swaps) committed by sibling processes.
+    /// Fast-paths in ~1–3 µs (`stat` only, zero locking) when no external files changed.
     pub fn sync_external_changes<T: Tokenizer>(&mut self, tokenizer: &T) -> io::Result<bool> {
         if self.pending_compaction.is_some() || !self.needs_external_sync() {
             return Ok(false);
@@ -524,11 +1002,15 @@ impl OverlayEngine {
         if self.pending_compaction.is_some() || !self.needs_external_sync() {
             return Ok(false);
         }
-        let bpack_changed = self
-            .bpack_path
+        let manifest_changed = self
+            .manifest_path
             .as_deref()
-            .map(|bp| file_signature(bp) != self.last_bpack_sig)
-            .unwrap_or(false);
+            .map_or(false, |mp| file_signature(mp) != self.last_manifest_sig);
+        let any_bpack_changed = self.shards.iter().any(|sh| {
+            sh.bpack_path
+                .as_deref()
+                .map_or(false, |sp| file_signature(sp) != sh.last_bpack_sig)
+        });
         let (cur_wal_ino, cur_wal_len) = self
             .wal_path
             .as_deref()
@@ -538,18 +1020,20 @@ impl OverlayEngine {
             && ((self.wal_read_offset > 0 && cur_wal_ino != self.last_wal_ino)
                 || cur_wal_len < self.wal_read_offset);
 
-        if bpack_changed || wal_rotated {
-            if let Some(ref bp) = self.bpack_path {
+        if manifest_changed || any_bpack_changed || wal_rotated {
+            if let Some(bp) = self.bpack_path.clone() {
                 if bp.exists() {
-                    self.base = std::sync::Arc::new(Bpack::open(bp)?);
-                    self.phonetic_index = std::sync::OnceLock::new();
+                    let (new_shards, msig, gen, next_sid) = load_shards_for_anchor(
+                        &bp,
+                        self.tombstone_path.as_deref(),
+                        Some(&self.shards),
+                    )?;
+                    self.shards = new_shards;
+                    self.last_manifest_sig = msig;
+                    self.manifest_generation = gen;
+                    self.next_shard_id = next_sid;
                 }
             }
-            let num_facts = self.base.num_facts();
-            self.tombstone = match self.tombstone_path.as_deref() {
-                Some(tp) if tp.exists() => Tombstone::load_from_path(tp)?,
-                _ => Tombstone::new(num_facts),
-            };
             self.delta_store = Store::new();
             self.delta_index = Index::new();
             self.delta_facets.clear();
@@ -567,23 +1051,24 @@ impl OverlayEngine {
                     self.wal_read_offset = 0;
                 }
             }
-            self.last_bpack_sig = self.bpack_path.as_deref().and_then(file_signature);
-            self.last_tomb_sig = self.tombstone_path.as_deref().and_then(file_signature);
+            self.refresh_disk_signatures();
             return Ok(true);
         }
 
         let mut changed = false;
-        if let Some(ref tp) = self.tombstone_path {
-            if file_signature(tp) != self.last_tomb_sig && tp.exists() {
-                if let Ok(ext_tomb) = Tombstone::load_from_path(tp) {
-                    for d in 0..self.base.num_facts() {
-                        if ext_tomb.is_dead(d) {
-                            self.tombstone.mark_dead(d);
+        for sh in &mut self.shards {
+            if let Some(ref tp) = sh.tombstone_path {
+                if file_signature(tp) != sh.last_tomb_sig && tp.exists() {
+                    if let Ok(ext_tomb) = Tombstone::load_from_path(tp) {
+                        for d in 0..sh.bpack.num_facts() {
+                            if ext_tomb.is_dead(d) {
+                                sh.tombstone.mark_dead(d);
+                            }
                         }
+                        changed = true;
                     }
-                    changed = true;
+                    sh.last_tomb_sig = file_signature(tp);
                 }
-                self.last_tomb_sig = file_signature(tp);
             }
         }
 
@@ -623,19 +1108,26 @@ impl OverlayEngine {
         self.peer_mounts.push((name.into(), domain, engine));
     }
 
-    /// Returns `true` if `fact_id` is currently live in `delta_store` or non-tombstoned `base`.
+    /// Locate the newest live `(shard_idx, dense_id)` containing `fact_id` across all `mmap` shards.
+    pub fn find_shard_location(&self, fact_id: FactId) -> Option<(usize, u32)> {
+        for s_idx in (0..self.shards.len()).rev() {
+            let sh = &self.shards[s_idx];
+            if let Some(d) = find_bpack_dense_id(&sh.bpack, fact_id) {
+                if !sh.tombstone.is_dead(d) {
+                    return Some((s_idx, d));
+                }
+            }
+        }
+        None
+    }
+
+    /// Returns `true` if `fact_id` is currently live in `delta_store` or any non-tombstoned `.bpack` shard.
     pub fn is_fact_alive(&self, fact_id: FactId) -> bool {
-        if self.delta_store.get(fact_id).is_some() {
-            return true;
-        }
-        if let Some(dense_id) = self.find_base_dense_id(fact_id) {
-            return !self.tombstone.is_dead(dense_id);
-        }
-        false
+        self.delta_store.get(fact_id).is_some() || self.find_shard_location(fact_id).is_some()
     }
 
     pub fn tombstone(&self) -> &Tombstone {
-        &self.tombstone
+        &self.shards[0].tombstone
     }
 
     pub fn delta_store(&self) -> &Store {
@@ -643,12 +1135,16 @@ impl OverlayEngine {
     }
 
     pub fn stats(&self) -> OverlayStats {
-        let base_facts = self.base.num_facts();
-        let base_dead = self.tombstone.dead_count();
+        let mut base_facts: u64 = 0;
+        let mut base_dead: usize = 0;
+        for sh in &self.shards {
+            base_facts += sh.bpack.num_facts() as u64;
+            base_dead += sh.tombstone.dead_count();
+        }
         let base_live = (base_facts as usize).saturating_sub(base_dead);
         let delta_facts = self.delta_store.len();
         OverlayStats {
-            base_facts,
+            base_facts: base_facts.min(u32::MAX as u64) as u32,
             base_dead,
             base_live,
             delta_facts,
@@ -657,37 +1153,22 @@ impl OverlayEngine {
         }
     }
 
-    /// Binary-search `FactMeta` in the `mmap` base for `fact_id` (`O(log N)`).
+    /// Binary-search `FactMeta` in Shard 0 (`base`) for `fact_id` (`O(log N)`).
     pub fn find_base_dense_id(&self, fact_id: FactId) -> Option<u32> {
-        let n = self.base.num_facts();
-        if n == 0 {
-            return None;
-        }
-        let mut lo: u32 = 0;
-        let mut hi: u32 = n;
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            let meta = self.base.fact_meta(mid)?;
-            if meta.fact_id_hash == fact_id {
-                return Some(mid);
-            } else if meta.fact_id_hash < fact_id {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
-        }
-        None
+        find_bpack_dense_id(&self.shards[0].bpack, fact_id)
     }
 
-    /// Resolve a pack/facet name to its bitmask in the base `.bpack`.
+    /// Resolve a pack/facet name to its bitmask across the multi-shard `.bpack` stack.
     pub fn facet_mask_for_pack(&self, pack_name: &str) -> Option<u64> {
-        self.base.facet_mask_for_pack(pack_name)
+        self.shards
+            .iter()
+            .rev()
+            .find_map(|sh| sh.bpack.facet_mask_for_pack(pack_name))
     }
 
-    /// Insert one live fact into the in-memory delta layer.
+    /// Insert one live fact into the in-memory `L0` delta layer.
     ///
-    /// If `supersede_base_fact_id` is provided, the old base fact is marked
-    /// dead in `.btomb` atomically.
+    /// If `supersede_base_fact_id` is provided, the old fact is marked dead across all shards atomically.
     pub fn upsert_fact<T: Tokenizer>(
         &mut self,
         tokenizer: &T,
@@ -749,10 +1230,7 @@ impl OverlayEngine {
             pack,
             day,
         );
-        let facet_bit = self
-            .base
-            .facet_mask_for_pack(pack)
-            .unwrap_or(u64::MAX);
+        let facet_bit = self.facet_mask_for_pack(pack).unwrap_or(u64::MAX);
         for &id in &ids {
             self.delta_facets.insert(id, facet_bit);
         }
@@ -770,9 +1248,8 @@ impl OverlayEngine {
         ids
     }
 
-    /// Insert a live fact and automatically tombstone older live base `.bpack` facts
-    /// sharing the same primary entity and predicate stems (cross-layer auto-supersession).
-    /// Returns `(inserted_delta_ids, auto_superseded_base_ids)`.
+    /// Insert a live fact and automatically tombstone older live facts across all `.bpack` shards
+    /// and `delta_store` sharing the same primary entity and predicate stems.
     pub fn upsert_fact_auto_supersede<T: Tokenizer>(
         &mut self,
         tokenizer: &T,
@@ -802,37 +1279,52 @@ impl OverlayEngine {
             let ent_stems: HashSet<String> = content_stems(primary_ent).into_iter().collect();
             let pred_stems: HashSet<String> = new_stems.difference(&ent_stems).cloned().collect();
             let q_toks = tokenizer.encode_text(text);
-            let (cand_hits, _) =
-                self.base
-                    .search_block_max_wand(&q_toks, None, Some(&self.tombstone), 16);
-            let mut cand_dense: Vec<(u32, FactId)> = cand_hits
-                .into_iter()
-                .map(|h| (h.dense_id, h.fact_id))
-                .collect();
-            if cand_dense.is_empty() && self.base.num_facts() <= 64 {
-                for d in 0..self.base.num_facts() {
-                    if !self.tombstone.is_dead(d) {
-                        if let Some(m) = self.base.fact_meta(d) {
-                            cand_dense.push((d, m.fact_id_hash));
+            let mut cand_locs: Vec<(usize, u32, FactId)> = {
+                let shard_refs: Vec<(&Bpack, Option<&Tombstone>)> = self
+                    .shards
+                    .iter()
+                    .map(|s| (s.bpack.as_ref(), Some(&s.tombstone)))
+                    .collect();
+                let (cand_hits, _) =
+                    search_multi_shard_block_max_wand(&shard_refs, &q_toks, None, 16);
+                cand_hits
+                    .into_iter()
+                    .map(|h| (h.shard_idx, h.dense_id, h.fact_id))
+                    .collect()
+            };
+            let total_shard_facts: u64 =
+                self.shards.iter().map(|s| s.bpack.num_facts() as u64).sum();
+            if cand_locs.is_empty() && total_shard_facts <= 64 {
+                for (s_idx, sh) in self.shards.iter().enumerate() {
+                    for d in 0..sh.bpack.num_facts() {
+                        if !sh.tombstone.is_dead(d) {
+                            if let Some(m) = sh.bpack.fact_meta(d) {
+                                cand_locs.push((s_idx, d, m.fact_id_hash));
+                            }
                         }
                     }
                 }
             }
-            for (dense_id, fact_id) in cand_dense {
-                let Some(meta) = self.base.fact_meta(dense_id) else {
-                    continue;
+            for (s_idx, dense_id, fact_id) in cand_locs {
+                let (recorded_at, base_toks) = {
+                    let sh = &self.shards[s_idx];
+                    let Some(meta) = sh.bpack.fact_meta(dense_id) else {
+                        continue;
+                    };
+                    (meta.recorded_at, sh.bpack.fact_tokens(dense_id))
                 };
-                if (meta.recorded_at as i64) > day {
+                if (recorded_at as i64) > day {
                     continue;
                 }
-                let base_toks = self.base.fact_tokens(dense_id);
                 let base_text = tokenizer.decode(&base_toks);
                 if base_text.trim().eq_ignore_ascii_case(text.trim()) {
                     continue;
                 }
                 let base_low = base_text.to_ascii_lowercase();
                 let base_stems: HashSet<String> = content_stems(&base_text).into_iter().collect();
-                if !base_low.contains(primary_ent.as_str()) && !base_stems.contains(primary_ent.as_str()) {
+                if !base_low.contains(primary_ent.as_str())
+                    && !base_stems.contains(primary_ent.as_str())
+                {
                     continue;
                 }
                 let shared_pred = pred_stems.intersection(&base_stems).count();
@@ -842,7 +1334,6 @@ impl OverlayEngine {
                 }
             }
 
-            // Also check live delta_store so back-to-back session / WAL updates supersede cleanly
             let delta_candidates: Vec<(FactId, String)> = self
                 .delta_store
                 .active_facts()
@@ -882,7 +1373,9 @@ impl OverlayEngine {
         let _ = self.sync_external_changes_locked(tokenizer)?;
         let sid = session_id.into();
         let tid = turn_id.into();
-        let idx = self.memory.add_turn(tokenizer, sid.clone(), tid.clone(), day, text);
+        let idx = self
+            .memory
+            .add_turn(tokenizer, sid.clone(), tid.clone(), day, text);
         self.memory_turn_log.push(WalTurnEntry {
             day,
             session_id: sid.clone(),
@@ -904,12 +1397,12 @@ impl OverlayEngine {
         query_day: Option<Day>,
         cfg: &MemoryConfig,
     ) -> MemoryPack {
-        self.memory.retrieve_and_pack_at(tokenizer, query, query_day, cfg)
+        self.memory
+            .retrieve_and_pack_at(tokenizer, query, query_day, cfg)
     }
 
-    /// Unified semantic (`.bpack` + delta) + episodic (`MemoryIndex`) pack within one exact
-    /// `budget_tokens` cap. If either side produces fewer tokens than its share, the unused
-    /// budget is automatically redistributed to the other side.
+    /// Unified semantic (`.bpack` shards + delta) + episodic (`MemoryIndex`) pack within one exact
+    /// `budget_tokens` cap.
     pub fn hybrid_pack<T: Tokenizer>(
         &self,
         tokenizer: &T,
@@ -929,7 +1422,8 @@ impl OverlayEngine {
         let mut mem_cfg = MemoryConfig::default();
         mem_cfg.budget_tokens = mem_budget;
         let memory_pack = if mem_budget > 0 {
-            self.memory.retrieve_and_pack_at(tokenizer, query, query_day, &mem_cfg)
+            self.memory
+                .retrieve_and_pack_at(tokenizer, query, query_day, &mem_cfg)
         } else {
             MemoryPack {
                 hits: Vec::new(),
@@ -964,7 +1458,7 @@ impl OverlayEngine {
     }
 
     /// Unified semantic + episodic pack with conflict-safe [`crate::text_norm::DedupSignature`]
-    /// near-duplicate suppression (preserving digit and negation contrasts).
+    /// near-duplicate suppression.
     #[allow(clippy::too_many_arguments)]
     pub fn hybrid_pack_dedup<T: Tokenizer>(
         &self,
@@ -1023,9 +1517,12 @@ impl OverlayEngine {
     }
 
     fn maybe_auto_compact_locked<T: Tokenizer>(&mut self, tokenizer: &T) -> io::Result<()> {
+        if self.pending_compaction.is_some() {
+            return Ok(());
+        }
         if let Some((threshold, out_path)) = self.auto_compact.clone() {
             if self.delta_store.len() >= threshold {
-                self.compact_to_path_locked(tokenizer, &out_path)?;
+                self.flush_delta_to_lsm_locked(tokenizer, &out_path)?;
             }
         }
         Ok(())
@@ -1058,13 +1555,11 @@ impl OverlayEngine {
                 break;
             };
             if rec_end > buf.len() {
-                // Torn trailing record at EOF: stop cleanly.
                 break;
             }
             let payload = &buf[pos + 5..pos + 5 + payload_len];
-            let stored_crc = u64::from_le_bytes(
-                buf[pos + 5 + payload_len..rec_end].try_into().unwrap(),
-            );
+            let stored_crc =
+                u64::from_le_bytes(buf[pos + 5 + payload_len..rec_end].try_into().unwrap());
             let mut check_slice = Vec::with_capacity(1 + payload.len());
             check_slice.push(tag);
             check_slice.extend_from_slice(payload);
@@ -1115,8 +1610,10 @@ impl OverlayEngine {
                 WAL_TAG_TOMBSTONE => {
                     let mut p = 0usize;
                     if let Some(fid) = read_u64(payload, &mut p) {
-                        if let Some(dense_id) = self.find_base_dense_id(fid) {
-                            self.tombstone.mark_dead(dense_id);
+                        for sh in &mut self.shards {
+                            if let Some(dense_id) = find_bpack_dense_id(&sh.bpack, fid) {
+                                sh.tombstone.mark_dead(dense_id);
+                            }
                         }
                         if let Some(fact) = self.delta_store.remove(fid) {
                             self.delta_index.remove(&fact);
@@ -1133,7 +1630,8 @@ impl OverlayEngine {
                         read_str(payload, &mut p),
                         read_str(payload, &mut p),
                     ) {
-                        self.memory.add_turn(tokenizer, sid.clone(), tid.clone(), day, &text);
+                        self.memory
+                            .add_turn(tokenizer, sid.clone(), tid.clone(), day, &text);
                         self.memory_turn_log.push(WalTurnEntry {
                             day,
                             session_id: sid,
@@ -1148,10 +1646,7 @@ impl OverlayEngine {
         Ok(pos as u64)
     }
 
-    /// File-level incremental AST/source refresh (e.g. driven by `git diff`):
-    /// tombstones all existing live facts whose title equals `file_path` in both
-    /// base `.bpack` and live delta, then upserts `new_facts`.
-    /// Returns `(removed_count, inserted_count)`.
+    /// File-level incremental AST/source refresh across all `.bpack` shards and live delta.
     pub fn refresh_file_facts<T: Tokenizer>(
         &mut self,
         tokenizer: &T,
@@ -1162,10 +1657,12 @@ impl OverlayEngine {
         let _lock = StoreLockGuard::acquire(self.lock_anchor_path().as_deref())?;
         let _ = self.sync_external_changes_locked(tokenizer)?;
         let mut to_remove: Vec<FactId> = Vec::new();
-        for d in 0..self.base.num_facts() {
-            if !self.tombstone.is_dead(d) && self.base.fact_title(d) == Some(file_path) {
-                if let Some(m) = self.base.fact_meta(d) {
-                    to_remove.push(m.fact_id_hash);
+        for sh in &self.shards {
+            for d in 0..sh.bpack.num_facts() {
+                if !sh.tombstone.is_dead(d) && sh.bpack.fact_title(d) == Some(file_path) {
+                    if let Some(m) = sh.bpack.fact_meta(d) {
+                        to_remove.push(m.fact_id_hash);
+                    }
                 }
             }
         }
@@ -1182,23 +1679,30 @@ impl OverlayEngine {
         }
         let mut inserted = 0usize;
         for text in new_facts {
-            let ids =
-                self.upsert_fact_locked(tokenizer, text, pack, Some(file_path), Vec::new(), None)?;
+            let ids = self.upsert_fact_locked(
+                tokenizer,
+                text,
+                pack,
+                Some(file_path),
+                Vec::new(),
+                None,
+            )?;
             inserted += ids.len();
         }
         Ok((removed, inserted))
     }
 
-    /// Mark a fact dead (in `.btomb` if present in `base`, or removed from the
-    /// delta layer if present in `delta_store`). Returns `true` if found.
+    /// Mark a fact dead across any `.bpack` shard(s) containing it or remove it from `delta_store`.
     pub fn tombstone_fact(&mut self, fact_id: FactId) -> io::Result<bool> {
         let _lock = StoreLockGuard::acquire(self.lock_anchor_path().as_deref())?;
-        if let Some(ref tp) = self.tombstone_path {
-            if file_signature(tp) != self.last_tomb_sig && tp.exists() {
-                if let Ok(ext_tomb) = Tombstone::load_from_path(tp) {
-                    for d in 0..self.base.num_facts() {
-                        if ext_tomb.is_dead(d) {
-                            self.tombstone.mark_dead(d);
+        for sh in &mut self.shards {
+            if let Some(ref tp) = sh.tombstone_path {
+                if file_signature(tp) != sh.last_tomb_sig && tp.exists() {
+                    if let Ok(ext_tomb) = Tombstone::load_from_path(tp) {
+                        for d in 0..sh.bpack.num_facts() {
+                            if ext_tomb.is_dead(d) {
+                                sh.tombstone.mark_dead(d);
+                            }
                         }
                     }
                 }
@@ -1211,11 +1715,23 @@ impl OverlayEngine {
 
     fn tombstone_fact_locked(&mut self, fact_id: FactId) -> io::Result<bool> {
         let mut touched = false;
-        if let Some(dense_id) = self.find_base_dense_id(fact_id) {
-            self.tombstone.mark_dead(dense_id);
-            touched = true;
-            if let Some(path) = &self.tombstone_path {
-                self.tombstone.save_to_path(path)?;
+        let anchor_clone = self.bpack_path.clone();
+        for (idx, sh) in self.shards.iter_mut().enumerate() {
+            if let Some(dense_id) = find_bpack_dense_id(&sh.bpack, fact_id) {
+                if !sh.tombstone.is_dead(dense_id) {
+                    sh.tombstone.mark_dead(dense_id);
+                }
+                touched = true;
+                if sh.tombstone_path.is_none() && idx > 0 {
+                    if let Some(ref anc) = anchor_clone {
+                        if let Ok(rel) = shard_btomb_rel(anc, sh.shard_id) {
+                            sh.tombstone_path = Some(anchor_parent_dir(anc).join(rel));
+                        }
+                    }
+                }
+                if let Some(ref path) = sh.tombstone_path {
+                    sh.tombstone.save_to_path(path)?;
+                }
             }
         }
         if let Some(fact) = self.delta_store.remove(fact_id) {
@@ -1242,15 +1758,27 @@ impl OverlayEngine {
         self.delta_upsert_log.retain(|e| !e.ids.is_empty());
     }
 
-    /// Persist the current `.btomb` sidecar to `path`.
+    /// Persist Shard 0's `.btomb` sidecar to `path`.
     pub fn save_tombstone(&self, path: &Path) -> io::Result<()> {
-        self.tombstone.save_to_path(path)
+        self.shards[0].tombstone.save_to_path(path)
     }
 
     /// Fetch the raw token sequence for any [`OverlayHit`] without re-tokenizing.
     pub fn hit_tokens(&self, hit: &OverlayHit) -> Vec<TokenId> {
         match hit.source {
-            OverlaySource::Base { dense_id } => self.base.fact_tokens(dense_id),
+            OverlaySource::Base { dense_id } => self
+                .shards
+                .first()
+                .map(|s| s.bpack.fact_tokens(dense_id))
+                .unwrap_or_default(),
+            OverlaySource::Shard {
+                shard_idx,
+                dense_id,
+            } => self
+                .shards
+                .get(shard_idx as usize)
+                .map(|s| s.bpack.fact_tokens(dense_id))
+                .unwrap_or_default(),
             OverlaySource::Delta => self
                 .delta_store
                 .get(hit.fact_id)
@@ -1265,9 +1793,9 @@ impl OverlayEngine {
         tokenizer.decode(&toks)
     }
 
-    /// Merged deterministic search across `base` (Block-Max WAND + `.btomb`)
-    /// and `delta_index` (in-memory live overlay), with optional anchor boost
-    /// and `facet_filter` bitmask.
+    /// Merged deterministic search across all `.bpack` shards (64-Kbit Shard Bloom pruning +
+    /// Unified Global IDF + Shared-Theta Multi-Shard Block-Max WAND) and `delta_index` (`L0`),
+    /// with optional anchor boost and `facet_filter` bitmask.
     pub fn search<T: Tokenizer>(
         &self,
         tokenizer: &T,
@@ -1288,25 +1816,29 @@ impl OverlayEngine {
             .filter(|s| !s.is_empty())
             .collect();
 
-        // 1) Base layer: Block-Max WAND directly over mmap `.bpack`.
         let base_k = if anchor_seqs.is_empty() {
             top_k
         } else {
             (top_k * 2).max(32)
         };
-        let (base_hits, base_stats) = self.base.search_block_max_wand(
+        let shard_refs: Vec<(&Bpack, Option<&Tombstone>)> = self
+            .shards
+            .iter()
+            .map(|s| (s.bpack.as_ref(), Some(&s.tombstone)))
+            .collect();
+        let (shard_hits, mstats) = search_multi_shard_block_max_wand(
+            &shard_refs,
             &query_tokens,
             facet_filter,
-            Some(&self.tombstone),
             base_k,
         );
 
         let mut merged: HashMap<FactId, OverlayHit> = HashMap::new();
-        for h in base_hits {
+        for h in shard_hits {
             let mut score = h.score;
             let mut anchor_matched = false;
             if !anchor_seqs.is_empty() {
-                let toks = self.base.fact_tokens(h.dense_id);
+                let toks = self.shards[h.shard_idx].bpack.fact_tokens(h.dense_id);
                 let matched_anchors = anchor_seqs
                     .iter()
                     .filter(|seq| contains_subseq(&toks, seq))
@@ -1320,29 +1852,50 @@ impl OverlayEngine {
                 h.fact_id,
                 OverlayHit {
                     fact_id: h.fact_id,
-                    source: OverlaySource::Base {
-                        dense_id: h.dense_id,
-                    },
+                    source: make_shard_source(h.shard_idx, h.dense_id),
                     score,
                     anchor_matched,
                 },
             );
         }
 
-        // 2) Delta layer: score using combined (base + delta) surprisal so a
-        // tiny 1-fact delta never collapses to log2(1/1) == 0.0.
+        // 2) Live L0 Delta layer: unified Global-IDF scoring across all shards + delta.
         let mut delta_candidates = 0usize;
+        let global_base_docs: u64 = self
+            .shards
+            .iter()
+            .map(|s| {
+                s.bpack
+                    .doc_count()
+                    .saturating_sub(s.tombstone.dead_count() as u64)
+            })
+            .sum();
+
         if !self.delta_store.is_empty() {
             let mut uniq_q = query_tokens.clone();
             uniq_q.sort_unstable();
             uniq_q.dedup();
-            let total_docs = (self.base.doc_count() + self.delta_store.len() as u64).max(2) as f64;
+            let total_docs = (global_base_docs + self.delta_store.len() as u64).max(2) as f64;
 
             let mut delta_scores: HashMap<FactId, f64> = HashMap::new();
             for &tok in &uniq_q {
                 if let Some(fids) = self.delta_index.postings.get(&tok) {
-                    // Use base token surprisal if present; otherwise global fallback.
-                    let base_s = self.base.token_surprisal(tok);
+                    let base_s = if self.shards.len() == 1 {
+                        self.shards[0].bpack.token_surprisal(tok)
+                    } else if global_base_docs == 0 {
+                        0.0
+                    } else {
+                        let g_df: u64 = self
+                            .shards
+                            .iter()
+                            .map(|s| s.bpack.token_df(tok) as u64)
+                            .sum();
+                        if g_df > 0 {
+                            (global_base_docs.max(g_df) as f64 / g_df as f64).log2()
+                        } else {
+                            (global_base_docs as f64 + 1.0).log2()
+                        }
+                    };
                     let w = if base_s > 0.0 {
                         base_s
                     } else {
@@ -1354,7 +1907,6 @@ impl OverlayEngine {
                 }
             }
 
-            // Also include any bridge/folded hits from candidates_for_query.
             let (delta_scored, _) = candidates_for_query(
                 &self.delta_store,
                 &self.delta_index,
@@ -1391,7 +1943,6 @@ impl OverlayEngine {
                         }
                     }
                 }
-                // Delta wins on FactId collision (newer version).
                 merged.insert(
                     fid,
                     OverlayHit {
@@ -1404,19 +1955,14 @@ impl OverlayEngine {
             }
         }
 
-        // 3) Zero-dictionary Cross-Script Katakana <-> ASCII Metaphone Bridge:
-        // Strictly matches opposite scripts (Katakana query <-> ASCII facts or vice versa).
+        // 3) Zero-dictionary Cross-Script Katakana <-> ASCII Metaphone Bridge with Shard Bloom pruning.
         let q_phon = crate::reasoning::extract_phonetic_tokens(query_text);
         if !q_phon.is_empty() {
-            let phon_idx = self.phonetic_index.get_or_init(|| {
-                crate::reasoning::PhoneticBpackIndex::build(&self.base, tokenizer)
-            });
-            if q_phon.iter().any(|p| p.is_katakana) || phon_idx.has_katakana() {
-                for ph in phon_idx.search_cross_script(
-                    &self.base,
+            if self.shards.iter().all(|s| s.bpack.has_phonetic_index()) {
+                for ph in search_multi_shard_phonetic_cross_script(
+                    &shard_refs,
                     &q_phon,
                     facet_filter,
-                    Some(&self.tombstone),
                     base_k,
                 ) {
                     merged
@@ -1424,17 +1970,49 @@ impl OverlayEngine {
                         .and_modify(|e| e.score += ph.score)
                         .or_insert(OverlayHit {
                             fact_id: ph.fact_id,
-                            source: OverlaySource::Base {
-                                dense_id: ph.dense_id,
-                            },
+                            source: make_shard_source(ph.shard_idx, ph.dense_id),
                             score: ph.score,
                             anchor_matched: false,
                         });
                 }
+            } else {
+                let q_has_kata = q_phon.iter().any(|p| p.is_katakana);
+                let mut seen_phon_fids: HashSet<FactId> = HashSet::new();
+                for s_idx in (0..self.shards.len()).rev() {
+                    let sh = &self.shards[s_idx];
+                    if !sh.bpack.bloom_might_match_phonetics(&q_phon) {
+                        continue;
+                    }
+                    let phon_idx = sh.phonetic_index.get_or_init(|| {
+                        crate::reasoning::PhoneticBpackIndex::build(&sh.bpack, tokenizer)
+                    });
+                    if q_has_kata || phon_idx.has_katakana() {
+                        for ph in phon_idx.search_cross_script(
+                            &sh.bpack,
+                            &q_phon,
+                            facet_filter,
+                            Some(&sh.tombstone),
+                            base_k,
+                        ) {
+                            if !seen_phon_fids.insert(ph.fact_id) {
+                                continue;
+                            }
+                            merged
+                                .entry(ph.fact_id)
+                                .and_modify(|e| e.score += ph.score)
+                                .or_insert(OverlayHit {
+                                    fact_id: ph.fact_id,
+                                    source: make_shard_source(s_idx, ph.dense_id),
+                                    score: ph.score,
+                                    anchor_matched: false,
+                                });
+                        }
+                    }
+                }
             }
+
             if !self.delta_store.is_empty() {
-                let total_docs =
-                    (self.base.doc_count() + self.delta_store.len() as u64).max(2) as f64;
+                let total_docs = (global_base_docs + self.delta_store.len() as u64).max(2) as f64;
                 let base_idf = (total_docs / 1.5).log2().max(1.5);
                 for fact in self.delta_store.all_facts() {
                     if let Some(mask) = facet_filter {
@@ -1468,30 +2046,31 @@ impl OverlayEngine {
 
         let q_matcher = crate::reasoning::QueryContentMatcher::new(query_text);
         let q_bloom = q_matcher.disjunctive_bloom40();
-        let base_has_bloom = self.base.has_content_bloom();
         let mut results: Vec<OverlayHit> = merged
             .into_values()
             .filter(|h| {
                 if h.anchor_matched {
                     return true;
                 }
-                if base_has_bloom {
-                    if let (OverlaySource::Base { dense_id }, Some(qm)) = (&h.source, q_bloom) {
-                        if (self.base.fact_content_bloom40(*dense_id) & qm) == 0 {
-                            return false;
-                        }
+                if let (Some((s_idx, dense_id)), Some(qm)) = (shard_and_dense_of(h.source), q_bloom)
+                {
+                    let sh = &self.shards[s_idx];
+                    if sh.bpack.has_content_bloom()
+                        && (sh.bpack.fact_content_bloom40(dense_id) & qm) == 0
+                    {
+                        return false;
                     }
                 }
                 if q_matcher.matches_fact(&self.hit_text(tokenizer, h)) {
                     return true;
                 }
-                match h.source {
-                    OverlaySource::Base { dense_id } => self
-                        .base
+                match shard_and_dense_of(h.source) {
+                    Some((s_idx, dense_id)) => self.shards[s_idx]
+                        .bpack
                         .fact_alias_token_seqs(dense_id)
                         .into_iter()
                         .any(|(_, seq)| q_matcher.matches_fact(&tokenizer.decode(&seq))),
-                    OverlaySource::Delta => self.delta_store.get(h.fact_id).is_some_and(|f| {
+                    None => self.delta_store.get(h.fact_id).is_some_and(|f| {
                         f.entities.iter().any(|e| {
                             e.alias_token_seqs
                                 .iter()
@@ -1513,7 +2092,10 @@ impl OverlayEngine {
         results.truncate(top_k);
 
         let stats = OverlaySearchStats {
-            base_stats,
+            base_stats: mstats.stats,
+            shards_evaluated: mstats.shards_evaluated,
+            shards_bloom_pruned: mstats.shards_bloom_pruned,
+            shards_theta_pruned: mstats.shards_theta_pruned,
             delta_candidates,
             elapsed_us: t0.elapsed().as_micros(),
         };
@@ -1521,8 +2103,7 @@ impl OverlayEngine {
     }
 
     /// 2–3 hop directional entity-chain search (`RHS(S_1) -> LHS(S_2) [-> LHS(S_3)]`)
-    /// across both `mmap` `.bpack` and live delta overlay, pulling intermediate and
-    /// terminal facts that share zero surface tokens with the original query.
+    /// across all `mmap` `.bpack` shards and live delta overlay.
     pub fn search_multihop<T: Tokenizer>(
         &self,
         tokenizer: &T,
@@ -1556,6 +2137,9 @@ impl OverlayEngine {
                 stats.base_stats.docs_scored += st2.base_stats.docs_scored;
                 stats.base_stats.blocks_skipped += st2.base_stats.blocks_skipped;
                 stats.base_stats.blocks_decoded += st2.base_stats.blocks_decoded;
+                stats.shards_evaluated += st2.shards_evaluated;
+                stats.shards_bloom_pruned += st2.shards_bloom_pruned;
+                stats.shards_theta_pruned += st2.shards_theta_pruned;
                 stats.delta_candidates += st2.delta_candidates;
                 for mut h2 in cand2 {
                     let t2 = self.hit_text(tokenizer, &h2);
@@ -1593,6 +2177,9 @@ impl OverlayEngine {
                 stats.base_stats.docs_scored += st3.base_stats.docs_scored;
                 stats.base_stats.blocks_skipped += st3.base_stats.blocks_skipped;
                 stats.base_stats.blocks_decoded += st3.base_stats.blocks_decoded;
+                stats.shards_evaluated += st3.shards_evaluated;
+                stats.shards_bloom_pruned += st3.shards_bloom_pruned;
+                stats.shards_theta_pruned += st3.shards_theta_pruned;
                 stats.delta_candidates += st3.delta_candidates;
                 for mut h3 in cand3 {
                     let t3 = self.hit_text(tokenizer, &h3);
@@ -1624,9 +2211,6 @@ impl OverlayEngine {
     }
 
     /// Pack hits into an exact token budget with a deterministic relevance gate.
-    ///
-    /// If no hit clears `min_score` (and none matched an anchor), returns an
-    /// empty pack with `gated_empty = true`.
     pub fn pack_hits<T: Tokenizer>(
         &self,
         tokenizer: &T,
@@ -1675,7 +2259,7 @@ impl OverlayEngine {
             }
             out_tokens.extend_from_slice(&toks);
             match hit.source {
-                OverlaySource::Base { .. } => base_hits += 1,
+                OverlaySource::Base { .. } | OverlaySource::Shard { .. } => base_hits += 1,
                 OverlaySource::Delta => delta_hits += 1,
             }
             selected.push(hit);
@@ -1696,7 +2280,7 @@ impl OverlayEngine {
     }
 
     /// Pack hits into an exact token budget while suppressing near-duplicate paraphrases
-    /// via [`crate::text_norm::DedupSignature`] (preserving digit and negation contrasts).
+    /// via [`crate::text_norm::DedupSignature`].
     pub fn pack_hits_dedup<T: Tokenizer>(
         &self,
         tokenizer: &T,
@@ -1753,7 +2337,7 @@ impl OverlayEngine {
             }
             out_tokens.extend_from_slice(&toks);
             match hit.source {
-                OverlaySource::Base { .. } => base_hits += 1,
+                OverlaySource::Base { .. } | OverlaySource::Shard { .. } => base_hits += 1,
                 OverlaySource::Delta => delta_hits += 1,
             }
             selected.push(hit);
@@ -1773,8 +2357,7 @@ impl OverlayEngine {
         }
     }
 
-    /// Run a deterministic checkpoint repack directly over the 2-layer engine
-    /// (`mmap` `.bpack` + live delta + `.btomb`) without rebuilding `Store`.
+    /// Run a deterministic checkpoint repack directly over the multi-shard LSM engine.
     pub fn repack<T: Tokenizer>(
         &self,
         tokenizer: &T,
@@ -1786,59 +2369,583 @@ impl OverlayEngine {
         let query = request.query_text();
         let anchors = request.anchor_texts();
         let (hits, stats) = self.search(tokenizer, &query, &anchors, facet_filter, top_k);
-        // Relevance gate floor: 1.0 surprisal bit (or any exact anchor hit).
         self.pack_hits(tokenizer, &hits, budget_tokens, 1.0, stats)
     }
 
-    /// Prepare an $O(1)$-base-snapshot compaction plan that merges `base` + `delta_store`
-    /// directly in binary token space (`0` BPE decodes on `.bpack` v2 base facts, preserving
-    /// 64-bit `.bsrc` spans and multi-entity `AliasCsr` byte-for-byte), running localized
-    /// `TAG_RELATION_CSR` neighborhood derivation strictly when relation edges were added or tombstoned.
-    fn prepare_zero_retokenize_compaction<T: Tokenizer>(
-        &self,
-        tokenizer: &T,
-    ) -> io::Result<(
-        std::sync::Arc<Bpack>,
-        Tombstone,
-        Option<Bpack>,
-        BuildOptions,
-        HashSet<FactId>,
-    )> {
-        let base_arc = std::sync::Arc::clone(&self.base);
-        let mut effective_tomb = self.tombstone.clone();
-
+    fn unified_build_options(&self) -> (BuildOptions, HashSet<FactId>) {
         let mut pack_to_bit: HashMap<String, u8> = HashMap::new();
-        for (bit, name) in base_arc.facet_names() {
-            pack_to_bit.insert(name.clone(), *bit);
+        for sh in &self.shards {
+            for (bit, name) in sh.bpack.facet_names() {
+                pack_to_bit.entry(name.clone()).or_insert(*bit);
+            }
         }
         let mut frozen_delta_ids = HashSet::new();
         for fact in self.delta_store.all_facts() {
             frozen_delta_ids.insert(fact.id);
             let next_bit = (pack_to_bit.len() % 64) as u8;
-            pack_to_bit.entry(fact.source.pack.clone()).or_insert(next_bit);
+            pack_to_bit
+                .entry(fact.source.pack.clone())
+                .or_insert(next_bit);
         }
-        let opts = BuildOptions {
-            pack_facets: pack_to_bit,
-        };
+        (
+            BuildOptions {
+                pack_facets: pack_to_bit,
+            },
+            frozen_delta_ids,
+        )
+    }
 
-        let has_dead_rel = base_arc.has_dead_relation_edge(&effective_tomb);
+    fn collect_multi_shard_relation_neighborhood(
+        shard_snaps: &[(std::sync::Arc<Bpack>, Tombstone)],
+        seed_hashes: &[u64],
+        max_hops: usize,
+    ) -> Vec<Vec<u32>> {
+        let mut per_shard_sets: Vec<HashSet<u32>> =
+            vec![HashSet::new(); shard_snaps.len()];
+        let mut seen_entities: HashSet<u64> = seed_hashes.iter().copied().collect();
+        let mut frontier: Vec<u64> = seen_entities.iter().copied().collect();
+
+        for _ in 0..max_hops {
+            if frontier.is_empty() {
+                break;
+            }
+            let mut next_frontier = Vec::new();
+            for &eh in &frontier {
+                for (s_idx, (bp, tb)) in shard_snaps.iter().enumerate() {
+                    for edge in bp.relation_edges_by_hash(eh) {
+                        if tb.is_dead(edge.fact_dense_id) || bp.is_fact_derived(edge.fact_dense_id)
+                        {
+                            continue;
+                        }
+                        if let Some(m) = bp.fact_meta_v2(edge.fact_dense_id) {
+                            if !m.is_superseded() {
+                                per_shard_sets[s_idx].insert(edge.fact_dense_id);
+                                if seen_entities.insert(edge.dst_entity_hash) {
+                                    next_frontier.push(edge.dst_entity_hash);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            frontier = next_frontier;
+        }
+
+        per_shard_sets
+            .into_iter()
+            .map(|set| {
+                let mut v: Vec<u32> = set.into_iter().collect();
+                v.sort_unstable();
+                v
+            })
+            .collect()
+    }
+
+    /// Compile `delta_store` into `.bpack` v2 bytes, including localized 3-hop cross-shard
+    /// transitive derivation strictly when `delta_store` introduces relational edges.
+    fn compile_delta_shard_bytes<T: Tokenizer>(
+        &self,
+        tokenizer: &T,
+        opts: &BuildOptions,
+    ) -> io::Result<Vec<u8>> {
+        let has_delta_rel = self.delta_store.all_facts().any(|f| f.relation.is_some());
+        if !has_delta_rel {
+            return Ok(compile_to_bytes(
+                &self.delta_store,
+                &self.delta_index,
+                tokenizer,
+                opts,
+            ));
+        }
+
+        let shard_snaps: Vec<(std::sync::Arc<Bpack>, Tombstone)> = self
+            .shards
+            .iter()
+            .map(|s| (std::sync::Arc::clone(&s.bpack), s.tombstone.clone()))
+            .collect();
+        let mut seed_hashes = Vec::new();
+        for f in self.delta_store.active_facts() {
+            if let Some(ref rel) = f.relation {
+                seed_hashes.push(fnv1a(rel.subject.to_lowercase().as_bytes()));
+                seed_hashes.push(fnv1a(rel.object.to_lowercase().as_bytes()));
+            }
+        }
+        let per_shard_rel = Self::collect_multi_shard_relation_neighborhood(
+            &shard_snaps,
+            &seed_hashes,
+            usize::from(crate::derive::MAX_DERIVATION_DEPTH),
+        );
+        if per_shard_rel.iter().all(Vec::is_empty) {
+            return Ok(compile_to_bytes(
+                &self.delta_store,
+                &self.delta_index,
+                tokenizer,
+                opts,
+            ));
+        }
+
+        let fallback_day = today_day();
+        let mut by_pack_day: BTreeMap<(String, Day), Vec<RawFact>> = BTreeMap::new();
+        for (s_idx, dense_list) in per_shard_rel.iter().enumerate() {
+            let bp = &shard_snaps[s_idx].0;
+            let bit_to_pack: HashMap<u8, String> = bp.facet_names().iter().cloned().collect();
+            for &d in dense_list {
+                let Some(meta) = bp.fact_meta_v2(d) else {
+                    continue;
+                };
+                let toks = bp.fact_tokens(d);
+                let text = tokenizer.decode(&toks);
+                let title = bp.fact_title(d).map(str::to_string);
+                let pack = bp
+                    .fact_pack_name(d)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| first_pack_name(meta.facet_mask, &bit_to_pack));
+                let rec_day = bp.fact_recorded_day(d).unwrap_or(fallback_day);
+                let span = bp.fact_span(d).unwrap_or((0, text.len()));
+                by_pack_day.entry((pack, rec_day)).or_default().push(RawFact {
+                    source_span: span,
+                    statement: text,
+                    aliases: Vec::new(),
+                    title,
+                });
+            }
+        }
+        for f in self.delta_store.active_facts() {
+            if !f.derived_from.is_empty() || f.relation.is_none() {
+                continue;
+            }
+            let text = tokenizer.decode(&f.block.tokens);
+            by_pack_day
+                .entry((f.source.pack.clone(), f.recorded_at))
+                .or_default()
+                .push(RawFact {
+                    source_span: f.source.span,
+                    statement: text,
+                    aliases: Vec::new(),
+                    title: f.source.title.clone(),
+                });
+        }
+
+        let mut rel_store = Store::new();
+        let mut rel_index = Index::new();
+        for ((pack, rec_day), raws) in &by_pack_day {
+            ingest_raw_facts(&mut rel_store, &mut rel_index, tokenizer, raws, pack, *rec_day);
+        }
+
+        let mut delta_merge_store = Store::new();
+        let mut delta_merge_index = Index::new();
+        for f in self.delta_store.all_facts() {
+            delta_merge_index.add(f);
+            delta_merge_store.insert(f.clone());
+        }
+        for df in rel_store.active_facts() {
+            if !df.derived_from.is_empty() && delta_merge_store.get(df.id).is_none() {
+                delta_merge_index.add(df);
+                delta_merge_store.insert(df.clone());
+            }
+        }
+        Ok(compile_to_bytes(
+            &delta_merge_store,
+            &delta_merge_index,
+            tokenizer,
+            opts,
+        ))
+    }
+
+    fn persist_manifest_locked(&mut self, anchor_path: &Path) -> io::Result<()> {
+        let mpath = manifest_path_for(anchor_path);
+        let dir = anchor_parent_dir(anchor_path);
+        if self.shards.len() <= 1 {
+            if mpath.exists() {
+                let _ = std::fs::remove_file(&mpath);
+            }
+            self.manifest_path = Some(mpath);
+            self.last_manifest_sig = None;
+            return Ok(());
+        }
+
+        let mut entries = Vec::with_capacity(self.shards.len());
+        for (idx, sh) in self.shards.iter_mut().enumerate() {
+            let bpack_rel = sh
+                .bpack_path
+                .as_deref()
+                .and_then(|p| p.file_name())
+                .and_then(|s| s.to_str())
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "missing shard .bpack filename")
+                })?
+                .to_string();
+
+            let btomb_rel = if let Some(ref tp) = sh.tombstone_path {
+                if anchor_parent_dir(tp) == dir {
+                    tp.file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("")
+                        .to_string()
+                } else {
+                    let fallback_rel = shard_btomb_rel(anchor_path, sh.shard_id)?;
+                    if sh.tombstone.dead_count() > 0 {
+                        sh.tombstone.save_to_path(&dir.join(&fallback_rel))?;
+                    }
+                    fallback_rel
+                }
+            } else if idx == 0 && sh.tombstone.dead_count() == 0 {
+                String::new()
+            } else {
+                let rel = shard_btomb_rel(anchor_path, sh.shard_id)?;
+                let tp = dir.join(&rel);
+                if sh.tombstone.dead_count() > 0 {
+                    sh.tombstone.save_to_path(&tp)?;
+                }
+                sh.tombstone_path = Some(tp);
+                rel
+            };
+
+            entries.push(BmanifestEntry {
+                shard_id: sh.shard_id,
+                level: sh.level,
+                bpack_rel,
+                btomb_rel,
+            });
+        }
+
+        self.manifest_generation = self.manifest_generation.saturating_add(1);
+        let manifest = Bmanifest {
+            generation: self.manifest_generation,
+            next_shard_id: self.next_shard_id,
+            entries,
+        };
+        manifest.save_atomic(&mpath)?;
+        self.manifest_path = Some(mpath);
+        Ok(())
+    }
+
+    /// Flush live `L0` `delta_store` into an immutable `L1` `.bpack` v2 shard + `.bmanifest`
+    /// without rewriting large `L2` base shards, running logarithmic Size-Tiered Merge when
+    /// `>= lsm_config.tier_merge_fanout` same-tier shards accumulate.
+    pub fn flush_delta_shard<T: Tokenizer>(&mut self, tokenizer: &T) -> io::Result<OverlayStats> {
+        let Some(anchor) = self.bpack_path.clone() else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "cannot flush_delta_shard on an in-memory engine without bpack_path",
+            ));
+        };
+        let _lock = StoreLockGuard::acquire(Some(&anchor))?;
+        let _ = self.sync_external_changes_locked(tokenizer)?;
+        self.flush_delta_to_lsm_locked(tokenizer, &anchor)
+    }
+
+    fn flush_delta_to_lsm_locked<T: Tokenizer>(
+        &mut self,
+        tokenizer: &T,
+        anchor_path: &Path,
+    ) -> io::Result<OverlayStats> {
+        let anchor_changed = self.bpack_path.as_deref() != Some(anchor_path);
+        if anchor_changed {
+            if let Some(parent) = anchor_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent)?;
+                }
+            }
+            let (opts, _) = self.unified_build_options();
+            if self.shards.len() == 1 && self.shards[0].tombstone.dead_count() == 0 {
+                if let Some(ref src_bp) = self.shards[0].bpack_path {
+                    if src_bp.exists() && src_bp != anchor_path {
+                        let tmp = PathBuf::from(format!(
+                            "{}.migrate.{}.tmp",
+                            anchor_path.display(),
+                            std::process::id()
+                        ));
+                        std::fs::copy(src_bp, &tmp)?;
+                        std::fs::rename(&tmp, anchor_path)?;
+                    }
+                } else {
+                    merge_bpacks_with_tokenizer(
+                        &[(&self.shards[0].bpack, None)],
+                        anchor_path,
+                        Some(tokenizer),
+                        &opts,
+                    )?;
+                }
+            } else {
+                let inputs: Vec<(&Bpack, Option<&Tombstone>)> = self
+                    .shards
+                    .iter()
+                    .map(|s| (s.bpack.as_ref(), Some(&s.tombstone)))
+                    .collect();
+                let tmp = PathBuf::from(format!(
+                    "{}.migrate.{}.tmp",
+                    anchor_path.display(),
+                    std::process::id()
+                ));
+                merge_bpacks_with_tokenizer(&inputs, &tmp, Some(tokenizer), &opts)?;
+                std::fs::rename(&tmp, anchor_path)?;
+            }
+            let reopened = std::sync::Arc::new(Bpack::open(anchor_path)?);
+            let nfacts = reopened.num_facts();
+            self.shards = vec![OverlayShard {
+                shard_id: 0,
+                level: 2,
+                bpack: reopened,
+                bpack_path: Some(anchor_path.to_path_buf()),
+                tombstone: Tombstone::new(nfacts),
+                tombstone_path: self.tombstone_path.clone(),
+                last_bpack_sig: file_signature(anchor_path),
+                last_tomb_sig: self.tombstone_path.as_deref().and_then(file_signature),
+                phonetic_index: std::sync::OnceLock::new(),
+            }];
+            self.bpack_path = Some(anchor_path.to_path_buf());
+            self.manifest_path = Some(manifest_path_for(anchor_path));
+            self.manifest_generation = 0;
+            self.next_shard_id = 1;
+        }
+
+        if self.delta_store.is_empty() {
+            if let Some(ref wp) = self.wal_path {
+                checkpoint_wal(wp, &self.memory_turn_log, &[])?;
+            }
+            self.refresh_disk_signatures();
+            return Ok(self.stats());
+        }
+
+        let (opts, _) = self.unified_build_options();
+        let l1_bytes = self.compile_delta_shard_bytes(tokenizer, &opts)?;
+        let dir = anchor_parent_dir(anchor_path);
+        let sid = self.next_shard_id;
+        self.next_shard_id = self.next_shard_id.saturating_add(1);
+
+        let bpack_rel = shard_bpack_rel(anchor_path, sid)?;
+        let btomb_rel = shard_btomb_rel(anchor_path, sid)?;
+        let s_bp = dir.join(&bpack_rel);
+        let s_tp = dir.join(&btomb_rel);
+        write_bytes_atomic(&s_bp, &l1_bytes, "flush")?;
+        let new_bpack = std::sync::Arc::new(Bpack::open(&s_bp)?);
+
+        // Ensure strict live FactId disjointness across shards by tombstoning any older duplicate FactIds.
+        let mut dirty_shards = vec![false; self.shards.len()];
+        for d in 0..new_bpack.num_facts() {
+            if let Some(meta) = new_bpack.fact_meta_v2(d) {
+                for (s_idx, sh) in self.shards.iter_mut().enumerate() {
+                    if let Some(old_d) = find_bpack_dense_id(&sh.bpack, meta.fact_id_hash) {
+                        if !sh.tombstone.is_dead(old_d) {
+                            sh.tombstone.mark_dead(old_d);
+                            dirty_shards[s_idx] = true;
+                        }
+                    }
+                }
+            }
+        }
+        for (s_idx, &dirty) in dirty_shards.iter().enumerate() {
+            if dirty {
+                let sh = &mut self.shards[s_idx];
+                if sh.tombstone_path.is_none() {
+                    let rel = shard_btomb_rel(anchor_path, sh.shard_id)?;
+                    sh.tombstone_path = Some(dir.join(rel));
+                }
+                if let Some(ref tp) = sh.tombstone_path {
+                    sh.tombstone.save_to_path(tp)?;
+                }
+            }
+        }
+
+        let n_new = new_bpack.num_facts();
+        self.shards.push(OverlayShard {
+            shard_id: sid,
+            level: 1,
+            bpack: new_bpack,
+            bpack_path: Some(s_bp),
+            tombstone: Tombstone::new(n_new),
+            tombstone_path: Some(s_tp),
+            last_bpack_sig: None,
+            last_tomb_sig: None,
+            phonetic_index: std::sync::OnceLock::new(),
+        });
+
+        let retired = self.maybe_merge_tiered_shards_locked(tokenizer, anchor_path, &opts)?;
+        self.persist_manifest_locked(anchor_path)?;
+        for old_file in retired {
+            let _ = std::fs::remove_file(old_file);
+        }
+
+        self.delta_store = Store::new();
+        self.delta_index = Index::new();
+        self.delta_facets.clear();
+        self.delta_upsert_log.clear();
+        if let Some(ref wp) = self.wal_path {
+            checkpoint_wal(wp, &self.memory_turn_log, &[])?;
+        }
+        self.refresh_disk_signatures();
+        Ok(self.stats())
+    }
+
+    /// Cascading logarithmic Size-Tiered Merge: whenever `>= tier_merge_fanout` trailing shards
+    /// share the same `level`, merges them (and any preceding shard satisfying
+    /// `prev.live_facts() <= combined_live * size_tier_ratio`) into the next LSM level via
+    /// zero-retokenize K-way binary streaming merge, leaving large `L2` base shards untouched.
+    fn maybe_merge_tiered_shards_locked<T: Tokenizer>(
+        &mut self,
+        tokenizer: &T,
+        anchor_path: &Path,
+        opts: &BuildOptions,
+    ) -> io::Result<Vec<PathBuf>> {
+        let fanout = self.lsm_config.tier_merge_fanout.max(2);
+        let ratio = self.lsm_config.size_tier_ratio.max(1);
+        let max_shard_facts = self.lsm_config.max_shard_facts.max(1);
+        let dir = anchor_parent_dir(anchor_path);
+        let mut retired_files: Vec<PathBuf> = Vec::new();
+
+        loop {
+            if self.shards.len() <= 1 {
+                break;
+            }
+            let tail_level = self.shards.last().unwrap().level;
+            let mut run_start = self.shards.len() - 1;
+            while run_start > 1 && self.shards[run_start - 1].level == tail_level {
+                run_start -= 1;
+            }
+            let run_len = self.shards.len() - run_start;
+            if run_len < fanout {
+                break;
+            }
+
+            let mut merge_start = run_start;
+            let mut combined_live: usize = self.shards[merge_start..]
+                .iter()
+                .map(OverlayShard::live_facts)
+                .sum();
+
+            while merge_start > 0 {
+                let prev_live = self.shards[merge_start - 1].live_facts();
+                if prev_live <= combined_live.saturating_mul(ratio) {
+                    combined_live = combined_live.saturating_add(prev_live);
+                    merge_start -= 1;
+                } else {
+                    break;
+                }
+            }
+
+            let promoted_level = tail_level.saturating_add(1).max(2);
+            let partitions = {
+                let inputs: Vec<(&Bpack, Option<&Tombstone>)> = self.shards[merge_start..]
+                    .iter()
+                    .map(|s| (s.bpack.as_ref(), Some(&s.tombstone)))
+                    .collect();
+                merge_bpacks_partitioned_with_tokenizer(
+                    &inputs,
+                    max_shard_facts,
+                    Some(tokenizer),
+                    opts,
+                )?
+            };
+
+            let mut new_shards = Vec::with_capacity(partitions.len());
+            for (p_idx, part_bytes) in partitions.into_iter().enumerate() {
+                if merge_start == 0 && p_idx == 0 {
+                    write_bytes_atomic(anchor_path, &part_bytes, "tier0")?;
+                    let bp = std::sync::Arc::new(Bpack::open(anchor_path)?);
+                    let nf = bp.num_facts();
+                    let tomb = Tombstone::new(nf);
+                    if let Some(ref tp) = self.tombstone_path {
+                        if tp.exists() {
+                            tomb.save_to_path(tp)?;
+                        }
+                    }
+                    new_shards.push(OverlayShard {
+                        shard_id: 0,
+                        level: promoted_level,
+                        bpack: bp,
+                        bpack_path: Some(anchor_path.to_path_buf()),
+                        tombstone: tomb,
+                        tombstone_path: self.tombstone_path.clone(),
+                        last_bpack_sig: None,
+                        last_tomb_sig: None,
+                        phonetic_index: std::sync::OnceLock::new(),
+                    });
+                } else {
+                    let sid = self.next_shard_id;
+                    self.next_shard_id = self.next_shard_id.saturating_add(1);
+                    let s_bp = dir.join(shard_bpack_rel(anchor_path, sid)?);
+                    let s_tp = dir.join(shard_btomb_rel(anchor_path, sid)?);
+                    write_bytes_atomic(&s_bp, &part_bytes, "tier")?;
+                    let bp = std::sync::Arc::new(Bpack::open(&s_bp)?);
+                    let nf = bp.num_facts();
+                    new_shards.push(OverlayShard {
+                        shard_id: sid,
+                        level: promoted_level,
+                        bpack: bp,
+                        bpack_path: Some(s_bp),
+                        tombstone: Tombstone::new(nf),
+                        tombstone_path: Some(s_tp),
+                        last_bpack_sig: None,
+                        last_tomb_sig: None,
+                        phonetic_index: std::sync::OnceLock::new(),
+                    });
+                }
+            }
+
+            for old_sh in self.shards.drain(merge_start..) {
+                if let Some(sp) = old_sh.bpack_path {
+                    if sp != anchor_path {
+                        retired_files.push(sp);
+                    }
+                }
+                if let Some(tp) = old_sh.tombstone_path {
+                    if self.tombstone_path.as_deref() != Some(tp.as_path()) {
+                        retired_files.push(tp);
+                    }
+                }
+            }
+            self.shards.extend(new_shards);
+        }
+
+        Ok(retired_files)
+    }
+
+    /// Prepare an $O(S)$-shard-snapshot major compaction plan across all `.bpack` shards + `delta_store`
+    /// (`0` BPE decodes on `.bpack` v2 facts, preserving 64-bit `.bsrc` spans and `AliasCsr`),
+    /// running localized multi-shard `TAG_RELATION_CSR` derivation/retraction strictly when relation edges changed.
+    fn prepare_zero_retokenize_compaction<T: Tokenizer>(
+        &self,
+        tokenizer: &T,
+    ) -> io::Result<(
+        Vec<(std::sync::Arc<Bpack>, Tombstone)>,
+        Option<Bpack>,
+        BuildOptions,
+        HashSet<FactId>,
+    )> {
+        let mut shard_snaps: Vec<(std::sync::Arc<Bpack>, Tombstone)> = self
+            .shards
+            .iter()
+            .map(|s| (std::sync::Arc::clone(&s.bpack), s.tombstone.clone()))
+            .collect();
+        let (opts, frozen_delta_ids) = self.unified_build_options();
+
+        let has_dead_rel = shard_snaps
+            .iter()
+            .any(|(bp, tb)| bp.has_dead_relation_edge(tb));
         let has_delta_rel = self.delta_store.all_facts().any(|f| f.relation.is_some());
 
         let delta_bpack = if !has_dead_rel && !has_delta_rel {
             if self.delta_store.is_empty() {
                 None
             } else {
-                let bytes = compile_to_bytes(&self.delta_store, &self.delta_index, tokenizer, &opts);
+                let bytes =
+                    compile_to_bytes(&self.delta_store, &self.delta_index, tokenizer, &opts);
                 Some(Bpack::from_bytes(bytes)?)
             }
         } else {
-            let rel_base_dense = if has_dead_rel {
-                for d in 0..base_arc.num_facts() {
-                    if base_arc.is_fact_derived(d) {
-                        effective_tomb.mark_dead(d);
+            let per_shard_rel: Vec<Vec<u32>> = if has_dead_rel {
+                for (bp, tb) in &mut shard_snaps {
+                    for d in 0..bp.num_facts() {
+                        if bp.is_fact_derived(d) {
+                            tb.mark_dead(d);
+                        }
                     }
                 }
-                base_arc.all_live_relation_premise_dense_ids(Some(&effective_tomb))
+                shard_snaps
+                    .iter()
+                    .map(|(bp, tb)| bp.all_live_relation_premise_dense_ids(Some(tb)))
+                    .collect()
             } else {
                 let mut seed_hashes = Vec::new();
                 for f in self.delta_store.active_facts() {
@@ -1847,14 +2954,14 @@ impl OverlayEngine {
                         seed_hashes.push(fnv1a(rel.object.to_lowercase().as_bytes()));
                     }
                 }
-                base_arc.collect_relation_neighborhood_dense_ids(
+                Self::collect_multi_shard_relation_neighborhood(
+                    &shard_snaps,
                     &seed_hashes,
                     usize::from(crate::derive::MAX_DERIVATION_DEPTH),
-                    Some(&effective_tomb),
                 )
             };
 
-            if rel_base_dense.is_empty() && !has_dead_rel {
+            if per_shard_rel.iter().all(Vec::is_empty) && !has_dead_rel {
                 if self.delta_store.is_empty() {
                     None
                 } else {
@@ -1863,30 +2970,33 @@ impl OverlayEngine {
                     Some(Bpack::from_bytes(bytes)?)
                 }
             } else {
-                let bit_to_pack: HashMap<u8, String> =
-                    base_arc.facet_names().iter().cloned().collect();
                 let fallback_day = today_day();
                 let mut by_pack_day: BTreeMap<(String, Day), Vec<RawFact>> = BTreeMap::new();
 
-                for &d in &rel_base_dense {
-                    let Some(meta) = base_arc.fact_meta_v2(d) else {
-                        continue;
-                    };
-                    let toks = base_arc.fact_tokens(d);
-                    let text = tokenizer.decode(&toks);
-                    let title = base_arc.fact_title(d).map(str::to_string);
-                    let pack = base_arc
-                        .fact_pack_name(d)
-                        .map(str::to_string)
-                        .unwrap_or_else(|| first_pack_name(meta.facet_mask, &bit_to_pack));
-                    let rec_day = base_arc.fact_recorded_day(d).unwrap_or(fallback_day);
-                    let span = base_arc.fact_span(d).unwrap_or((0, text.len()));
-                    by_pack_day.entry((pack, rec_day)).or_default().push(RawFact {
-                        source_span: span,
-                        statement: text,
-                        aliases: Vec::new(),
-                        title,
-                    });
+                for (s_idx, dense_list) in per_shard_rel.iter().enumerate() {
+                    let bp = &shard_snaps[s_idx].0;
+                    let bit_to_pack: HashMap<u8, String> =
+                        bp.facet_names().iter().cloned().collect();
+                    for &d in dense_list {
+                        let Some(meta) = bp.fact_meta_v2(d) else {
+                            continue;
+                        };
+                        let toks = bp.fact_tokens(d);
+                        let text = tokenizer.decode(&toks);
+                        let title = bp.fact_title(d).map(str::to_string);
+                        let pack = bp
+                            .fact_pack_name(d)
+                            .map(str::to_string)
+                            .unwrap_or_else(|| first_pack_name(meta.facet_mask, &bit_to_pack));
+                        let rec_day = bp.fact_recorded_day(d).unwrap_or(fallback_day);
+                        let span = bp.fact_span(d).unwrap_or((0, text.len()));
+                        by_pack_day.entry((pack, rec_day)).or_default().push(RawFact {
+                            source_span: span,
+                            statement: text,
+                            aliases: Vec::new(),
+                            title,
+                        });
+                    }
                 }
 
                 for f in self.delta_store.active_facts() {
@@ -1908,7 +3018,14 @@ impl OverlayEngine {
                 let mut rel_store = Store::new();
                 let mut rel_index = Index::new();
                 for ((pack, rec_day), raws) in &by_pack_day {
-                    ingest_raw_facts(&mut rel_store, &mut rel_index, tokenizer, raws, pack, *rec_day);
+                    ingest_raw_facts(
+                        &mut rel_store,
+                        &mut rel_index,
+                        tokenizer,
+                        raws,
+                        pack,
+                        *rec_day,
+                    );
                 }
 
                 let mut delta_merge_store = Store::new();
@@ -1938,12 +3055,13 @@ impl OverlayEngine {
             }
         };
 
-        Ok((base_arc, effective_tomb, delta_bpack, opts, frozen_delta_ids))
+        Ok((shard_snaps, delta_bpack, opts, frozen_delta_ids))
     }
 
-    /// Compact `base` (excluding tombstoned facts) + `delta_store` into a new
-    /// `.bpack` v2 file at `out_path` via zero-retokenize K-way binary merge,
-    /// then swap `self.base` to the compacted `mmap` and clear the delta & tombstone layers.
+    /// Major `L2` consolidation: merges all `.bpack` shards (excluding tombstoned facts) +
+    /// `delta_store` into `out_path` via zero-retokenize K-way binary merge, automatically
+    /// splitting into size-capped `<= lsm_config.max_shard_facts` `.bpack` v2 partitions +
+    /// `.bmanifest` when surviving facts exceed `max_shard_facts`.
     pub fn compact_to_path<T: Tokenizer>(
         &mut self,
         tokenizer: &T,
@@ -1959,43 +3077,112 @@ impl OverlayEngine {
         tokenizer: &T,
         out_path: &Path,
     ) -> io::Result<OverlayStats> {
-        let (base_arc, effective_tomb, delta_bpack, opts, _) =
+        let (shard_snaps, delta_bpack, opts, _) =
             self.prepare_zero_retokenize_compaction(tokenizer)?;
 
-        let tmp_bpack = PathBuf::from(format!(
-            "{}.compact.{}.tmp",
-            out_path.display(),
-            std::process::id()
-        ));
-        match delta_bpack.as_ref() {
-            Some(dbp) => {
-                merge_bpacks_with_tokenizer(
-                    &[(&base_arc, Some(&effective_tomb)), (dbp, None)],
-                    &tmp_bpack,
-                    Some(tokenizer),
-                    &opts,
-                )?;
-            }
-            None => {
-                merge_bpacks_with_tokenizer(
-                    &[(&base_arc, Some(&effective_tomb))],
-                    &tmp_bpack,
-                    Some(tokenizer),
-                    &opts,
-                )?;
-            }
+        let mut inputs: Vec<(&Bpack, Option<&Tombstone>)> = shard_snaps
+            .iter()
+            .map(|(bp, tb)| (bp.as_ref(), Some(tb)))
+            .collect();
+        if let Some(ref dbp) = delta_bpack {
+            inputs.push((dbp, None));
         }
-        std::fs::rename(&tmp_bpack, out_path)?;
 
-        // Swap to compacted mmap base and clear delta + tombstone, while durably
-        // checkpointing any episodic memory turns into the rotated WAL.
-        self.base = std::sync::Arc::new(Bpack::open(out_path)?);
-        self.bpack_path = Some(out_path.to_path_buf());
-        self.phonetic_index = std::sync::OnceLock::new();
-        self.tombstone = Tombstone::new(self.base.num_facts());
-        if let Some(p) = &self.tombstone_path {
-            self.tombstone.save_to_path(p)?;
+        let partitions = merge_bpacks_partitioned_with_tokenizer(
+            &inputs,
+            self.lsm_config.max_shard_facts,
+            Some(tokenizer),
+            &opts,
+        )?;
+
+        let same_anchor = self.bpack_path.as_deref() == Some(out_path);
+        let mut retired_files: Vec<PathBuf> = Vec::new();
+        if same_anchor {
+            for sh in self.shards.iter().skip(1) {
+                if let Some(ref sp) = sh.bpack_path {
+                    retired_files.push(sp.clone());
+                }
+                if let Some(ref tp) = sh.tombstone_path {
+                    if self.tombstone_path.as_deref() != Some(tp.as_path()) {
+                        retired_files.push(tp.clone());
+                    }
+                }
+            }
         }
+        let target_mpath = manifest_path_for(out_path);
+        if target_mpath.exists() {
+            if let Ok(old_m) = Bmanifest::load_from_path(&target_mpath) {
+                let tdir = anchor_parent_dir(out_path);
+                for e in old_m.entries.iter().skip(1) {
+                    retired_files.push(tdir.join(&e.bpack_rel));
+                    if !e.btomb_rel.is_empty() {
+                        retired_files.push(tdir.join(&e.btomb_rel));
+                    }
+                }
+            }
+        }
+
+        let dir = anchor_parent_dir(out_path);
+        let mut new_shards = Vec::with_capacity(partitions.len());
+        let mut keep_paths: HashSet<PathBuf> = HashSet::new();
+        keep_paths.insert(out_path.to_path_buf());
+        if let Some(ref tp) = self.tombstone_path {
+            keep_paths.insert(tp.clone());
+        }
+
+        for (p_idx, part_bytes) in partitions.into_iter().enumerate() {
+            if p_idx == 0 {
+                write_bytes_atomic(out_path, &part_bytes, "compact")?;
+                let bp = std::sync::Arc::new(Bpack::open(out_path)?);
+                let nf = bp.num_facts();
+                let tomb = Tombstone::new(nf);
+                if let Some(ref p) = self.tombstone_path {
+                    tomb.save_to_path(p)?;
+                }
+                new_shards.push(OverlayShard {
+                    shard_id: 0,
+                    level: 2,
+                    bpack: bp,
+                    bpack_path: Some(out_path.to_path_buf()),
+                    tombstone: tomb,
+                    tombstone_path: self.tombstone_path.clone(),
+                    last_bpack_sig: None,
+                    last_tomb_sig: None,
+                    phonetic_index: std::sync::OnceLock::new(),
+                });
+            } else {
+                let sid = self.next_shard_id;
+                self.next_shard_id = self.next_shard_id.saturating_add(1);
+                let s_bp = dir.join(shard_bpack_rel(out_path, sid)?);
+                let s_tp = dir.join(shard_btomb_rel(out_path, sid)?);
+                write_bytes_atomic(&s_bp, &part_bytes, "compact")?;
+                keep_paths.insert(s_bp.clone());
+                keep_paths.insert(s_tp.clone());
+                let bp = std::sync::Arc::new(Bpack::open(&s_bp)?);
+                let nf = bp.num_facts();
+                new_shards.push(OverlayShard {
+                    shard_id: sid,
+                    level: 2,
+                    bpack: bp,
+                    bpack_path: Some(s_bp),
+                    tombstone: Tombstone::new(nf),
+                    tombstone_path: Some(s_tp),
+                    last_bpack_sig: None,
+                    last_tomb_sig: None,
+                    phonetic_index: std::sync::OnceLock::new(),
+                });
+            }
+        }
+
+        self.shards = new_shards;
+        self.bpack_path = Some(out_path.to_path_buf());
+        self.persist_manifest_locked(out_path)?;
+        for rf in retired_files {
+            if !keep_paths.contains(&rf) {
+                let _ = std::fs::remove_file(rf);
+            }
+        }
+
         self.delta_store = Store::new();
         self.delta_index = Index::new();
         self.delta_facets.clear();
@@ -2008,7 +3195,6 @@ impl OverlayEngine {
         Ok(self.stats())
     }
 }
-
 fn contains_subseq(haystack: &[TokenId], needle: &[TokenId]) -> bool {
     if needle.is_empty() || needle.len() > haystack.len() {
         return false;
@@ -2207,11 +3393,9 @@ impl OverlayEngine {
         self.pending_compaction.is_some()
     }
 
-    /// Snapshot live base + current delta facts and launch a background `std::thread`
-    /// that writes the compacted `.bpack` to a temporary file and atomically renames
-    /// it to `out_path`. Foreground `upsert` and `search` continue unblocked; any
-    /// new delta facts written while compaction runs are preserved on swap.
-    /// Returns `Ok(false)` if a compaction is already in flight.
+    /// Snapshot all live `.bpack` shards + current delta facts in $O(S)$ and launch a background
+    /// `std::thread` that merges and atomically writes the consolidated `.bpack` (or partitioned
+    /// `.bpack` v2 shards + `.bmanifest`) at `out_path`.
     pub fn start_async_compaction<T: Tokenizer + Send + Sync + 'static>(
         &mut self,
         tokenizer: std::sync::Arc<T>,
@@ -2221,49 +3405,120 @@ impl OverlayEngine {
             return Ok(false);
         }
 
-        let (base_arc, effective_tomb, delta_bpack, opts, frozen_delta_ids) =
+        let (shard_snaps, delta_bpack, opts, frozen_delta_ids) =
             self.prepare_zero_retokenize_compaction(tokenizer.as_ref())?;
+        let max_shard_facts = self.lsm_config.max_shard_facts;
+        let mut next_sid = self.next_shard_id;
+        let next_gen = self.manifest_generation.saturating_add(1);
+        let primary_tp = self.tombstone_path.clone();
 
-        let handle = std::thread::spawn(move || -> io::Result<PathBuf> {
-            let tmp_path = PathBuf::from(format!(
-                "{}.async.{}.tmp",
-                out_path.display(),
-                std::process::id()
-            ));
-            match delta_bpack.as_ref() {
-                Some(dbp) => {
-                    merge_bpacks_with_tokenizer(
-                        &[(&base_arc, Some(&effective_tomb)), (dbp, None)],
-                        &tmp_path,
-                        Some(tokenizer.as_ref()),
-                        &opts,
-                    )?;
+        let mut retired_shard_files = Vec::new();
+        if self.bpack_path.as_deref() == Some(out_path.as_path()) {
+            for sh in self.shards.iter().skip(1) {
+                if let Some(ref sp) = sh.bpack_path {
+                    retired_shard_files.push(sp.clone());
                 }
-                None => {
-                    merge_bpacks_with_tokenizer(
-                        &[(&base_arc, Some(&effective_tomb))],
-                        &tmp_path,
-                        Some(tokenizer.as_ref()),
-                        &opts,
-                    )?;
+                if let Some(ref tp) = sh.tombstone_path {
+                    if self.tombstone_path.as_deref() != Some(tp.as_path()) {
+                        retired_shard_files.push(tp.clone());
+                    }
                 }
             }
-            std::fs::rename(&tmp_path, &out_path)?;
-            Ok(out_path)
+        }
+
+        let handle = std::thread::spawn(move || -> io::Result<AsyncCompactionOutput> {
+            let mut inputs: Vec<(&Bpack, Option<&Tombstone>)> = shard_snaps
+                .iter()
+                .map(|(bp, tb)| (bp.as_ref(), Some(tb)))
+                .collect();
+            if let Some(ref dbp) = delta_bpack {
+                inputs.push((dbp, None));
+            }
+            let partitions = merge_bpacks_partitioned_with_tokenizer(
+                &inputs,
+                max_shard_facts,
+                Some(tokenizer.as_ref()),
+                &opts,
+            )?;
+
+            let dir = anchor_parent_dir(&out_path);
+            let mut extra_shards = Vec::new();
+            let mut entries = Vec::with_capacity(partitions.len());
+
+            for (p_idx, part_bytes) in partitions.into_iter().enumerate() {
+                if p_idx == 0 {
+                    write_bytes_atomic(&out_path, &part_bytes, "async")?;
+                    let anchor_rel = out_path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .ok_or_else(|| {
+                            io::Error::new(io::ErrorKind::InvalidInput, "invalid out_path filename")
+                        })?
+                        .to_string();
+                    let btomb_rel = primary_tp
+                        .as_deref()
+                        .filter(|tp| anchor_parent_dir(tp) == dir)
+                        .and_then(|tp| tp.file_name())
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("")
+                        .to_string();
+                    entries.push(BmanifestEntry {
+                        shard_id: 0,
+                        level: 2,
+                        bpack_rel: anchor_rel,
+                        btomb_rel,
+                    });
+                } else {
+                    let sid = next_sid;
+                    next_sid = next_sid.saturating_add(1);
+                    let bpack_rel = shard_bpack_rel(&out_path, sid)?;
+                    let btomb_rel = shard_btomb_rel(&out_path, sid)?;
+                    let s_bp = dir.join(&bpack_rel);
+                    let s_tp = dir.join(&btomb_rel);
+                    write_bytes_atomic(&s_bp, &part_bytes, "async")?;
+                    entries.push(BmanifestEntry {
+                        shard_id: sid,
+                        level: 2,
+                        bpack_rel,
+                        btomb_rel,
+                    });
+                    extra_shards.push((sid, s_bp, s_tp));
+                }
+            }
+
+            let manifest_written = if entries.len() > 1 {
+                let m = Bmanifest {
+                    generation: next_gen,
+                    next_shard_id: next_sid,
+                    entries,
+                };
+                m.save_atomic(&manifest_path_for(&out_path))?;
+                true
+            } else {
+                false
+            };
+
+            Ok(AsyncCompactionOutput {
+                anchor_path: out_path,
+                extra_shards,
+                manifest_written,
+                manifest_generation: next_gen,
+                next_shard_id: next_sid,
+            })
         });
 
         self.pending_compaction = Some(PendingCompaction {
             handle,
             frozen_delta_ids,
             concurrent_tombstones: Vec::new(),
+            retired_shard_files,
         });
         Ok(true)
     }
 
     /// Non-blocking poll: if the background compaction thread has finished,
-    /// atomically swaps `self.base` to the new `.bpack`, resets tombstones,
-    /// drops only the frozen delta IDs (preserving concurrent writes), and
-    /// returns `Ok(Some(stats))`.
+    /// atomically swaps `self.shards`, resets tombstones, drops only the frozen delta IDs
+    /// (preserving concurrent writes), and returns `Ok(Some(stats))`.
     pub fn poll_compaction(&mut self) -> io::Result<Option<OverlayStats>> {
         let ready = self
             .pending_compaction
@@ -2287,18 +3542,56 @@ impl OverlayEngine {
         let Some(pending) = self.pending_compaction.take() else {
             return Ok(None);
         };
-        let out_path = pending.handle.join().map_err(|_| {
-            io::Error::new(io::ErrorKind::Other, "background compaction thread panicked")
+        let out = pending.handle.join().map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::Other,
+                "background compaction thread panicked",
+            )
         })??;
 
-        let new_base = Bpack::open(&out_path)?;
-        let new_tomb = Tombstone::new(new_base.num_facts());
-        self.base = std::sync::Arc::new(new_base);
-        self.phonetic_index = std::sync::OnceLock::new();
-        self.tombstone = new_tomb;
+        let mut new_shards = Vec::with_capacity(1 + out.extra_shards.len());
+        let mut keep_paths: HashSet<PathBuf> = HashSet::new();
+        keep_paths.insert(out.anchor_path.clone());
+        if let Some(ref tp) = self.tombstone_path {
+            keep_paths.insert(tp.clone());
+        }
+
+        let new_base = std::sync::Arc::new(Bpack::open(&out.anchor_path)?);
+        let n0 = new_base.num_facts();
+        new_shards.push(OverlayShard {
+            shard_id: 0,
+            level: 2,
+            bpack: new_base,
+            bpack_path: Some(out.anchor_path.clone()),
+            tombstone: Tombstone::new(n0),
+            tombstone_path: self.tombstone_path.clone(),
+            last_bpack_sig: None,
+            last_tomb_sig: None,
+            phonetic_index: std::sync::OnceLock::new(),
+        });
+        for (sid, s_bp, s_tp) in out.extra_shards {
+            keep_paths.insert(s_bp.clone());
+            keep_paths.insert(s_tp.clone());
+            let bp = std::sync::Arc::new(Bpack::open(&s_bp)?);
+            let nf = bp.num_facts();
+            new_shards.push(OverlayShard {
+                shard_id: sid,
+                level: 2,
+                bpack: bp,
+                bpack_path: Some(s_bp),
+                tombstone: Tombstone::new(nf),
+                tombstone_path: Some(s_tp),
+                last_bpack_sig: None,
+                last_tomb_sig: None,
+                phonetic_index: std::sync::OnceLock::new(),
+            });
+        }
+
         for fid in &pending.concurrent_tombstones {
-            if let Some(dense_id) = self.find_base_dense_id(*fid) {
-                self.tombstone.mark_dead(dense_id);
+            for sh in &mut new_shards {
+                if let Some(dense_id) = find_bpack_dense_id(&sh.bpack, *fid) {
+                    sh.tombstone.mark_dead(dense_id);
+                }
             }
         }
 
@@ -2320,14 +3613,34 @@ impl OverlayEngine {
         self.delta_facets = surviving_facets;
 
         for entry in &mut self.delta_upsert_log {
-            entry.ids.retain(|id| !pending.frozen_delta_ids.contains(id));
+            entry
+                .ids
+                .retain(|id| !pending.frozen_delta_ids.contains(id));
         }
         self.delta_upsert_log.retain(|e| !e.ids.is_empty());
 
         let _lock = StoreLockGuard::acquire(self.lock_anchor_path().as_deref())?;
-        self.bpack_path = Some(out_path);
-        if let Some(ref tp) = self.tombstone_path {
-            self.tombstone.save_to_path(tp)?;
+        let mpath = manifest_path_for(&out.anchor_path);
+        if !out.manifest_written && mpath.exists() {
+            let _ = std::fs::remove_file(&mpath);
+        }
+        self.shards = new_shards;
+        self.bpack_path = Some(out.anchor_path);
+        self.manifest_path = Some(mpath);
+        self.manifest_generation = out.manifest_generation;
+        self.next_shard_id = out.next_shard_id;
+
+        for sh in &self.shards {
+            if let Some(ref tp) = sh.tombstone_path {
+                if sh.tombstone.dead_count() > 0 || tp.exists() {
+                    sh.tombstone.save_to_path(tp)?;
+                }
+            }
+        }
+        for rf in pending.retired_shard_files {
+            if !keep_paths.contains(&rf) {
+                let _ = std::fs::remove_file(rf);
+            }
         }
         if let Some(ref wp) = self.wal_path {
             checkpoint_wal(wp, &self.memory_turn_log, &self.delta_upsert_log)?;
@@ -2346,11 +3659,8 @@ impl OverlayEngine {
     pub fn pin_session_anchor(&mut self, session_id: &str, fact_id: FactId) -> bool {
         let toks = if let Some(f) = self.delta_store.get(fact_id) {
             f.block.tokens.clone()
-        } else if let Some(d) = self.find_base_dense_id(fact_id) {
-            if self.tombstone.is_dead(d) {
-                return false;
-            }
-            self.base.fact_tokens(d)
+        } else if let Some((s_idx, d)) = self.find_shard_location(fact_id) {
+            self.shards[s_idx].bpack.fact_tokens(d)
         } else {
             return false;
         };
@@ -2367,7 +3677,6 @@ impl OverlayEngine {
         }
         false
     }
-
     /// Execute one stateful session turn combining:
     /// - **L2 Monotonic Append-Only Resident KV Prefix** (never drops active anchors across topic switches),
     /// - **L1 Unlabeled Epistemic World-State Premise & `U4` Known-Unknown Boundary** (zero meta-tags,

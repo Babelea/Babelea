@@ -61,6 +61,9 @@ const TAG_RELATION_CSR: u32 = 10;
 const TAG_STRING_POOL: u32 = 11;
 const TAG_FACET_TABLE: u32 = 12;
 const TAG_PHONETIC_INDEX: u32 = 13;
+const TAG_SHARD_BLOOM: u32 = 14;
+const SHARD_BLOOM_BYTES: usize = 8192; // 65,536-bit 2-hash shard Bloom filter
+const MAX_KIND_WEIGHT_F32: f32 = 1.25;
 
 /// Bit flags packed into `FactMeta::kind_flags` / `FactMetaV2::kind_flags`.
 pub const FLAG_KIND_MASK: u16 = 0b11;
@@ -325,6 +328,83 @@ pub struct BpackHit {
     pub dense_id: u32,
     pub fact_id: FactId,
     pub score: f64,
+}
+
+/// One search hit from [`search_multi_shard_block_max_wand`] or [`search_multi_shard_phonetic_cross_script`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MultiShardHit {
+    pub shard_idx: usize,
+    pub dense_id: u32,
+    pub fact_id: FactId,
+    pub score: f64,
+}
+
+/// Diagnostics returned by [`search_multi_shard_block_max_wand`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MultiShardSearchStats {
+    pub stats: SearchStats,
+    pub shards_bloom_pruned: usize,
+    pub shards_theta_pruned: usize,
+    pub shards_evaluated: usize,
+}
+
+#[inline]
+fn shard_bloom_hashes(domain: u8, key: u64) -> (usize, usize) {
+    let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
+    h1 ^= domain as u64;
+    h1 = h1.wrapping_mul(0x0000_0100_0000_01b3);
+    for &b in &key.to_le_bytes() {
+        h1 ^= b as u64;
+        h1 = h1.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let h2 = h1.rotate_right(17).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    ((h1 & 0xffff) as usize, (h2 & 0xffff) as usize)
+}
+
+#[inline]
+fn shard_bloom_insert(bloom: &mut [u8], domain: u8, key: u64) {
+    let (b1, b2) = shard_bloom_hashes(domain, key);
+    bloom[b1 >> 3] |= 1u8 << (b1 & 7);
+    bloom[b2 >> 3] |= 1u8 << (b2 & 7);
+}
+
+#[inline]
+fn shard_bloom_test(bloom: &[u8], domain: u8, key: u64) -> bool {
+    if bloom.len() < SHARD_BLOOM_BYTES {
+        return true;
+    }
+    let (b1, b2) = shard_bloom_hashes(domain, key);
+    ((bloom[b1 >> 3] >> (b1 & 7)) & 1) != 0 && ((bloom[b2 >> 3] >> (b2 & 7)) & 1) != 0
+}
+
+fn build_shard_bloom_from_maps(
+    tok_keys: impl Iterator<Item = u64>,
+    kata_skels: impl Iterator<Item = impl AsRef<str>>,
+    ascii_skels: impl Iterator<Item = impl AsRef<str>>,
+) -> Vec<u8> {
+    let mut bloom = vec![0u8; SHARD_BLOOM_BYTES];
+    for tk in tok_keys {
+        shard_bloom_insert(&mut bloom, 1, tk);
+    }
+    for sk in kata_skels {
+        let sb = sk.as_ref().as_bytes();
+        if sb.len() >= 2 {
+            let pre2 = u16::from_le_bytes([sb[0], sb[1]]) as u64;
+            let suf2 = (u16::from_le_bytes([sb[sb.len() - 2], sb[sb.len() - 1]]) as u64) | 0x1_0000;
+            shard_bloom_insert(&mut bloom, 2, pre2);
+            shard_bloom_insert(&mut bloom, 2, suf2);
+        }
+    }
+    for sk in ascii_skels {
+        let sb = sk.as_ref().as_bytes();
+        if sb.len() >= 2 {
+            let pre2 = u16::from_le_bytes([sb[0], sb[1]]) as u64;
+            let suf2 = (u16::from_le_bytes([sb[sb.len() - 2], sb[sb.len() - 1]]) as u64) | 0x1_0000;
+            shard_bloom_insert(&mut bloom, 3, pre2);
+            shard_bloom_insert(&mut bloom, 3, suf2);
+        }
+    }
+    bloom
 }
 
 /// Sidecar `.btomb` tombstone bitmap for non-destructive patch removal
@@ -1595,10 +1675,16 @@ fn compile_to_bytes_with_version<T: Tokenizer>(
         (TAG_FACET_TABLE, facet_table),
     ];
     if is_v2 {
+        let shard_bloom = build_shard_bloom_from_maps(
+            tok_postings.keys().copied(),
+            kata_phon_map.keys(),
+            ascii_phon_map.keys(),
+        );
         sections_data.push((
             TAG_PHONETIC_INDEX,
             encode_phonetic_section(&kata_phon_map, &ascii_phon_map),
         ));
+        sections_data.push((TAG_SHARD_BLOOM, shard_bloom));
     }
 
     let num_sections = sections_data.len() as u32;
@@ -1870,6 +1956,60 @@ impl Bpack {
     #[inline]
     pub fn has_phonetic_index(&self) -> bool {
         self.sections.contains_key(&TAG_PHONETIC_INDEX)
+    }
+
+    #[inline]
+    pub fn has_shard_bloom(&self) -> bool {
+        self.section_slice(TAG_SHARD_BLOOM).len() >= SHARD_BLOOM_BYTES
+    }
+
+    /// $O(1)$ zero-false-negative check whether `token` may exist in this shard's `TokenDict`.
+    #[inline]
+    pub fn bloom_contains_token(&self, token: TokenId) -> bool {
+        shard_bloom_test(self.section_slice(TAG_SHARD_BLOOM), 1, token as u64)
+    }
+
+    /// $O(|Q|)$ check whether at least one token in `query_tokens` may exist in this shard.
+    #[inline]
+    pub fn bloom_might_match_tokens(&self, query_tokens: &[TokenId]) -> bool {
+        if self.header.num_facts == 0 {
+            return false;
+        }
+        let bloom = self.section_slice(TAG_SHARD_BLOOM);
+        if bloom.len() < SHARD_BLOOM_BYTES {
+            return true;
+        }
+        query_tokens
+            .iter()
+            .any(|&t| shard_bloom_test(bloom, 1, t as u64))
+    }
+
+    /// $O(|Q|)$ zero-false-negative check whether any cross-script phonetic skeleton in `q_phon`
+    /// shares a 2-char prefix or suffix bucket in this shard.
+    #[inline]
+    pub fn bloom_might_match_phonetics(&self, q_phon: &[PhoneticToken]) -> bool {
+        if self.header.num_facts == 0 || q_phon.is_empty() {
+            return false;
+        }
+        let bloom = self.section_slice(TAG_SHARD_BLOOM);
+        if bloom.len() < SHARD_BLOOM_BYTES {
+            return true;
+        }
+        for qt in q_phon {
+            let qb = qt.skeleton.as_bytes();
+            if qb.len() < 2 {
+                continue;
+            }
+            let target_domain = if qt.is_katakana { 3 } else { 2 };
+            let pre2 = u16::from_le_bytes([qb[0], qb[1]]) as u64;
+            let suf2 = (u16::from_le_bytes([qb[qb.len() - 2], qb[qb.len() - 1]]) as u64) | 0x1_0000;
+            if shard_bloom_test(bloom, target_domain, pre2)
+                || shard_bloom_test(bloom, target_domain, suf2)
+            {
+                return true;
+            }
+        }
+        false
     }
 
     pub fn phonetic_has_katakana(&self) -> bool {
@@ -2229,6 +2369,14 @@ impl Bpack {
     }
 
     /// Surprisal `-log2(df / N)` for a token directly from `TokenDict`.
+    pub fn token_df(&self, token: TokenId) -> u32 {
+        if !self.bloom_contains_token(token) {
+            return 0;
+        }
+        self.lookup_dict(TAG_TOKEN_DICT, token as u64)
+            .map_or(0, |e| e.df)
+    }
+
     pub fn token_surprisal(&self, token: TokenId) -> f64 {
         if self.header.doc_count == 0 {
             return 0.0;
@@ -2434,7 +2582,24 @@ impl Bpack {
         tombstone: Option<&Tombstone>,
         top_k: usize,
     ) -> Vec<BpackHit> {
-        if q_phon.is_empty() || top_k == 0 {
+        self.search_phonetic_cross_script_with_doc_count(
+            q_phon,
+            facet_filter,
+            tombstone,
+            top_k,
+            self.header.num_facts as u64,
+        )
+    }
+
+    pub(crate) fn search_phonetic_cross_script_with_doc_count(
+        &self,
+        q_phon: &[PhoneticToken],
+        facet_filter: Option<u64>,
+        tombstone: Option<&Tombstone>,
+        top_k: usize,
+        corpus_docs: u64,
+    ) -> Vec<BpackHit> {
+        if q_phon.is_empty() || top_k == 0 || !self.bloom_might_match_phonetics(q_phon) {
             return Vec::new();
         }
         let sec = self.section_slice(TAG_PHONETIC_INDEX);
@@ -2463,7 +2628,7 @@ impl Bpack {
             return Vec::new();
         };
 
-        let num_docs = (self.header.num_facts.max(2)) as f64;
+        let num_docs = (corpus_docs.max(self.header.num_facts as u64).max(2)) as f64;
         let mut scores: HashMap<u32, f64> = HashMap::new();
         let mut cand_sids: Vec<u32> = Vec::new();
 
@@ -2595,6 +2760,9 @@ impl Bpack {
         let post_sec = self.section_slice(TAG_TOKEN_POSTINGS);
         let mut cursors: Vec<BlockCursor<'_>> = Vec::new();
         for tok in uniq {
+            if !self.bloom_contains_token(tok) {
+                continue;
+            }
             if let Some(entry) = self.lookup_dict(TAG_TOKEN_DICT, tok as u64) {
                 let Some(start) = usize::try_from(entry.offset).ok() else {
                     continue;
@@ -2840,6 +3008,8 @@ struct BlockCursor<'a> {
     num_blocks: usize,
     block_idx: usize,
     block_offset: usize,
+    score_scale: f32,
+    zero_surp_block_ub: f32,
     global_max: f32,
     surprisal: f64,
     decoded_block_idx: Option<usize>,
@@ -2860,12 +3030,31 @@ impl<'a> BlockCursor<'a> {
         surprisal: f64,
         separated_skip: bool,
     ) -> Self {
+        Self::new_scaled(data, num_blocks, total_df, global_max, surprisal, 1.0, 0.0, separated_skip)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn new_scaled(
+        data: &'a [u8],
+        num_blocks: usize,
+        total_df: usize,
+        raw_global_max: f32,
+        surprisal: f64,
+        score_scale: f32,
+        zero_surp_block_ub: f32,
+        separated_skip: bool,
+    ) -> Self {
         let skip_table_bytes = if separated_skip {
             num_blocks.saturating_mul(12)
         } else {
             0
         };
         let valid = num_blocks > 0 && (!separated_skip || skip_table_bytes <= data.len());
+        let global_max = if zero_surp_block_ub > 0.0 {
+            zero_surp_block_ub
+        } else {
+            raw_global_max * score_scale
+        };
         let mut c = Self {
             data,
             separated_skip,
@@ -2874,6 +3063,8 @@ impl<'a> BlockCursor<'a> {
             num_blocks,
             block_idx: 0,
             block_offset: 0,
+            score_scale,
+            zero_surp_block_ub,
             global_max,
             surprisal,
             decoded_block_idx: None,
@@ -2907,8 +3098,17 @@ impl<'a> BlockCursor<'a> {
     }
 
     #[inline]
+    fn scale_block_max(&self, raw: f32) -> f32 {
+        if self.zero_surp_block_ub > 0.0 {
+            self.zero_surp_block_ub
+        } else {
+            raw * self.score_scale
+        }
+    }
+
+    #[inline]
     fn v2_skip_max_score(&self, idx: usize) -> f32 {
-        f32::from_bits(read_u32_le(self.data, idx * 12 + 4))
+        self.scale_block_max(f32::from_bits(read_u32_le(self.data, idx * 12 + 4)))
     }
 
     #[inline]
@@ -2978,7 +3178,7 @@ impl<'a> BlockCursor<'a> {
             }
             let off = self.block_offset;
             self.cur_block_last = read_u32_le(self.data, off);
-            self.cur_block_max = f32::from_bits(read_u32_le(self.data, off + 4));
+            self.cur_block_max = self.scale_block_max(f32::from_bits(read_u32_le(self.data, off + 4)));
             let payload_len = read_u16_le(self.data, off + 10) as usize;
             self.cur_block_next_off = off + 12 + payload_len;
         }
@@ -3062,7 +3262,7 @@ impl<'a> BlockCursor<'a> {
         let mut off = self.block_offset;
         while b_idx < self.num_blocks && off + 12 <= self.data.len() {
             let last_doc = read_u32_le(self.data, off);
-            let b_max = f32::from_bits(read_u32_le(self.data, off + 4));
+            let b_max = self.scale_block_max(f32::from_bits(read_u32_le(self.data, off + 4)));
             let payload_len = read_u16_le(self.data, off + 10) as usize;
             if last_doc >= target_doc {
                 return Some((b_max, last_doc));
@@ -3876,6 +4076,12 @@ fn merge_bpacks_core(
         list.dedup();
     }
     let phonetic_sec = encode_phonetic_section(&kata_phon_map, &ascii_phon_map);
+    let merged_tok_keys = (0..(tok_dict.len() / 40)).map(|i| read_u64_le(&tok_dict, i * 40));
+    let shard_bloom = build_shard_bloom_from_maps(
+        merged_tok_keys,
+        kata_phon_map.keys(),
+        ascii_phon_map.keys(),
+    );
 
     // 6. Facet table & final `.bpack` v2 assembly.
     let mut facet_table = Vec::new();
@@ -3902,6 +4108,7 @@ fn merge_bpacks_core(
         (TAG_STRING_POOL, string_pool),
         (TAG_FACET_TABLE, facet_table),
         (TAG_PHONETIC_INDEX, phonetic_sec),
+        (TAG_SHARD_BLOOM, shard_bloom),
     ];
 
     let num_sections = sections_data.len() as u32;
@@ -4009,6 +4216,492 @@ pub fn merge_bpacks_with_tokenizer<T: Tokenizer>(
     let mut f = File::create(out_path)?;
     f.write_all(&bytes)?;
     Ok(bytes.len())
+}
+
+// ============================================================================
+// Phase 3: Shared-Theta Multi-Shard Block-Max WAND, Shard Bloom Pruning &
+//          Size-Capped Partitioned Binary Merge
+// ============================================================================
+
+#[derive(Clone, Copy, Debug)]
+struct MultiHeapHit {
+    shard_idx: usize,
+    dense_id: u32,
+    fact_id: FactId,
+    score: f64,
+}
+
+impl MultiHeapHit {
+    fn better_than(&self, other: &Self) -> bool {
+        match self
+            .score
+            .partial_cmp(&other.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+        {
+            std::cmp::Ordering::Greater => true,
+            std::cmp::Ordering::Less => false,
+            std::cmp::Ordering::Equal => self.fact_id < other.fact_id,
+        }
+    }
+}
+
+impl PartialEq for MultiHeapHit {
+    fn eq(&self, other: &Self) -> bool {
+        self.fact_id == other.fact_id && self.score.to_bits() == other.score.to_bits()
+    }
+}
+impl Eq for MultiHeapHit {}
+
+impl PartialOrd for MultiHeapHit {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for MultiHeapHit {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        other
+            .score
+            .partial_cmp(&self.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| self.fact_id.cmp(&other.fact_id))
+    }
+}
+
+/// Exact Top-K retrieval across multiple `.bpack` shards (`shards[0]` = oldest .. `shards[S - 1]` = newest)
+/// combining:
+/// 1. **Per-Shard 64-Kbit Bloom Pruning** (skipping cold shards in $O(|Q|)$ without dictionary `mmap` reads),
+/// 2. **Exact Unified Global IDF** (`global_doc_count` & summed `global_df`), and
+/// 3. **Shared-Theta Block-Max WAND** (carrying one monotonic Top-$K$ threshold `theta` from newest to oldest shards,
+///    skipping whole shards whose total upper bound `<= theta` and skipping blocks in $O(\log \Delta B)$).
+pub fn search_multi_shard_block_max_wand(
+    shards: &[(&Bpack, Option<&Tombstone>)],
+    query_tokens: &[TokenId],
+    facet_filter: Option<u64>,
+    top_k: usize,
+) -> (Vec<MultiShardHit>, MultiShardSearchStats) {
+    let mut mstats = MultiShardSearchStats::default();
+    if top_k == 0 || query_tokens.is_empty() || shards.is_empty() {
+        return (Vec::new(), mstats);
+    }
+
+    if shards.len() == 1 {
+        let (pack, tomb) = shards[0];
+        if !pack.bloom_might_match_tokens(query_tokens) {
+            if pack.num_facts() > 0 {
+                mstats.shards_bloom_pruned = 1;
+            }
+            return (Vec::new(), mstats);
+        }
+        let (hits, st) = pack.search_block_max_wand(query_tokens, facet_filter, tomb, top_k);
+        mstats.stats = st;
+        if pack.num_facts() > 0 {
+            mstats.shards_evaluated = 1;
+        }
+        let out = hits
+            .into_iter()
+            .map(|h| MultiShardHit {
+                shard_idx: 0,
+                dense_id: h.dense_id,
+                fact_id: h.fact_id,
+                score: h.score,
+            })
+            .collect();
+        return (out, mstats);
+    }
+
+    let mut uniq: Vec<TokenId> = query_tokens.to_vec();
+    uniq.sort_unstable();
+    uniq.dedup();
+
+    let mut global_doc_count: u64 = 0;
+    for &(pack, tomb) in shards {
+        let dead = tomb.map_or(0u64, |t| t.dead_count() as u64);
+        global_doc_count = global_doc_count.saturating_add(pack.doc_count().saturating_sub(dead));
+    }
+    global_doc_count = global_doc_count.max(1);
+
+    let mut global_df = vec![0u64; uniq.len()];
+    let mut shard_entries: Vec<Vec<(usize, PostingDictEntryV2)>> =
+        Vec::with_capacity(shards.len());
+
+    for &(pack, _) in shards {
+        if pack.num_facts() == 0 {
+            shard_entries.push(Vec::new());
+            continue;
+        }
+        let mut matched_terms = Vec::new();
+        for (q_idx, &tok) in uniq.iter().enumerate() {
+            if !pack.bloom_contains_token(tok) {
+                continue;
+            }
+            if let Some(entry) = pack.lookup_dict(TAG_TOKEN_DICT, tok as u64) {
+                if entry.df > 0 && entry.num_blocks > 0 {
+                    global_df[q_idx] = global_df[q_idx].saturating_add(entry.df as u64);
+                    matched_terms.push((q_idx, entry));
+                }
+            }
+        }
+        if matched_terms.is_empty() {
+            mstats.shards_bloom_pruned += 1;
+        }
+        shard_entries.push(matched_terms);
+    }
+
+    let mut global_surprisal = vec![0.0f64; uniq.len()];
+    for (q_idx, &gdf) in global_df.iter().enumerate() {
+        if gdf > 0 {
+            let n_eff = global_doc_count.max(gdf);
+            global_surprisal[q_idx] = ((n_eff as f64) / (gdf as f64)).log2();
+        }
+    }
+
+    let mut heap: BinaryHeap<MultiHeapHit> = BinaryHeap::with_capacity(top_k + 1);
+    let mut theta: f64 = 0.0;
+    let mut seen_fact_ids: std::collections::HashSet<FactId> = std::collections::HashSet::new();
+
+    // Evaluate from newest shard (S - 1) down to oldest shard (0) so newer L1 shards
+    // win on FactId overlap and raise `theta` early before entering large L2 base shards.
+    for s_idx in (0..shards.len()).rev() {
+        let terms = &shard_entries[s_idx];
+        if terms.is_empty() {
+            continue;
+        }
+        let (pack, tombstone) = shards[s_idx];
+        let post_sec = pack.section_slice(TAG_TOKEN_POSTINGS);
+        let separated_skip = pack.has_separated_skip();
+        let shard_doc_n = pack.doc_count().max(1) as f64;
+
+        let mut cursors: Vec<BlockCursor<'_>> = Vec::with_capacity(terms.len());
+        let mut shard_ub_sum = 0.0f64;
+
+        for &(q_idx, ref entry) in terms {
+            let Some(start) = usize::try_from(entry.offset).ok() else {
+                continue;
+            };
+            let Some(blen) = usize::try_from(entry.byte_len).ok() else {
+                continue;
+            };
+            let Some(end) = start.checked_add(blen) else {
+                continue;
+            };
+            if end > post_sec.len() {
+                continue;
+            }
+            let g_surp = global_surprisal[q_idx];
+            let local_surp = (shard_doc_n / (entry.df.max(1) as f64)).log2() as f32;
+            let (scale, zero_ub) = if local_surp > 1e-6 {
+                ((g_surp as f32) / local_surp, 0.0f32)
+            } else {
+                (1.0f32, (g_surp as f32) * MAX_KIND_WEIGHT_F32)
+            };
+            let c = BlockCursor::new_scaled(
+                &post_sec[start..end],
+                entry.num_blocks as usize,
+                entry.df as usize,
+                entry.max_score(),
+                g_surp,
+                scale,
+                zero_ub,
+                separated_skip,
+            );
+            if c.has_doc() {
+                shard_ub_sum += c.global_max as f64;
+                cursors.push(c);
+            }
+        }
+
+        if cursors.is_empty() {
+            continue;
+        }
+        if heap.len() >= top_k && shard_ub_sum + 1e-6 < theta {
+            mstats.shards_theta_pruned += 1;
+            continue;
+        }
+        mstats.shards_evaluated += 1;
+
+        loop {
+            cursors.retain(|c| c.has_doc());
+            if cursors.is_empty() {
+                break;
+            }
+            cursors.sort_unstable_by_key(|c| c.cur_doc());
+
+            let mut ub_sum = 0.0f64;
+            let mut pivot_idx = None;
+            for (i, c) in cursors.iter().enumerate() {
+                ub_sum += c.global_max as f64;
+                if ub_sum > theta || heap.len() < top_k {
+                    pivot_idx = Some(i);
+                    break;
+                }
+            }
+            let Some(p_idx) = pivot_idx else {
+                break;
+            };
+            let pivot_doc = cursors[p_idx].cur_doc();
+
+            let mut p_end = p_idx;
+            while p_end + 1 < cursors.len() && cursors[p_end + 1].cur_doc() == pivot_doc {
+                p_end += 1;
+            }
+
+            let mut bm_sum = 0.0f64;
+            let mut min_block_end = u32::MAX;
+            for c in &mut cursors[..=p_end] {
+                if let Some((b_max, b_end)) = c.shallow_block_for(pivot_doc, &mut mstats.stats) {
+                    bm_sum += b_max as f64;
+                    if b_end < min_block_end {
+                        min_block_end = b_end;
+                    }
+                }
+            }
+
+            if heap.len() >= top_k && bm_sum + 1e-6 < theta {
+                let next_after_pivot = if p_end + 1 < cursors.len() {
+                    cursors[p_end + 1].cur_doc()
+                } else {
+                    u32::MAX
+                };
+                let next_target = min_block_end
+                    .saturating_add(1)
+                    .min(next_after_pivot)
+                    .max(pivot_doc.saturating_add(1));
+                let mut best_c = 0usize;
+                for i in 1..=p_end {
+                    if cursors[i].global_max > cursors[best_c].global_max {
+                        best_c = i;
+                    }
+                }
+                if cursors[best_c].cur_doc() < next_target {
+                    cursors[best_c].advance_to(next_target, &mut mstats.stats);
+                } else {
+                    cursors[best_c].advance_one(&mut mstats.stats);
+                }
+                continue;
+            }
+
+            if cursors[0].cur_doc() == pivot_doc {
+                let mut base_score = 0.0f64;
+                for c in &mut cursors[..=p_end] {
+                    if c.cur_doc() == pivot_doc {
+                        base_score += c.surprisal;
+                        c.advance_one(&mut mstats.stats);
+                    }
+                }
+
+                let dead = tombstone.map_or(false, |t| t.is_dead(pivot_doc));
+                if !dead {
+                    if let Some(meta) = pack.fact_meta_v2(pivot_doc) {
+                        let facet_ok = facet_filter
+                            .map_or(true, |mask| (meta.facet_mask & mask) != 0);
+                        if !meta.is_superseded()
+                            && facet_ok
+                            && seen_fact_ids.insert(meta.fact_id_hash)
+                        {
+                            mstats.stats.docs_scored += 1;
+                            let final_score = base_score * kind_weight(meta.kind());
+                            let candidate = MultiHeapHit {
+                                shard_idx: s_idx,
+                                dense_id: pivot_doc,
+                                fact_id: meta.fact_id_hash,
+                                score: final_score,
+                            };
+                            if heap.len() < top_k {
+                                heap.push(candidate);
+                                if heap.len() == top_k {
+                                    theta = heap.peek().unwrap().score;
+                                }
+                            } else if let Some(worst) = heap.peek() {
+                                if candidate.better_than(worst) {
+                                    heap.pop();
+                                    heap.push(candidate);
+                                    theta = heap.peek().unwrap().score;
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                for c in &mut cursors[..p_idx] {
+                    if c.cur_doc() < pivot_doc {
+                        c.advance_to(pivot_doc, &mut mstats.stats);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut results: Vec<MultiShardHit> = heap
+        .into_iter()
+        .map(|h| MultiShardHit {
+            shard_idx: h.shard_idx,
+            dense_id: h.dense_id,
+            fact_id: h.fact_id,
+            score: h.score,
+        })
+        .collect();
+    results.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.fact_id.cmp(&b.fact_id))
+    });
+    (results, mstats)
+}
+
+/// Multi-shard cross-script Katakana ↔ ASCII phonetic search with per-shard 64-Kbit Bloom pruning.
+pub fn search_multi_shard_phonetic_cross_script(
+    shards: &[(&Bpack, Option<&Tombstone>)],
+    q_phon: &[PhoneticToken],
+    facet_filter: Option<u64>,
+    top_k: usize,
+) -> Vec<MultiShardHit> {
+    if q_phon.is_empty() || top_k == 0 || shards.is_empty() {
+        return Vec::new();
+    }
+    let global_docs: u64 = shards
+        .iter()
+        .map(|(p, t)| {
+            let dead = t.map_or(0u64, |tb| tb.dead_count() as u64);
+            (p.num_facts() as u64).saturating_sub(dead)
+        })
+        .sum::<u64>()
+        .max(2);
+    let mut by_fid: HashMap<FactId, MultiShardHit> = HashMap::new();
+    for s_idx in (0..shards.len()).rev() {
+        let (pack, tomb) = shards[s_idx];
+        if !pack.bloom_might_match_phonetics(q_phon) {
+            continue;
+        }
+        for ph in pack.search_phonetic_cross_script_with_doc_count(
+            q_phon,
+            facet_filter,
+            tomb,
+            top_k,
+            global_docs,
+        ) {
+            by_fid.entry(ph.fact_id).or_insert(MultiShardHit {
+                shard_idx: s_idx,
+                dense_id: ph.dense_id,
+                fact_id: ph.fact_id,
+                score: ph.score,
+            });
+        }
+    }
+    let mut out: Vec<MultiShardHit> = by_fid.into_values().collect();
+    out.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.fact_id.cmp(&b.fact_id))
+    });
+    out.truncate(top_k);
+    out
+}
+
+/// Partitioned K-way zero-retokenize binary merge: when total surviving facts exceed
+/// `max_facts_per_shard`, splits the merged output into multiple size-capped `.bpack` v2 partitions
+/// (`<= max_facts_per_shard` each), lifting the single-file `u32` (`4.29B` fact) ceiling.
+pub fn merge_bpacks_partitioned_with_tokenizer<T: Tokenizer>(
+    inputs: &[(&Bpack, Option<&Tombstone>)],
+    max_facts_per_shard: u32,
+    tokenizer: Option<&T>,
+    opts: &BuildOptions,
+) -> io::Result<Vec<Vec<u8>>> {
+    let cap = max_facts_per_shard.max(1);
+    let total_upper: u64 = inputs
+        .iter()
+        .map(|(p, t)| {
+            let dead = t.map_or(0u64, |tb| tb.dead_count() as u64);
+            (p.num_facts() as u64).saturating_sub(dead)
+        })
+        .sum();
+    if total_upper <= cap as u64 {
+        return Ok(vec![merge_bpacks_to_bytes_with_tokenizer(
+            inputs, tokenizer, opts,
+        )?]);
+    }
+
+    // Deduplicate surviving `(shard_idx, dense_id)` winners in `fact_id_hash` order,
+    // then slice into `<= cap` partition tombstones and emit each partition via `merge_bpacks_to_bytes_with_tokenizer`.
+    let mut heap: BinaryHeap<FactMergeHead> = BinaryHeap::with_capacity(inputs.len());
+    for (s, &(pack, tomb)) in inputs.iter().enumerate() {
+        if let Some((d, meta)) = next_live_shard_fact(pack, tomb, 0) {
+            heap.push(FactMergeHead {
+                fact_id_hash: meta.fact_id_hash,
+                shard_idx: s,
+                dense_id: d,
+                meta,
+            });
+        }
+    }
+    let mut winners: Vec<(usize, u32)> = Vec::new();
+    while let Some(w) = heap.pop() {
+        if let Some((nd, nm)) =
+            next_live_shard_fact(inputs[w.shard_idx].0, inputs[w.shard_idx].1, w.dense_id + 1)
+        {
+            heap.push(FactMergeHead {
+                fact_id_hash: nm.fact_id_hash,
+                shard_idx: w.shard_idx,
+                dense_id: nd,
+                meta: nm,
+            });
+        }
+        while let Some(dup) = heap.peek().copied() {
+            if dup.fact_id_hash != w.fact_id_hash {
+                break;
+            }
+            heap.pop();
+            if let Some((nd, nm)) = next_live_shard_fact(
+                inputs[dup.shard_idx].0,
+                inputs[dup.shard_idx].1,
+                dup.dense_id + 1,
+            ) {
+                heap.push(FactMergeHead {
+                    fact_id_hash: nm.fact_id_hash,
+                    shard_idx: dup.shard_idx,
+                    dense_id: nd,
+                    meta: nm,
+                });
+            }
+        }
+        winners.push((w.shard_idx, w.dense_id));
+    }
+
+    if winners.len() <= cap as usize {
+        return Ok(vec![merge_bpacks_to_bytes_with_tokenizer(
+            inputs, tokenizer, opts,
+        )?]);
+    }
+
+    let mut partitions = Vec::new();
+    for chunk in winners.chunks(cap as usize) {
+        let mut part_tombs: Vec<Tombstone> = inputs
+            .iter()
+            .map(|(p, _)| {
+                let mut t = Tombstone::new(p.num_facts());
+                for d in 0..p.num_facts() {
+                    t.mark_dead(d);
+                }
+                t
+            })
+            .collect();
+        for &(s_idx, d_id) in chunk {
+            part_tombs[s_idx].revive(d_id);
+        }
+        let part_inputs: Vec<(&Bpack, Option<&Tombstone>)> = inputs
+            .iter()
+            .enumerate()
+            .map(|(s, &(p, _))| (p, Some(&part_tombs[s])))
+            .collect();
+        partitions.push(merge_bpacks_to_bytes_with_tokenizer(
+            &part_inputs,
+            tokenizer,
+            opts,
+        )?);
+    }
+    Ok(partitions)
 }
 
 // ============================================================================

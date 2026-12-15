@@ -1044,3 +1044,387 @@ fn phase2_mixed_v1_and_v2_streaming_merge_upgrades_cleanly() {
     let _ = std::fs::remove_file(&p_no_tok);
     let _ = std::fs::remove_file(&p_with_tok);
 }
+
+
+#[test]
+fn phase3_l0_to_l1_fast_flush_and_size_tiered_merge_keep_large_l2_base_untouched() {
+    use babelea::overlay::{manifest_path_for, OverlayEngine, OverlaySource};
+    use babelea::tokenizer::O200kTokenizer;
+
+    let tok = O200kTokenizer::new();
+    let dir = std::env::temp_dir().join(format!(
+        "babelea_p3_lsm_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let base_path = dir.join("corpus.bpack");
+    let tomb_path = dir.join("corpus.btomb");
+    let wal_path = dir.join("corpus.bwal");
+
+    let mut store = Store::new();
+    let mut index = Index::new();
+    for i in 0..100usize {
+        ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            &format!("Baseline ShardZero ServiceNode{i:03} listens on port {}.", 10_000 + i),
+            "core",
+            20_000,
+        );
+    }
+    write_bpack(&base_path, &store, &index, &tok, &BuildOptions::default()).unwrap();
+
+    let meta_before = std::fs::metadata(&base_path).unwrap();
+    #[cfg(unix)]
+    let ino_before = {
+        use std::os::unix::fs::MetadataExt;
+        meta_before.ino()
+    };
+    let len_before = meta_before.len();
+    let mtime_before = meta_before.modified().unwrap();
+
+    let mut agent_a =
+        OverlayEngine::open_with_wal(&base_path, Some(&tomb_path), Some(&wal_path), &tok).unwrap();
+    let mut agent_b =
+        OverlayEngine::open_with_wal(&base_path, Some(&tomb_path), Some(&wal_path), &tok).unwrap();
+
+    // Auto-flush every 1 delta fact into L1 without rewriting the 100-fact Shard 0.
+    agent_a.set_auto_compact(1, base_path.clone());
+
+    for idx in 1..=3usize {
+        agent_a
+            .upsert_fact(
+                &tok,
+                &format!("Ephemeral L1 WorkerShard{idx} processes stream {idx}."),
+                "live",
+                None,
+                Vec::new(),
+                None,
+            )
+            .unwrap();
+    }
+
+    assert_eq!(agent_a.stats().delta_facts, 0);
+    assert_eq!(agent_a.stats().base_live, 103);
+    assert_eq!(agent_a.num_shards(), 4);
+    assert_eq!(agent_a.shard_levels(), vec![2, 1, 1, 1]);
+    assert!(manifest_path_for(&base_path).exists());
+
+    // Shard 0 (`corpus.bpack`) must NOT have been rewritten during L0 -> L1 minor flushes.
+    let meta_mid = std::fs::metadata(&base_path).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(meta_mid.ino(), ino_before);
+    }
+    assert_eq!(meta_mid.len(), len_before);
+    assert_eq!(meta_mid.modified().unwrap(), mtime_before);
+
+    // Sibling process Agent B syncs live `.bmanifest` changes without restarting.
+    assert!(agent_b.sync_external_changes(&tok).unwrap());
+    assert_eq!(agent_b.num_shards(), 4);
+    assert_eq!(agent_b.stats().base_live, 103);
+    let (hits_b, _) = agent_b.search(&tok, "WorkerShard3 stream", &[], None, 4);
+    assert!(!hits_b.is_empty());
+    assert!(matches!(hits_b[0].source, OverlaySource::Shard { shard_idx: 3, .. }));
+
+    // 4th flush reaches `tier_merge_fanout == 4`: merges the 4 small L1 shards (4 live facts)
+    // into 1 L2 shard while STILL keeping the 100-fact Shard 0 (`100 > 4 * 4`) completely untouched!
+    let fourth_ids = agent_a
+        .upsert_fact(
+            &tok,
+            "Ephemeral L1 WorkerShard4 processes stream 4.",
+            "live",
+            None,
+            Vec::new(),
+            None,
+        )
+        .unwrap();
+    assert_eq!(fourth_ids.len(), 1);
+    assert_eq!(agent_a.num_shards(), 2);
+    assert_eq!(agent_a.shard_levels(), vec![2, 2]);
+    assert_eq!(agent_a.stats().base_live, 104);
+
+    let meta_after = std::fs::metadata(&base_path).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(meta_after.ino(), ino_before);
+    }
+    assert_eq!(meta_after.len(), len_before);
+    assert_eq!(meta_after.modified().unwrap(), mtime_before);
+
+    // Retired L1 shard files `.s00000001..00000004.bpack` were unlinked after manifest swap.
+    for retired_sid in 1..=4u32 {
+        let p = dir.join(format!("corpus.s{retired_sid:08x}.bpack"));
+        assert!(!p.exists(), "retired L1 shard should be cleaned up: {}", p.display());
+    }
+
+    // Sibling Agent B syncs the L1 -> L2 Size-Tiered Merge cleanly.
+    assert!(agent_b.sync_external_changes(&tok).unwrap());
+    assert_eq!(agent_b.num_shards(), 2);
+    assert_eq!(agent_b.shard_levels(), vec![2, 2]);
+    assert_eq!(agent_b.stats().base_live, 104);
+
+    // Tombstone a fact residing in Shard 1 (`corpus.s00000005.bpack`), reopen cold from disk,
+    // and verify per-shard `.btomb` persistence via `.bmanifest`.
+    assert!(agent_a.tombstone_fact(fourth_ids[0]).unwrap());
+    assert_eq!(agent_a.stats().base_live, 103);
+    drop(agent_a);
+    drop(agent_b);
+
+    let reopened =
+        OverlayEngine::open_with_wal(&base_path, Some(&tomb_path), Some(&wal_path), &tok).unwrap();
+    assert_eq!(reopened.num_shards(), 2);
+    assert_eq!(reopened.stats().base_live, 103);
+    assert!(!reopened.is_fact_alive(fourth_ids[0]));
+    let (h1, _) = reopened.search(&tok, "WorkerShard2 stream", &[], None, 4);
+    assert!(!h1.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn phase3_shard_bloom_pruning_and_shared_theta_multi_shard_wand_global_idf_parity() {
+    use babelea::overlay::OverlayEngine;
+    use babelea::tokenizer::O200kTokenizer;
+
+    let tok = O200kTokenizer::new();
+    let dir = std::env::temp_dir().join(format!(
+        "babelea_p3_wand_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let base_path = dir.join("wand_base.bpack");
+    let single_path = dir.join("wand_single.bpack");
+
+    // Shard 0: 300 facts (>2 blocks of 128) containing common token "cluster" + one weaker match.
+    let mut store = Store::new();
+    let mut index = Index::new();
+    for i in 0..300usize {
+        ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            &format!("Cluster telemetry node {i:03} reports nominal latency {} ms.", 10 + (i % 50)),
+            "telemetry",
+            20_000,
+        );
+    }
+    write_bpack(&base_path, &store, &index, &tok, &BuildOptions::default()).unwrap();
+
+    let mut eng = OverlayEngine::open(&base_path, None).unwrap();
+    let mut cfg = eng.lsm_config();
+    cfg.tier_merge_fanout = 10; // Keep all 5 flushed L1 shards separate for multi-shard pruning checks.
+    eng.set_lsm_config(cfg);
+
+    // Flush 5 distinct L1 shards (including 1-doc shards where local df == doc_count == 1!).
+    let l1_payloads: [&[&str]; 5] = [
+        &[" ZephyrVault encrypts master keys with ChaCha20Poly1305."],
+        &[" OrpheusRouter forwards gRPC traffic over QUIC streams."],
+        &[" HyperionLedger commits consensus blocks every 400 milliseconds."],
+        &[" CronosScheduler enforces strict rate limit 2500 requests per minute."],
+        &[" QuantumBeacon synchronizes cluster telemetry with atomic clock precision."],
+    ];
+    for shard_facts in l1_payloads {
+        for text in shard_facts {
+            eng.upsert_fact(&tok, text.trim(), "live", None, Vec::new(), None)
+                .unwrap();
+        }
+        eng.flush_delta_shard(&tok).unwrap();
+    }
+    assert_eq!(eng.num_shards(), 6);
+
+    // 1) Shard Bloom Pruning: querying "ZephyrVault ChaCha20Poly1305" must prune cold shards via 64-Kbit TAG_SHARD_BLOOM.
+    let (z_hits, z_stats) = eng.search(&tok, "ZephyrVault ChaCha20Poly1305", &[], None, 4);
+    assert_eq!(z_hits.len(), 1);
+    assert!(
+        z_stats.shards_bloom_pruned >= 4,
+        "expected >=4 shards pruned by 64-Kbit Shard Bloom, got {:?}",
+        z_stats
+    );
+
+    // Absent token query prunes all 6 shards in O(|Q|) with zero docs scored.
+    let (empty_hits, empty_stats) =
+        eng.search(&tok, "NonexistentXyzzyPlughToken999", &[], None, 4);
+    assert!(empty_hits.is_empty());
+    assert_eq!(empty_stats.shards_bloom_pruned, 6);
+    assert_eq!(empty_stats.shards_evaluated, 0);
+    assert_eq!(empty_stats.base_stats.docs_scored, 0);
+
+    // 2) Shared-Theta WAND + Block Skipping: newest Shard 5 matches all rare terms
+    //    ("QuantumBeacon atomic clock cluster telemetry"), raising `theta` before Shard 0's 300 common docs!
+    let (q_hits, q_stats) = eng.search(
+        &tok,
+        "QuantumBeacon atomic clock cluster telemetry",
+        &[],
+        None,
+        1,
+    );
+    assert_eq!(q_hits.len(), 1);
+    assert!(eng.hit_text(&tok, &q_hits[0]).contains("QuantumBeacon"));
+    assert!(
+        q_stats.base_stats.blocks_skipped > 0 || q_stats.shards_theta_pruned > 0,
+        "Shared-Theta WAND must skip low-bound blocks or shards in Shard 0, got {:?}",
+        q_stats
+    );
+
+    // 3) Cross-script Katakana <-> ASCII phonetic recall on a 1-doc L1 shard ("レートリミット" <-> "rate limit").
+    let (ph_hits, _) = eng.search(&tok, "レートリミットの上限", &[], None, 4);
+    assert!(!ph_hits.is_empty());
+    assert!(eng.hit_text(&tok, &ph_hits[0]).contains("rate limit 2500"));
+
+    // 4) Exact Global-IDF Parity: compare multi-shard Top-K against consolidated single `.bpack` v2.
+    let mut consolidated = OverlayEngine::open(&base_path, None).unwrap();
+    consolidated.compact_to_path(&tok, &single_path).unwrap();
+    assert_eq!(consolidated.num_shards(), 1);
+    assert_eq!(consolidated.stats().base_live, 305);
+
+    for query in [
+        "ZephyrVault ChaCha20Poly1305",
+        "QuantumBeacon atomic clock cluster telemetry",
+        "HyperionLedger consensus blocks",
+    ] {
+        let (mh, _) = eng.search(&tok, query, &[], None, 5);
+        let (sh, _) = consolidated.search(&tok, query, &[], None, 5);
+        assert_eq!(mh.len(), sh.len(), "hit count mismatch on query '{query}'");
+        for (a, b) in mh.iter().zip(sh.iter()) {
+            assert_eq!(a.fact_id, b.fact_id, "Top-K ranking mismatch on query '{query}'");
+            assert!(
+                (a.score - b.score).abs() < 1e-10,
+                "Global-IDF score drift on query '{query}': multi={} vs single={}",
+                a.score,
+                b.score
+            );
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn phase3_partitioned_l2_compaction_and_manifest_path_confinement_security() {
+    use babelea::overlay::{
+        is_safe_manifest_filename, manifest_path_for, Bmanifest, BmanifestEntry, LsmConfig,
+        OverlayEngine,
+    };
+    use babelea::tokenizer::O200kTokenizer;
+
+    let tok = O200kTokenizer::new();
+    let dir = std::env::temp_dir().join(format!(
+        "babelea_p3_part_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let bp = dir.join("part.bpack");
+
+    let mut store = Store::new();
+    let mut index = Index::new();
+    for i in 0..70usize {
+        ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            &format!("PartitionRecord{i:03} stores deterministic vector shard {i}."),
+            "part",
+            20_100,
+        );
+    }
+    write_bpack(&bp, &store, &index, &tok, &BuildOptions::default()).unwrap();
+
+    // 1) Major compaction with `max_shard_facts = 25` partitions 70 facts into 3 L2 shards (25 + 25 + 20).
+    let mut eng = OverlayEngine::open(&bp, None).unwrap();
+    eng.set_lsm_config(LsmConfig {
+        tier_merge_fanout: 4,
+        size_tier_ratio: 4,
+        max_shard_facts: 25,
+    });
+    eng.compact_to_path(&tok, &bp).unwrap();
+    assert_eq!(eng.num_shards(), 3);
+    assert_eq!(eng.shard_levels(), vec![2, 2, 2]);
+    assert_eq!(eng.stats().base_live, 70);
+    for sh in eng.shards() {
+        assert!(sh.bpack.num_facts() <= 25);
+    }
+    let mpath = manifest_path_for(&bp);
+    assert!(mpath.exists());
+    drop(eng);
+
+    // Reopen partitioned L2 store from `.bmanifest` and verify recall across all 3 partitions.
+    let mut reopened = OverlayEngine::open(&bp, None).unwrap();
+    assert_eq!(reopened.num_shards(), 3);
+    assert_eq!(reopened.stats().base_live, 70);
+    for probe in [0usize, 33, 69] {
+        let (hits, _) = reopened.search(&tok, &format!("PartitionRecord{probe:03}"), &[], None, 4);
+        assert!(!hits.is_empty(), "missing PartitionRecord{probe:03} after partitioned reopen");
+    }
+
+    // Consolidate back to 1 shard under default 64M cap -> removes `.bmanifest` and extra shard files.
+    reopened.set_lsm_config(LsmConfig::default());
+    reopened.compact_to_path(&tok, &bp).unwrap();
+    assert_eq!(reopened.num_shards(), 1);
+    assert_eq!(reopened.stats().base_live, 70);
+    assert!(!mpath.exists());
+    drop(reopened);
+
+    // 2) Path-confinement & CRC integrity checks on `.bmanifest`.
+    assert!(is_safe_manifest_filename("part.s00000001.bpack"));
+    for unsafe_name in [
+        "",
+        ".",
+        "..",
+        "../escape.bpack",
+        "/etc/passwd",
+        "subdir/shard.bpack",
+        "sub\\shard.bpack",
+    ] {
+        assert!(!is_safe_manifest_filename(unsafe_name));
+        let bad_manifest = Bmanifest {
+            generation: 1,
+            next_shard_id: 2,
+            entries: vec![BmanifestEntry {
+                shard_id: 0,
+                level: 2,
+                bpack_rel: unsafe_name.to_string(),
+                btomb_rel: String::new(),
+            }],
+        };
+        assert!(bad_manifest.encode().is_err());
+    }
+
+    // Tampered on-disk `.bmanifest` checksum must fail cleanly with InvalidData.
+    let valid = Bmanifest {
+        generation: 1,
+        next_shard_id: 1,
+        entries: vec![BmanifestEntry {
+            shard_id: 0,
+            level: 2,
+            bpack_rel: "part.bpack".to_string(),
+            btomb_rel: String::new(),
+        }],
+    };
+    let mut raw_bytes = valid.encode().unwrap();
+    raw_bytes[16] ^= 0xFF;
+    std::fs::write(&mpath, &raw_bytes).unwrap();
+    assert!(OverlayEngine::open(&bp, None).is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
