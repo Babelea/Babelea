@@ -330,18 +330,22 @@ pub fn is_neveremem_entry_markdown(raw: &str) -> bool {
 
 fn extract_raw_markdown_body(raw: &str) -> Option<&str> {
     let rest = raw
-        .strip_prefix("---\n")
-        .or_else(|| raw.strip_prefix("---\r\n"))?;
-    if let Some(pos) = rest.find("\n---\n") {
-        Some(&rest[pos + 5..])
-    } else if let Some(pos) = rest.find("\r\n---\r\n") {
-        Some(&rest[pos + 7..])
-    } else if let Some(pos) = rest.find("\n---") {
-        let after = &rest[pos + 4..];
-        Some(after.strip_prefix("\r\n").or_else(|| after.strip_prefix('\n')).unwrap_or(after))
-    } else {
-        None
+        .strip_prefix("---\r\n")
+        .or_else(|| raw.strip_prefix("---\n"))?;
+    let mut offset = 0usize;
+    while offset < rest.len() {
+        let rem = &rest[offset..];
+        let (line, line_end) = match rem.find('\n') {
+            Some(nl) => (&rem[..nl], offset + nl + 1),
+            None => (rem, rest.len()),
+        };
+        let line_no_cr = line.strip_suffix('\r').unwrap_or(line);
+        if line_no_cr == "---" {
+            return Some(&rest[line_end..]);
+        }
+        offset = line_end;
     }
+    None
 }
 
 fn sanitize_frontmatter_scalar(s: &str) -> String {

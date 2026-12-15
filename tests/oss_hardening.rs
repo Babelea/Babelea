@@ -787,3 +787,107 @@ fn cli_help_version_and_claude_code_hook_json() {
     let stdout = String::from_utf8_lossy(&pref.stdout);
     assert!(stdout.contains("Osaka"), "expected Osaka in hook prefetch: {stdout:?}");
 }
+
+#[test]
+fn issue5_neveremem_decay_preserves_body_with_crlf_frontmatter_and_lf_hr() {
+    let cases = [
+        (
+            "mixed_crlf_fm_lf_hr",
+            "---\r\nid: garden-01\r\ntype: fact\r\nupdated: 2026-01-01\r\n---\r\n# Garden plan\n\n- Plant basil\n\n---\n\nWater weekly.\n",
+        ),
+        (
+            "all_lf",
+            "---\nid: garden-01\ntype: fact\nupdated: 2026-01-01\n---\n# Garden plan\n\n- Plant basil\n\n---\n\nWater weekly.\n",
+        ),
+        (
+            "all_crlf",
+            "---\r\nid: garden-01\r\ntype: fact\r\nupdated: 2026-01-01\r\n---\r\n# Garden plan\r\n\r\n- Plant basil\r\n\r\n---\r\n\r\nWater weekly.\r\n",
+        ),
+    ];
+    for (label, raw) in cases {
+        let tmp = TempDirGuard::new(&format!("issue5_{label}"));
+        let entries = tmp.path().join("entries");
+        std::fs::create_dir_all(&entries).unwrap();
+        let note = entries.join("garden.md");
+        std::fs::write(&note, raw.as_bytes()).unwrap();
+
+        let (updated, archived) = apply_deterministic_decay(tmp.path(), "2026-02-01")
+            .expect("apply_deterministic_decay should succeed");
+        assert_eq!(updated, 1, "{label}: expected 1 updated entry");
+        assert_eq!(archived, 0, "{label}: expected 0 archived entries");
+
+        let saved = std::fs::read_to_string(&note).unwrap();
+        let h = saved
+            .find("# Garden plan")
+            .unwrap_or_else(|| panic!("{label}: missing heading in {saved:?}"));
+        let b = saved
+            .find("- Plant basil")
+            .unwrap_or_else(|| panic!("{label}: missing basil item in {saved:?}"));
+        let hr = saved[b..]
+            .find("---")
+            .map(|p| b + p)
+            .unwrap_or_else(|| panic!("{label}: missing horizontal rule in {saved:?}"));
+        let w = saved
+            .find("Water weekly.")
+            .unwrap_or_else(|| panic!("{label}: missing final sentence in {saved:?}"));
+        assert!(
+            h < b && b < hr && hr < w,
+            "{label}: body order corrupted: {saved:?}"
+        );
+    }
+}
+
+#[test]
+fn json_parser_rejects_signed_unicode_hex_escape() {
+    assert!(babelea::serve::parse_json(r#""\u+001""#).is_err());
+    assert!(babelea::serve::parse_json(r#""\u-001""#).is_err());
+    assert_eq!(
+        babelea::serve::parse_json(r#""\u0041""#)
+            .unwrap()
+            .as_str(),
+        Some("A")
+    );
+}
+
+#[test]
+fn mcp_rejects_float_or_malformed_fact_ids() {
+    let tok = O200kTokenizer::new();
+    let mut store = Store::new();
+    let mut index = Index::new();
+    let raw = [RawFact {
+        statement: "Staging runs in Tokyo.".into(),
+        source_span: (0, 22),
+        title: None,
+        aliases: vec![],
+    }];
+    ingest_raw_facts(&mut store, &mut index, &tok, &raw, "ops", 20_000);
+    let bytes = babelea::bpack::compile_to_bytes(&store, &index, &tok, &BuildOptions::default());
+    let mut eng = OverlayEngine::from_bpack(Bpack::from_bytes(bytes).unwrap());
+
+    // Float literal on babelea_tombstone must fail instead of truncating.
+    let resp = babelea::serve::handle_rpc_line(
+        &mut eng,
+        &tok,
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"babelea_tombstone","arguments":{"fact_id":1.5}}}"#,
+    )
+    .unwrap();
+    assert!(resp.contains("\"isError\":true") || resp.contains("\"error\""), "resp={resp}");
+
+    // Malformed optional supersede_fact_id must fail instead of being silently ignored.
+    let resp = babelea::serve::handle_rpc_line(
+        &mut eng,
+        &tok,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"babelea_upsert","arguments":{"text":"Staging runs in Osaka.","supersede_fact_id":"not-a-number"}}}"#,
+    )
+    .unwrap();
+    assert!(resp.contains("\"isError\":true") || resp.contains("\"error\""), "resp={resp}");
+
+    // Float optional pin_fact_id must fail instead of being silently ignored.
+    let resp = babelea::serve::handle_rpc_line(
+        &mut eng,
+        &tok,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"babelea_session_turn","arguments":{"session_id":"s1","query":"Staging","pin_fact_id":1e20}}}"#,
+    )
+    .unwrap();
+    assert!(resp.contains("\"isError\":true") || resp.contains("\"error\""), "resp={resp}");
+}

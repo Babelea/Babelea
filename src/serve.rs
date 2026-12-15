@@ -330,8 +330,11 @@ impl<'a> JsonParser<'a> {
         if self.pos + 4 > self.bytes.len() {
             return Err("truncated \\uXXXX".to_string());
         }
-        let s = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
-            .map_err(|_| "invalid hex".to_string())?;
+        let slice = &self.bytes[self.pos..self.pos + 4];
+        if !slice.iter().all(|b| b.is_ascii_hexdigit()) {
+            return Err("invalid hex".to_string());
+        }
+        let s = std::str::from_utf8(slice).map_err(|_| "invalid hex".to_string())?;
         let val = u16::from_str_radix(s, 16).map_err(|_| "invalid hex".to_string())?;
         self.pos += 4;
         Ok(val)
@@ -482,6 +485,35 @@ fn str_list(val: Option<&JsonVal>) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn parse_fact_id_val(val: &JsonVal, field: &str) -> Result<u64, String> {
+    match val {
+        JsonVal::UInt(u) => Ok(*u),
+        JsonVal::Str(s) => {
+            if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) {
+                s.parse::<u64>()
+                    .map_err(|_| format!("invalid 64-bit integer for '{field}'"))
+            } else {
+                Err(format!(
+                    "invalid '{field}': expected unsigned 64-bit integer or decimal string"
+                ))
+            }
+        }
+        _ => Err(format!(
+            "invalid '{field}': expected unsigned 64-bit integer or decimal string"
+        )),
+    }
+}
+
+fn parse_optional_fact_id_arg(
+    args: &JsonVal,
+    field: &str,
+) -> Result<Option<u64>, String> {
+    match args.get(field) {
+        None | Some(JsonVal::Null) => Ok(None),
+        Some(v) => parse_fact_id_val(v, field).map(Some),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1191,7 +1223,7 @@ fn dispatch_tool<T: Tokenizer>(
                 .and_then(JsonVal::as_str)
                 .unwrap_or("live");
             let title = args.get("title").and_then(JsonVal::as_str);
-            let supersede_id = args.get("supersede_fact_id").and_then(JsonVal::as_u64);
+            let supersede_id = parse_optional_fact_id_arg(args, "supersede_fact_id")?;
             let auto_super = args
                 .get("auto_supersede")
                 .and_then(JsonVal::as_bool)
@@ -1228,10 +1260,10 @@ fn dispatch_tool<T: Tokenizer>(
             ]))
         }
         "babelea_tombstone" | "babelea/tombstone" => {
-            let fact_id = args
-                .get("fact_id")
-                .and_then(JsonVal::as_u64)
-                .ok_or_else(|| "missing required integer/string 'fact_id'".to_string())?;
+            let fact_id = match args.get("fact_id") {
+                Some(v) => parse_fact_id_val(v, "fact_id")?,
+                None => return Err(DispatchError::InvalidParams("missing required integer/string 'fact_id'".to_string())),
+            };
             let removed = engine
                 .tombstone_fact(fact_id)
                 .map_err(|e| e.to_string())?;
@@ -1546,7 +1578,7 @@ fn dispatch_tool<T: Tokenizer>(
                 .and_then(JsonVal::as_usize)
                 .unwrap_or(24)
                 .min(MAX_TOP_K);
-            if let Some(pin_id) = args.get("pin_fact_id").and_then(JsonVal::as_u64) {
+            if let Some(pin_id) = parse_optional_fact_id_arg(args, "pin_fact_id")? {
                 engine.pin_session_anchor(session_id, pin_id);
             }
             let res =

@@ -936,16 +936,27 @@ pub fn retract_derived(store: &mut Store, index: &mut Index, dead: &HashSet<Fact
     }
     // Well-founded grounding: a derived fact stands iff it is reachable from
     // active base (non-derived) facts via acyclic provenance paths.
-    let mut grounded: HashSet<FactId> = store
-        .active_facts()
-        .filter(|f| f.derived_from.is_empty())
-        .map(|f| f.id)
-        .collect();
     let derived_snapshot: Vec<(FactId, Vec<Vec<FactId>>)> = store
         .active_facts()
         .filter(|f| !f.derived_from.is_empty())
         .map(|f| (f.id, f.derived_from.clone()))
         .collect();
+    if derived_snapshot.is_empty() {
+        return 0;
+    }
+    // Seed only active base facts referenced by at least one derivation path
+    // so unrelated source facts take no space in the grounded set.
+    let mut grounded: HashSet<FactId> = HashSet::new();
+    for (_, paths) in &derived_snapshot {
+        for &premise in paths.iter().flatten() {
+            if store
+                .get(premise)
+                .is_some_and(|p| p.superseded_by.is_none() && p.derived_from.is_empty())
+            {
+                grounded.insert(premise);
+            }
+        }
+    }
 
     loop {
         let mut progressed = false;
