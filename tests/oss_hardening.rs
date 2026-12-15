@@ -906,3 +906,62 @@ fn mcp_rejects_float_or_malformed_fact_ids() {
     .unwrap();
     assert!(resp.contains("\"isError\":true") || resp.contains("\"error\""), "resp={resp}");
 }
+
+#[test]
+fn issue_45_eval_smoke_passes_and_blocks_regressions() {
+    use std::process::Command;
+
+    let tok = O200kTokenizer::new();
+    let mut store = Store::new();
+    let mut index = Index::new();
+    for stmt in [
+        "Strata vision images are stored in the primary asset bucket.",
+        "EDINET 全角数字の正規化は UTF-8 パイプラインで実施する。",
+        "カメラのストレート撮影とアイデンティティ管理のメモ。",
+    ] {
+        ingest(&mut store, &mut index, &SentenceAtomizer, &tok, stmt, "docs", 20_100);
+    }
+    let bp = std::env::temp_dir().join(format!("babelea_issue45_{}.bpack", std::process::id()));
+    write_bpack(&bp, &store, &index, &tok, &BuildOptions::default()).unwrap();
+
+    let cases_ok = std::env::temp_dir().join(format!("babelea_issue45_ok_{}.jsonl", std::process::id()));
+    std::fs::write(
+        &cases_ok,
+        concat!(
+            "{\"query\":\"Strata vision images\",\"expect_top_contains\":\"Strata vision images\",\"forbid_top_contains\":\"ストレート\"}\n",
+            "{\"query\":\"EDINET 全角数字\",\"expect_top_contains\":\"EDINET\",\"forbid_top_contains\":\"アイデンティティ\"}\n",
+            "{\"query\":\"今日は夕飯なに作ろうかな\",\"mode\":\"stigmergy\",\"expect_passthrough\":true}\n"
+        ),
+    )
+    .unwrap();
+
+    let bin = env!("CARGO_BIN_EXE_babelea");
+    let out_ok = Command::new(bin)
+        .args(["eval-smoke", bp.to_str().unwrap(), cases_ok.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        out_ok.status.success(),
+        "expected eval-smoke PASS, stdout={} stderr={}",
+        String::from_utf8_lossy(&out_ok.stdout),
+        String::from_utf8_lossy(&out_ok.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out_ok.stdout).contains("PASS (3/3)"));
+
+    let cases_fail = std::env::temp_dir().join(format!("babelea_issue45_fail_{}.jsonl", std::process::id()));
+    std::fs::write(
+        &cases_fail,
+        "{\"query\":\"Strata vision images\",\"expect_top_contains\":\"NON_EXISTENT_NEEDLE\"}\n",
+    )
+    .unwrap();
+    let out_fail = Command::new(bin)
+        .args(["eval-smoke", bp.to_str().unwrap(), cases_fail.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!out_fail.status.success(), "expected eval-smoke to fail on regression");
+    assert!(String::from_utf8_lossy(&out_fail.stderr).contains("FAIL (0/1)"));
+
+    let _ = std::fs::remove_file(&bp);
+    let _ = std::fs::remove_file(&cases_ok);
+    let _ = std::fs::remove_file(&cases_fail);
+}

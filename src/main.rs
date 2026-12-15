@@ -425,6 +425,134 @@ fn parse_mount_spec(spec: &str) -> (String, babelea::federated::PackDomain, Stri
     }
 }
 
+
+fn eval_smoke_pack<T: Tokenizer>(
+    tok: &T,
+    pack_path: &str,
+    cases_path: &str,
+    peer_mounts: &[String],
+    budget_tokens: usize,
+    top_k: usize,
+) {
+    let mut engine = OverlayEngine::open(Path::new(pack_path), None).unwrap_or_else(|e| {
+        eprintln!("error: failed to open {pack_path}: {e}");
+        std::process::exit(1);
+    });
+    for mspec in peer_mounts {
+        let (mname, mdom, mpath) = parse_mount_spec(mspec);
+        let expanded = expand_tilde_path(&mpath);
+        let peer_eng = OverlayEngine::open(Path::new(&expanded), None).unwrap_or_else(|e| {
+            eprintln!("error: failed to open mount {mname}={expanded}: {e}");
+            std::process::exit(1);
+        });
+        engine.add_peer_mount(mname, mdom, peer_eng);
+    }
+
+    let raw = fs::read_to_string(cases_path).unwrap_or_else(|e| {
+        eprintln!("error: failed to read cases file {cases_path}: {e}");
+        std::process::exit(1);
+    });
+
+    let mut total = 0usize;
+    let mut passed = 0usize;
+    for (line_idx, line) in raw.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        total += 1;
+        let val = match babelea::serve::parse_json(trimmed) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("FAIL line {}: invalid JSON: {e}", line_idx + 1);
+                continue;
+            }
+        };
+        let Some(query) = val.get("query").and_then(|v| v.as_str()) else {
+            eprintln!("FAIL line {}: missing string field 'query'", line_idx + 1);
+            continue;
+        };
+        let mode = val
+            .get("mode")
+            .and_then(|v| v.as_str())
+            .unwrap_or("query");
+        let expect_top = val.get("expect_top_contains").and_then(|v| v.as_str());
+        let forbid_top = val.get("forbid_top_contains").and_then(|v| v.as_str());
+        let expect_pt = val.get("expect_passthrough").and_then(|v| v.as_bool());
+        let max_waves = val
+            .get("max_waves")
+            .and_then(|v| v.as_usize())
+            .unwrap_or(3);
+
+        let (passthrough, top_text) = match mode {
+            "stigmergy" => {
+                let res = engine.stigmergic_pack(tok, query, &[], budget_tokens, top_k, max_waves);
+                let top = res
+                    .slots
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| res.intrinsic_premise.clone());
+                (res.passthrough, top)
+            }
+            "query" => {
+                let (hits, _) = engine.search(tok, query, &[], None, top_k);
+                let top = hits
+                    .first()
+                    .map(|h| engine.hit_text(tok, h))
+                    .unwrap_or_default();
+                (hits.is_empty(), top)
+            }
+            other => {
+                eprintln!(
+                    "FAIL line {} ({query:?}): unsupported mode {other:?} (expected 'query' or 'stigmergy')",
+                    line_idx + 1
+                );
+                continue;
+            }
+        };
+
+        let mut errs: Vec<String> = Vec::new();
+        if let Some(exp_pt) = expect_pt {
+            if passthrough != exp_pt {
+                errs.push(format!(
+                    "expected passthrough={exp_pt}, got passthrough={passthrough} (top={top_text:?})"
+                ));
+            }
+        }
+        if let Some(needle) = expect_top {
+            if !top_text.contains(needle) {
+                errs.push(format!(
+                    "expected top to contain {needle:?}, got {top_text:?}"
+                ));
+            }
+        }
+        if let Some(needle) = forbid_top {
+            if top_text.contains(needle) {
+                errs.push(format!(
+                    "forbidden substring {needle:?} found in top {top_text:?}"
+                ));
+            }
+        }
+
+        if errs.is_empty() {
+            passed += 1;
+        } else {
+            eprintln!("FAIL line {} ({query:?}): {}", line_idx + 1, errs.join("; "));
+        }
+    }
+
+    if total == 0 {
+        eprintln!("error: no smoke cases found in {cases_path}");
+        std::process::exit(1);
+    }
+    if passed == total {
+        println!("eval-smoke: PASS ({passed}/{total})");
+    } else {
+        eprintln!("eval-smoke: FAIL ({passed}/{total})");
+        std::process::exit(1);
+    }
+}
+
 fn serve_pack<T: Tokenizer>(
     tok: &T,
     pack_path: &str,
@@ -1384,6 +1512,7 @@ const USAGE_TEXT: &str = "usage:\n  \
      babelea inspect <file.bpack>\n  \
      babelea query-pack <file.bpack> <query> [--top-k N] [--budget N] [--facet NAME] [--tombstone FILE] [--dedup] [--multihop] [--reason] [--profile FILE] [--show-pack]\n  \
      babelea serve <file.bpack> [--tombstone FILE] [--wal FILE] [--auto-compact N] [--mem-repo DIR] [--mount [domain:]name=FILE]\n  \
+     babelea eval-smoke <file.bpack> <cases.jsonl> [--mount [domain:]name=FILE] [--budget N] [--top-k N]\n  \
      babelea hook prefetch <file.bpack> [<query>] [--wal FILE] [--tombstone FILE] [--mem-repo DIR] [--mount [domain:]name=FILE] [--session S] [--budget N]\n  \
      babelea hook ingest <file.bpack> [<text>] [--wal FILE] [--tombstone FILE] [--mem-repo DIR] [--session S] [--pack NAME] [--auto-compact N]\n  \
      babelea pipe <file.bpack> [--budget N] [--top-k N] [--bsrc FILE] [--gate] [--dedup] [--multihop] [--reason] [--emit-slots] [--profile FILE]\n  \
@@ -1691,6 +1820,56 @@ fn main() {
                         " (fallback)",
                     );
                 }
+            }
+        }
+        "eval-smoke" => {
+            if args.len() < 3 {
+                usage();
+            }
+            let pack_path = expand_tilde_path(&args[1]);
+            let cases_path = expand_tilde_path(&args[2]);
+            let mut peer_mounts: Vec<String> = Vec::new();
+            let mut budget_tokens: usize = 256;
+            let mut top_k: usize = 24;
+            let mut i = 3;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--mount" => {
+                        peer_mounts.push(require_flag_value(&args, i).to_string());
+                        i += 2;
+                    }
+                    "--budget" => {
+                        budget_tokens = require_flag_value(&args, i)
+                            .parse()
+                            .unwrap_or_else(|_| usage());
+                        i += 2;
+                    }
+                    "--top-k" => {
+                        top_k = require_flag_value(&args, i)
+                            .parse()
+                            .unwrap_or_else(|_| usage());
+                        i += 2;
+                    }
+                    _ => usage(),
+                }
+            }
+            match O200kTokenizer::try_new() {
+                Some(tok) => eval_smoke_pack(
+                    &tok,
+                    &pack_path,
+                    &cases_path,
+                    &peer_mounts,
+                    budget_tokens,
+                    top_k,
+                ),
+                None => eval_smoke_pack(
+                    &NaiveTokenizer,
+                    &pack_path,
+                    &cases_path,
+                    &peer_mounts,
+                    budget_tokens,
+                    top_k,
+                ),
             }
         }
         "serve" => {
