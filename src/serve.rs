@@ -178,6 +178,11 @@ const MAX_JSON_DEPTH: usize = 128;
 const MAX_RPC_LINE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_TOP_K: usize = 4096;
 const MAX_BUDGET_TOKENS: usize = 131_072;
+const MAX_STR_LIST_ITEMS: usize = 256;
+const MIN_UNIX_DAY: i64 = -3_652_425;
+const MAX_UNIX_DAY: i64 = 3_652_425;
+const MIN_SALIENCE: i32 = 1;
+const MAX_SALIENCE: i32 = 5;
 
 struct JsonParser<'a> {
     input: &'a str,
@@ -481,10 +486,65 @@ fn str_list(val: Option<&JsonVal>) -> Vec<String> {
     val.and_then(JsonVal::as_arr)
         .map(|arr| {
             arr.iter()
+                .take(MAX_STR_LIST_ITEMS)
                 .filter_map(|v| v.as_str().map(str::to_string))
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn parse_optional_day_arg(args: &JsonVal, field: &str) -> Result<Option<i64>, String> {
+    let Some(val) = args.get(field) else {
+        return Ok(None);
+    };
+    if matches!(val, JsonVal::Null) {
+        return Ok(None);
+    }
+    let parsed = match val {
+        JsonVal::UInt(u) => i64::try_from(*u).ok(),
+        JsonVal::Num(n) if n.is_finite() && n.fract() == 0.0 => {
+            if *n >= (MIN_UNIX_DAY as f64) && *n <= (MAX_UNIX_DAY as f64) {
+                Some(*n as i64)
+            } else {
+                None
+            }
+        }
+        JsonVal::Str(s) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    };
+    match parsed {
+        Some(d) if (MIN_UNIX_DAY..=MAX_UNIX_DAY).contains(&d) => Ok(Some(d)),
+        _ => Err(format!(
+            "invalid '{field}': expected integer Unix day in {MIN_UNIX_DAY}..={MAX_UNIX_DAY}"
+        )),
+    }
+}
+
+fn parse_optional_salience_arg(args: &JsonVal, field: &str) -> Result<Option<i32>, String> {
+    let Some(val) = args.get(field) else {
+        return Ok(None);
+    };
+    if matches!(val, JsonVal::Null) {
+        return Ok(None);
+    }
+    let parsed = match val {
+        JsonVal::UInt(u) => i32::try_from(*u).ok(),
+        JsonVal::Num(n) if n.is_finite() && n.fract() == 0.0 => {
+            if *n >= (MIN_SALIENCE as f64) && *n <= (MAX_SALIENCE as f64) {
+                Some(*n as i32)
+            } else {
+                None
+            }
+        }
+        JsonVal::Str(s) => s.trim().parse::<i32>().ok(),
+        _ => None,
+    };
+    match parsed {
+        Some(v) if (MIN_SALIENCE..=MAX_SALIENCE).contains(&v) => Ok(Some(v)),
+        _ => Err(format!(
+            "invalid '{field}': expected integer in {MIN_SALIENCE}..={MAX_SALIENCE}"
+        )),
+    }
 }
 
 fn parse_fact_id_val(val: &JsonVal, field: &str) -> Result<u64, String> {
@@ -777,6 +837,7 @@ fn tools_list_result() -> JsonVal {
     )])
 }
 
+#[derive(Debug)]
 enum DispatchError {
     UnknownTool(String),
     InvalidParams(String),
@@ -956,11 +1017,15 @@ fn dispatch_tool<T: Tokenizer>(
                 ));
                 fields.push((
                     "cross_script_phonetic_hits",
-                    JsonVal::Num(r.cross_script_phonetic_hits as f64),
+                    JsonVal::Num(if passthrough {
+                        0.0
+                    } else {
+                        r.cross_script_phonetic_hits as f64
+                    }),
                 ));
                 fields.push((
                     "best_synthesis",
-                    if eff_abstain {
+                    if eff_abstain || passthrough {
                         JsonVal::Null
                     } else {
                         r.best_synthesis.map(JsonVal::Str).unwrap_or(JsonVal::Null)
@@ -1066,49 +1131,62 @@ fn dispatch_tool<T: Tokenizer>(
                     })
                     .collect()
             };
-            let chains_json: Vec<JsonVal> = r
-                .multihop_chains
-                .into_iter()
-                .map(|c| {
-                    obj(vec![
-                        ("hop1_idx", JsonVal::UInt(c.hop1_idx as u64)),
-                        (
-                            "mid_idx",
-                            c.mid_idx
-                                .map(|m| JsonVal::UInt(m as u64))
-                                .unwrap_or(JsonVal::Null),
-                        ),
-                        ("final_idx", JsonVal::UInt(c.final_idx as u64)),
-                        (
-                            "bridge_entities",
-                            JsonVal::Arr(c.bridge_entities.into_iter().map(JsonVal::Str).collect()),
-                        ),
-                        ("synthesized_text", JsonVal::Str(c.synthesized_text)),
-                    ])
-                })
-                .collect();
-            let sym_json: Vec<JsonVal> = r
-                .symbolic_candidates
-                .into_iter()
-                .map(|(ans, ev)| {
-                    obj(vec![
-                        ("answer", JsonVal::Str(ans)),
-                        (
-                            "evidence",
-                            JsonVal::Arr(ev.into_iter().map(JsonVal::Str).collect()),
-                        ),
-                    ])
-                })
-                .collect();
-            let coord_json = match r.coordinated_pair {
-                Some((i1, i2, txt)) => obj(vec![
-                    ("first_idx", JsonVal::UInt(i1 as u64)),
-                    ("second_idx", JsonVal::UInt(i2 as u64)),
-                    ("synthesized_text", JsonVal::Str(txt)),
-                ]),
-                None => JsonVal::Null,
+            let suppress_reasoning = abstain || passthrough;
+            let chains_json: Vec<JsonVal> = if suppress_reasoning {
+                Vec::new()
+            } else {
+                r.multihop_chains
+                    .into_iter()
+                    .map(|c| {
+                        obj(vec![
+                            ("hop1_idx", JsonVal::UInt(c.hop1_idx as u64)),
+                            (
+                                "mid_idx",
+                                c.mid_idx
+                                    .map(|m| JsonVal::UInt(m as u64))
+                                    .unwrap_or(JsonVal::Null),
+                            ),
+                            ("final_idx", JsonVal::UInt(c.final_idx as u64)),
+                            (
+                                "bridge_entities",
+                                JsonVal::Arr(
+                                    c.bridge_entities.into_iter().map(JsonVal::Str).collect(),
+                                ),
+                            ),
+                            ("synthesized_text", JsonVal::Str(c.synthesized_text)),
+                        ])
+                    })
+                    .collect()
             };
-            let out_slots: Vec<JsonVal> = if abstain || passthrough {
+            let sym_json: Vec<JsonVal> = if suppress_reasoning {
+                Vec::new()
+            } else {
+                r.symbolic_candidates
+                    .into_iter()
+                    .map(|(ans, ev)| {
+                        obj(vec![
+                            ("answer", JsonVal::Str(ans)),
+                            (
+                                "evidence",
+                                JsonVal::Arr(ev.into_iter().map(JsonVal::Str).collect()),
+                            ),
+                        ])
+                    })
+                    .collect()
+            };
+            let coord_json = if suppress_reasoning {
+                JsonVal::Null
+            } else {
+                match r.coordinated_pair {
+                    Some((i1, i2, txt)) => obj(vec![
+                        ("first_idx", JsonVal::UInt(i1 as u64)),
+                        ("second_idx", JsonVal::UInt(i2 as u64)),
+                        ("synthesized_text", JsonVal::Str(txt)),
+                    ]),
+                    None => JsonVal::Null,
+                }
+            };
+            let out_slots: Vec<JsonVal> = if suppress_reasoning {
                 Vec::new()
             } else {
                 slots.into_iter().map(JsonVal::Str).collect()
@@ -1128,11 +1206,15 @@ fn dispatch_tool<T: Tokenizer>(
                 ("abstain_reason", abstain_reason),
                 (
                     "cross_script_phonetic_hits",
-                    JsonVal::Num(r.cross_script_phonetic_hits as f64),
+                    JsonVal::Num(if passthrough {
+                        0.0
+                    } else {
+                        r.cross_script_phonetic_hits as f64
+                    }),
                 ),
                 (
                     "best_synthesis",
-                    if abstain {
+                    if suppress_reasoning {
                         JsonVal::Null
                     } else {
                         r.best_synthesis.map(JsonVal::Str).unwrap_or(JsonVal::Null)
@@ -1301,11 +1383,7 @@ fn dispatch_tool<T: Tokenizer>(
                 .get("text")
                 .and_then(JsonVal::as_str)
                 .ok_or_else(|| "missing required string 'text'".to_string())?;
-            let day = args
-                .get("day")
-                .and_then(JsonVal::as_u64)
-                .map(|d| d as i64)
-                .unwrap_or_else(current_utc_day);
+            let day = parse_optional_day_arg(args, "day")?.unwrap_or_else(current_utc_day);
             let idx = engine
                 .append_memory_turn(tokenizer, session_id, turn_id, day, text)
                 .map_err(|e| e.to_string())?;
@@ -1319,7 +1397,7 @@ fn dispatch_tool<T: Tokenizer>(
                 .get("query")
                 .and_then(JsonVal::as_str)
                 .ok_or_else(|| "missing required string 'query'".to_string())?;
-            let query_day = args.get("query_day").and_then(JsonVal::as_u64).map(|d| d as i64);
+            let query_day = parse_optional_day_arg(args, "query_day")?;
             let mut cfg = MemoryConfig::default();
             if let Some(b) = args.get("budget_tokens").and_then(JsonVal::as_usize) {
                 cfg.budget_tokens = b.min(MAX_BUDGET_TOKENS);
@@ -1350,7 +1428,7 @@ fn dispatch_tool<T: Tokenizer>(
                 .get("query")
                 .and_then(JsonVal::as_str)
                 .ok_or_else(|| "missing required string 'query'".to_string())?;
-            let query_day = args.get("query_day").and_then(JsonVal::as_u64).map(|d| d as i64);
+            let query_day = parse_optional_day_arg(args, "query_day")?;
             let budget = args
                 .get("budget_tokens")
                 .and_then(JsonVal::as_usize)
@@ -1422,10 +1500,7 @@ fn dispatch_tool<T: Tokenizer>(
                     .get("subject")
                     .and_then(JsonVal::as_str)
                     .map(str::to_string),
-                salience_override: args
-                    .get("salience")
-                    .and_then(JsonVal::as_u64)
-                    .map(|v| v as i32),
+                salience_override: parse_optional_salience_arg(args, "salience")?,
                 audience: args
                     .get("audience")
                     .and_then(JsonVal::as_str)
@@ -2056,4 +2131,152 @@ pub fn serve_stdio<T: Tokenizer, R: BufRead, W: Write>(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tokenizer::NaiveTokenizer;
+
+    fn temp_engine_with_facts(tag: &str, texts: &[&str]) -> (OverlayEngine, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_serve_test_{tag}_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let bpack_path = dir.join("test.bpack");
+        let _ = std::fs::remove_file(&bpack_path);
+        let tok = NaiveTokenizer;
+        let mut eng =
+            OverlayEngine::open_or_create_with_wal(&bpack_path, None, None, &tok).expect("open");
+        for (i, t) in texts.iter().enumerate() {
+            let args = obj(vec![
+                ("text", JsonVal::Str((*t).to_string())),
+                ("pack", JsonVal::Str("test".to_string())),
+                ("title", JsonVal::Str(format!("f{i}"))),
+            ]);
+            dispatch_tool(&mut eng, &tok, "babelea_upsert", &args).expect("upsert");
+        }
+        (eng, dir)
+    }
+
+    #[test]
+    fn parse_optional_day_arg_validates_bounds() {
+        let ok_pos = parse_json(r#"{"day": 20000}"#).unwrap();
+        assert_eq!(parse_optional_day_arg(&ok_pos, "day").unwrap(), Some(20000));
+
+        let ok_neg = parse_json(r#"{"day": -100}"#).unwrap();
+        assert_eq!(parse_optional_day_arg(&ok_neg, "day").unwrap(), Some(-100));
+
+        let ok_none = parse_json(r#"{}"#).unwrap();
+        assert_eq!(parse_optional_day_arg(&ok_none, "day").unwrap(), None);
+
+        let too_large = parse_json(r#"{"day": 18446744073709551615}"#).unwrap();
+        assert!(parse_optional_day_arg(&too_large, "day").is_err());
+
+        let too_small = parse_json(r#"{"day": -999999999}"#).unwrap();
+        assert!(parse_optional_day_arg(&too_small, "day").is_err());
+
+        let frac = parse_json(r#"{"day": 12.5}"#).unwrap();
+        assert!(parse_optional_day_arg(&frac, "day").is_err());
+    }
+
+    #[test]
+    fn parse_optional_salience_arg_validates_range() {
+        for v in 1..=5 {
+            let j = parse_json(&format!(r#"{{"salience": {v}}}"#)).unwrap();
+            assert_eq!(parse_optional_salience_arg(&j, "salience").unwrap(), Some(v));
+        }
+        for bad in ["0", "6", "9999999999999999999", "-1", "2.5", r#""abc""#] {
+            let j = parse_json(&format!(r#"{{"salience": {bad}}}"#)).unwrap();
+            assert!(
+                parse_optional_salience_arg(&j, "salience").is_err(),
+                "expected error for salience={bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn str_list_caps_array_length() {
+        let items: Vec<JsonVal> = (0..(MAX_STR_LIST_ITEMS + 50))
+            .map(|i| JsonVal::Str(format!("item-{i}")))
+            .collect();
+        let arr = JsonVal::Arr(items);
+        let out = str_list(Some(&arr));
+        assert_eq!(out.len(), MAX_STR_LIST_ITEMS);
+        assert_eq!(out[0], "item-0");
+        assert_eq!(
+            out[MAX_STR_LIST_ITEMS - 1],
+            format!("item-{}", MAX_STR_LIST_ITEMS - 1)
+        );
+    }
+
+    #[test]
+    fn memory_tools_reject_extreme_day_without_panicking() {
+        let tok = NaiveTokenizer;
+        let (mut eng, dir) = temp_engine_with_facts("day_bounds", &["Alice likes Rust."]);
+        let append_args = parse_json(
+            r#"{"session_id":"s1","turn_id":"t1","day":18446744073709551615,"text":"hello"}"#,
+        )
+        .unwrap();
+        assert!(dispatch_tool(&mut eng, &tok, "babelea_memory_append", &append_args).is_err());
+
+        let pack_args =
+            parse_json(r#"{"query":"hello","query_day":18446744073709551615}"#).unwrap();
+        assert!(dispatch_tool(&mut eng, &tok, "babelea_memory_pack", &pack_args).is_err());
+
+        let hybrid_args =
+            parse_json(r#"{"query":"hello","query_day":18446744073709551615}"#).unwrap();
+        assert!(dispatch_tool(&mut eng, &tok, "babelea_hybrid_pack", &hybrid_args).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn passthrough_clears_reasoning_fields_in_query_and_reason() {
+        let tok = NaiveTokenizer;
+        let (mut eng, dir) = temp_engine_with_facts(
+            "passthrough_clear",
+            &["Project Alpha launched in 2024 with budget 100."],
+        );
+
+        let q_args = parse_json(r#"{"query":"zzzz_unmatched_xyz","reason":true}"#).unwrap();
+        let q_res = dispatch_tool(&mut eng, &tok, "babelea_query", &q_args).unwrap();
+        assert_eq!(q_res.get("passthrough").and_then(JsonVal::as_bool), Some(true));
+        assert_eq!(q_res.get("best_synthesis"), Some(&JsonVal::Null));
+        assert_eq!(
+            q_res
+                .get("cross_script_phonetic_hits")
+                .and_then(JsonVal::as_f64),
+            Some(0.0)
+        );
+
+        let r_args = parse_json(r#"{"query":"zzzz_unmatched_xyz"}"#).unwrap();
+        let r_res = dispatch_tool(&mut eng, &tok, "babelea_reason", &r_args).unwrap();
+        assert_eq!(r_res.get("passthrough").and_then(JsonVal::as_bool), Some(true));
+        assert_eq!(r_res.get("best_synthesis"), Some(&JsonVal::Null));
+        assert_eq!(
+            r_res
+                .get("multihop_chains")
+                .and_then(JsonVal::as_arr)
+                .map(|a| a.len()),
+            Some(0)
+        );
+        assert_eq!(
+            r_res
+                .get("symbolic_candidates")
+                .and_then(JsonVal::as_arr)
+                .map(|a| a.len()),
+            Some(0)
+        );
+        assert_eq!(r_res.get("coordinated_pair"), Some(&JsonVal::Null));
+        assert_eq!(
+            r_res
+                .get("cross_script_phonetic_hits")
+                .and_then(JsonVal::as_f64),
+            Some(0.0)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
