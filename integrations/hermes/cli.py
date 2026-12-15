@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -26,61 +27,73 @@ def _run_cli(args: Any) -> None:
     binary = resolve_babelea_binary(cfg.get("binary_path"), home)
     sub = getattr(args, "babelea_cmd", None)
 
-    if sub == "status":
-        store_dir = Path(cfg["store_dir"]).expanduser() if cfg.get("store_dir") else (home / "babelea")
-        if not binary:
-            print(json.dumps({"ok": False, "provider": "babelea", "error": "babelea binary not found"}, indent=2))
-            return
-        prov = BabeleaMemoryProvider()
-        prov.initialize("cli-status", hermes_home=str(home))
-        try:
-            assert prov._client is not None
-            stats = prov._client.call_tool("babelea_stats", {})
-        finally:
-            prov.shutdown()
+    if sub not in ("status", "remember", "query", "compact"):
+        print("Usage: hermes babelea <status|remember|query|compact>", file=sys.stderr)
+        sys.exit(2)
+
+    if not binary:
         print(
             json.dumps(
-                {
-                    "ok": True,
-                    "provider": "babelea",
-                    "binary": binary,
-                    "store_dir": str(store_dir),
-                    "stats": stats,
-                },
+                {"ok": False, "provider": "babelea", "error": "babelea binary not found"},
                 indent=2,
-                ensure_ascii=False,
             )
         )
-    elif sub == "remember":
-        prov = BabeleaMemoryProvider()
-        prov.initialize("cli-remember", hermes_home=str(home))
-        try:
-            out = prov.handle_tool_call("babelea_remember", {"text": args.text, "pin_core": args.core})
+        sys.exit(1)
+
+    prov = BabeleaMemoryProvider()
+    try:
+        if sub == "status":
+            store_dir = (
+                Path(cfg["store_dir"]).expanduser()
+                if cfg.get("store_dir")
+                else (home / "babelea")
+            )
+            prov.initialize("cli-status", hermes_home=str(home))
+            assert prov._client is not None
+            stats = prov._client.call_tool("babelea_stats", {})
+            print(
+                json.dumps(
+                    {
+                        "ok": True,
+                        "provider": "babelea",
+                        "binary": binary,
+                        "store_dir": str(store_dir),
+                        "stats": stats,
+                    },
+                    indent=2,
+                    ensure_ascii=False,
+                )
+            )
+        elif sub == "remember":
+            prov.initialize("cli-remember", hermes_home=str(home))
+            out = prov.handle_tool_call(
+                "babelea_remember", {"text": args.text, "pin_core": args.core}
+            )
             print(out)
-        finally:
-            prov.shutdown()
-    elif sub == "query":
-        prov = BabeleaMemoryProvider()
-        prov.initialize("cli-query", hermes_home=str(home))
-        try:
+        elif sub == "query":
+            prov.initialize("cli-query", hermes_home=str(home))
             out = prov.handle_tool_call("babelea_recall", {"query": args.query})
             print(out)
-        finally:
-            prov.shutdown()
-    elif sub == "compact":
-        prov = BabeleaMemoryProvider()
-        prov.initialize("cli-compact", hermes_home=str(home))
-        try:
+        elif sub == "compact":
+            prov.initialize("cli-compact", hermes_home=str(home))
             assert prov._client is not None and prov._store_dir is not None
             out = prov._client.call_tool(
                 "babelea_compact",
                 {"out_path": str(prov._store_dir / "memory.bpack")},
             )
             print(json.dumps(out, indent=2, ensure_ascii=False))
-        finally:
-            prov.shutdown()
-    else:
-        print("Usage: hermes babelea <status|remember|query|compact>")
+    except Exception as exc:
+        print(
+            json.dumps(
+                {"ok": False, "provider": "babelea", "error": str(exc)},
+                indent=2,
+                ensure_ascii=False,
+            ),
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    finally:
+        prov.shutdown()
 
 
 def register_cli(subparser: Any) -> None:

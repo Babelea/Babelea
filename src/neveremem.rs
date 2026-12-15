@@ -148,11 +148,11 @@ pub fn estimate_o200k_tokens(text: &str) -> usize {
 
     let flush_runs = |a: &mut usize, c: &mut usize, tok: &mut usize| {
         if *a > 0 {
-            *tok += (*a + 3) / 4;
+            *tok += (*a).div_ceil(4);
             *a = 0;
         }
         if *c > 0 {
-            *tok += (*c * 11 + 9) / 10;
+            *tok += (*c * 11).div_ceil(10);
             *c = 0;
         }
     };
@@ -344,31 +344,87 @@ fn extract_raw_markdown_body(raw: &str) -> Option<&str> {
     }
 }
 
+fn sanitize_frontmatter_scalar(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_space = false;
+    for ch in s.chars() {
+        if matches!(ch, '\n' | '\r' | '\t') || (ch as u32) < 0x20 {
+            if !prev_space && !out.is_empty() {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            prev_space = ch == ' ';
+        }
+    }
+    out.trim().to_string()
+}
+
+fn write_neveremem_atomic(path: &Path, content: &str) -> Result<(), String> {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "refusing to write through symlink {}",
+                path.display()
+            ));
+        }
+    }
+    crate::bpack::write_atomic_bytes(path, content.as_bytes()).map_err(|e| e.to_string())
+}
+
 fn serialize_entry_frontmatter(e: &MemoryEntry) -> String {
     let mut out = String::from("---\n");
-    out.push_str(&format!("id: {}\n", e.id));
+    out.push_str(&format!("id: {}\n", sanitize_frontmatter_scalar(&e.id)));
     out.push_str(&format!("type: {}\n", e.etype.as_str()));
-    out.push_str(&format!("subject: {}\n", e.subject));
-    if !e.updated.is_empty() {
-        out.push_str(&format!("updated: {}\n", e.updated));
+    let subj = sanitize_frontmatter_scalar(&e.subject);
+    out.push_str(&format!(
+        "subject: {}\n",
+        if subj.is_empty() { "self" } else { &subj }
+    ));
+    let updated = sanitize_frontmatter_scalar(&e.updated);
+    if !updated.is_empty() {
+        out.push_str(&format!("updated: {updated}\n"));
     }
-    if !e.event_date.is_empty() {
-        out.push_str(&format!("event_date: {}\n", e.event_date));
+    let event_date = sanitize_frontmatter_scalar(&e.event_date);
+    if !event_date.is_empty() {
+        out.push_str(&format!("event_date: {event_date}\n"));
     }
-    if !e.decayed.is_empty() {
-        out.push_str(&format!("decayed: {}\n", e.decayed));
+    let decayed = sanitize_frontmatter_scalar(&e.decayed);
+    if !decayed.is_empty() {
+        out.push_str(&format!("decayed: {decayed}\n"));
     }
     out.push_str(&format!("salience: {}\n", e.salience));
-    out.push_str(&format!("status: {}\n", e.status));
-    out.push_str(&format!("related: [{}]\n", e.related.join(", ")));
-    if !e.parent.is_empty() {
-        out.push_str(&format!("parent: {}\n", e.parent));
+    let status = sanitize_frontmatter_scalar(&e.status);
+    out.push_str(&format!(
+        "status: {}\n",
+        if status.is_empty() { "active" } else { &status }
+    ));
+    let rels: Vec<String> = e
+        .related
+        .iter()
+        .map(|r| sanitize_frontmatter_scalar(r).replace([',', '[', ']'], " "))
+        .filter(|r| !r.is_empty())
+        .collect();
+    out.push_str(&format!("related: [{}]\n", rels.join(", ")));
+    let parent = sanitize_frontmatter_scalar(&e.parent);
+    if !parent.is_empty() {
+        out.push_str(&format!("parent: {parent}\n"));
     }
     if !e.keywords.is_empty() {
-        out.push_str(&format!("keywords: [{}]\n", e.keywords.join(", ")));
+        let kws: Vec<String> = e
+            .keywords
+            .iter()
+            .map(|k| sanitize_frontmatter_scalar(k).replace([',', '[', ']'], " "))
+            .filter(|k| !k.is_empty())
+            .collect();
+        if !kws.is_empty() {
+            out.push_str(&format!("keywords: [{}]\n", kws.join(", ")));
+        }
     }
-    if !e.audience.is_empty() {
-        out.push_str(&format!("for: {}\n", e.audience));
+    let audience = sanitize_frontmatter_scalar(&e.audience);
+    if !audience.is_empty() {
+        out.push_str(&format!("for: {audience}\n"));
     }
     if e.depth != Depth::Surface {
         out.push_str(&format!("depth: {}\n", e.depth.as_str()));
@@ -420,6 +476,11 @@ pub fn load_memory_repo(repo_dir: &Path) -> Result<Vec<MemoryEntry>, String> {
         .map_err(|e| format!("cannot read entries dir {}: {e}", entries_dir.display()))?;
     let mut paths: Vec<PathBuf> = rd
         .filter_map(|r| r.ok().map(|e| e.path()))
+        .filter(|p| {
+            fs::symlink_metadata(p)
+                .map(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+                .unwrap_or(false)
+        })
         .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("md"))
         .filter(|p| p.file_name().and_then(|s| s.to_str()) != Some("INDEX.md"))
         .collect();
@@ -474,7 +535,17 @@ fn inject_within_budget_impl<F: Fn(&str) -> usize>(
     audience_filter: Option<&str>,
     count_tokens: F,
 ) -> InjectionPack {
-    let budget = budget_tokens.max(1);
+    if budget_tokens == 0 {
+        return InjectionPack {
+            core_fused: String::new(),
+            items: Vec::new(),
+            typed_items: Vec::new(),
+            settled_flags: Vec::new(),
+            used_tokens: 0,
+            selected_ids: Vec::new(),
+        };
+    }
+    let budget = budget_tokens;
     let today_days = today_iso.and_then(parse_iso_day);
 
     let active: Vec<&MemoryEntry> = entries
@@ -527,7 +598,19 @@ fn inject_within_budget_impl<F: Fn(&str) -> usize>(
             }
         }
     }
-    let core_fused = core_sentences.join("");
+    let mut core_fused = String::new();
+    for s in &core_sentences {
+        if !core_fused.is_empty() {
+            let prev_cjk = core_fused
+                .chars()
+                .last()
+                .is_some_and(|c| matches!(c, '。' | '！' | '？') || ('\u{3040}'..='\u{30ff}').contains(&c) || is_kanji(c));
+            if !prev_cjk {
+                core_fused.push(' ');
+            }
+        }
+        core_fused.push_str(s);
+    }
 
     let non_core: Vec<&MemoryEntry> = active
         .iter()
@@ -667,7 +750,17 @@ fn compress_raw_pack_impl<F: Fn(&str) -> usize>(
     budget_tokens: usize,
     count_tokens: F,
 ) -> InjectionPack {
-    let budget = budget_tokens.max(1);
+    if budget_tokens == 0 {
+        return InjectionPack {
+            core_fused: String::new(),
+            items: Vec::new(),
+            typed_items: Vec::new(),
+            settled_flags: Vec::new(),
+            used_tokens: 0,
+            selected_ids: Vec::new(),
+        };
+    }
+    let budget = budget_tokens;
     let q_terms = content_stems(query);
 
     let mut candidates: Vec<(f64, usize, String)> = Vec::new();
@@ -805,14 +898,34 @@ pub fn apply_deterministic_decay(
                 .path
                 .file_name()
                 .ok_or_else(|| "invalid entry filename".to_string())?;
-            let dst = archive_dir.join(fname);
+            let mut dst = archive_dir.join(fname);
+            if fs::symlink_metadata(&dst).is_ok() {
+                let stem = Path::new(fname)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("entry");
+                let ext = Path::new(fname).extension().and_then(|s| s.to_str());
+                let mut suffix = 2usize;
+                loop {
+                    let cand_name = match ext {
+                        Some(ex) if !ex.is_empty() => format!("{stem}-{suffix}.{ex}"),
+                        _ => format!("{stem}-{suffix}"),
+                    };
+                    let cand = archive_dir.join(cand_name);
+                    if fs::symlink_metadata(&cand).is_err() {
+                        dst = cand;
+                        break;
+                    }
+                    suffix = suffix.saturating_add(1);
+                }
+            }
             let rendered = serialize_entry_preserving_disk_body(&e);
-            fs::write(&dst, rendered).map_err(|err| err.to_string())?;
+            write_neveremem_atomic(&dst, &rendered)?;
             fs::remove_file(&e.path).map_err(|err| err.to_string())?;
             archived_count += 1;
         } else if changed {
             let rendered = serialize_entry_preserving_disk_body(&e);
-            fs::write(&e.path, rendered).map_err(|err| err.to_string())?;
+            write_neveremem_atomic(&e.path, &rendered)?;
             updated_count += 1;
         }
     }
@@ -885,7 +998,9 @@ fn ensure_index_destinations_safe(root_dir: &Path) -> Result<(), String> {
         let fname = fname_os.to_string_lossy();
         let p = item.path();
         if fname.eq_ignore_ascii_case("index.md") {
-            if fname != "INDEX.md" || !p.is_file() {
+            let meta = fs::symlink_metadata(&p)
+                .map_err(|e| format!("cannot inspect {}: {e}", p.display()))?;
+            if fname != "INDEX.md" || meta.file_type().is_symlink() || !meta.is_file() {
                 return Err(format!(
                     "refusing to overwrite non-Babelea index file {}",
                     p.display()
@@ -900,7 +1015,9 @@ fn ensure_index_destinations_safe(root_dir: &Path) -> Result<(), String> {
                 ));
             }
         } else if fname.eq_ignore_ascii_case("index.json") {
-            if fname != "index.json" || !p.is_file() {
+            let meta = fs::symlink_metadata(&p)
+                .map_err(|e| format!("cannot inspect {}: {e}", p.display()))?;
+            if fname != "index.json" || meta.file_type().is_symlink() || !meta.is_file() {
                 return Err(format!(
                     "refusing to overwrite non-Babelea index file {}",
                     p.display()
@@ -925,6 +1042,12 @@ fn dir_contains_neveremem_entry(dir: &Path) -> bool {
     };
     for item in rd.flatten() {
         let p = item.path();
+        let Ok(meta) = fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
         if p.extension().and_then(|s| s.to_str()) == Some("md") {
             if let Ok(raw) = fs::read_to_string(&p) {
                 if is_neveremem_entry_markdown(&raw) {
@@ -948,9 +1071,16 @@ fn has_babelea_owned_index_pair(root_dir: &Path) -> bool {
     for item in rd.flatten() {
         let fname = item.file_name();
         let s = fname.to_string_lossy();
-        if s == "INDEX.md" && item.path().is_file() {
+        let p = item.path();
+        let Ok(meta) = fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        if s == "INDEX.md" {
             saw_md = true;
-        } else if s == "index.json" && item.path().is_file() {
+        } else if s == "index.json" {
             saw_json = true;
         }
     }
@@ -1000,12 +1130,14 @@ pub fn build_repository_index(repo_dir: &Path) -> Result<usize, String> {
 
     let mut json_rows = Vec::with_capacity(entries.len());
     for e in &entries {
-        let title = first_summary_line(&e.body);
+        let title = sanitize_frontmatter_scalar(&first_summary_line(&e.body));
+        let safe_id = sanitize_frontmatter_scalar(&e.id);
+        let safe_subject = sanitize_frontmatter_scalar(&e.subject);
         let line = format!(
             "- `{}` ({} / {}) — {}\n",
-            e.id,
+            safe_id,
             e.etype.as_str(),
-            e.subject,
+            safe_subject,
             title
         );
         let c = estimate_o200k_tokens(&line);
@@ -1033,9 +1165,9 @@ pub fn build_repository_index(repo_dir: &Path) -> Result<usize, String> {
         ));
     }
 
-    fs::write(root_dir.join("INDEX.md"), &index_md).map_err(|e| e.to_string())?;
+    write_neveremem_atomic(&root_dir.join("INDEX.md"), &index_md)?;
     let index_json = format!("[\n{}\n]\n", json_rows.join(",\n"));
-    fs::write(root_dir.join("index.json"), index_json).map_err(|e| e.to_string())?;
+    write_neveremem_atomic(&root_dir.join("index.json"), &index_json)?;
 
     if !by_subject.is_empty() || !by_parent.is_empty() {
         let sub_root = root_dir.join("index");
@@ -1043,7 +1175,7 @@ pub fn build_repository_index(repo_dir: &Path) -> Result<usize, String> {
         for (subj, lines) in by_subject {
             let safe = sanitize_rel_path(&subj);
             let p = sub_root.join(format!("subject-{safe}.md"));
-            fs::write(p, lines.concat()).map_err(|e| e.to_string())?;
+            write_neveremem_atomic(&p, &lines.concat())?;
         }
         for (par, lines) in by_parent {
             let rel = sanitize_rel_path(&par);
@@ -1051,7 +1183,7 @@ pub fn build_repository_index(repo_dir: &Path) -> Result<usize, String> {
             if let Some(parent_dir) = p.parent() {
                 fs::create_dir_all(parent_dir).map_err(|e| e.to_string())?;
             }
-            fs::write(p, lines.concat()).map_err(|e| e.to_string())?;
+            write_neveremem_atomic(&p, &lines.concat())?;
         }
     }
 
@@ -1138,13 +1270,16 @@ pub fn ingest_raw_text_to_repo(
             let old = &mut existing[idx];
             old.updated = opts.today_iso.clone();
             old.salience = old.salience.max(salience);
+            if old.status != "active" {
+                old.status = "active".to_string();
+            }
             if old.depth == Depth::Settled && depth == Depth::Surface {
                 old.depth = Depth::Surface;
             }
             if opts.pin {
                 old.pin = true;
             }
-            fs::write(&old.path, serialize_entry_preserving_disk_body(old)).map_err(|e| e.to_string())?;
+            write_neveremem_atomic(&old.path, &serialize_entry_preserving_disk_body(old))?;
             if !report.updated_ids.contains(&old.id) {
                 report.updated_ids.push(old.id.clone());
             }
@@ -1171,8 +1306,7 @@ pub fn ingest_raw_text_to_repo(
                     if !old.related.contains(&new_id) && old.related.len() < MAX_RELATED {
                         old.related.push(new_id.clone());
                     }
-                    fs::write(&old.path, serialize_entry_preserving_disk_body(old))
-                        .map_err(|e| e.to_string())?;
+                    write_neveremem_atomic(&old.path, &serialize_entry_preserving_disk_body(old))?;
                     if !report.superseded_ids.contains(&old.id) {
                         report.superseded_ids.push(old.id.clone());
                     }
@@ -1183,7 +1317,7 @@ pub fn ingest_raw_text_to_repo(
             if !linked && shares_strong_keyword_bridge(&keywords, &old.keywords, &old.body) {
                 if !old.related.contains(&new_id) && old.related.len() < MAX_RELATED {
                     old.related.push(new_id.clone());
-                    let _ = fs::write(&old.path, serialize_entry_preserving_disk_body(old));
+                    write_neveremem_atomic(&old.path, &serialize_entry_preserving_disk_body(old))?;
                 }
                 linked = true;
             }
@@ -1218,7 +1352,7 @@ pub fn ingest_raw_text_to_repo(
             locked: depth == Depth::Core,
             body: grounded_preview,
         };
-        fs::write(&path, serialize_entry_markdown(&entry)).map_err(|e| e.to_string())?;
+        write_neveremem_atomic(&path, &serialize_entry_markdown(&entry))?;
         report.created_ids.push(new_id);
         existing.push(entry);
     }
@@ -1328,10 +1462,34 @@ fn sentence_overlap_score(sent: &str, query: &str, q_terms: &[String]) -> f64 {
     hits as f64 / (q_terms.len() as f64)
 }
 
+fn is_sentence_period_abbreviation(cur_with_dot: &str) -> bool {
+    let without_dot = cur_with_dot.strip_suffix('.').unwrap_or(cur_with_dot);
+    let token = without_dot
+        .rsplit(|c: char| c.is_whitespace() || matches!(c, '(' | '[' | '"' | '\'' | '—' | '–'))
+        .next()
+        .unwrap_or("");
+    if token.is_empty() {
+        return true;
+    }
+    // Single-letter initials (e.g., "J.") or multi-dot abbreviations (e.g., "e.g.", "i.e.", "U.S.").
+    if token.len() == 1 && token.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return true;
+    }
+    if token.contains('.') {
+        return true;
+    }
+    matches!(
+        token.to_ascii_lowercase().as_str(),
+        "mr" | "mrs" | "ms" | "dr" | "prof" | "sr" | "jr" | "st" | "vs" | "etc" | "eg" | "ie"
+            | "fig" | "no" | "vol" | "inc" | "ltd" | "co"
+    )
+}
+
 fn split_clean_sentences(body: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
-    for ch in body.chars() {
+    let mut chars = body.chars().peekable();
+    while let Some(ch) = chars.next() {
         if ch == '\n' {
             let t = cur.trim();
             if !t.is_empty() {
@@ -1341,7 +1499,12 @@ fn split_clean_sentences(body: &str) -> Vec<String> {
             continue;
         }
         cur.push(ch);
-        if matches!(ch, '。' | '！' | '？' | '!' | '?') {
+        let next_is_boundary = chars
+            .peek()
+            .is_none_or(|c| c.is_whitespace() || matches!(c, ')' | ']' | '"' | '\'' | '”' | '’'));
+        let is_sentence_end = matches!(ch, '。' | '！' | '？' | '!' | '?')
+            || (ch == '.' && next_is_boundary && !is_sentence_period_abbreviation(&cur));
+        if is_sentence_end {
             let t = cur.trim();
             if !t.is_empty() {
                 out.push(t.to_string());
@@ -1436,7 +1599,24 @@ fn sanitize_rel_path(s: &str) -> String {
 }
 
 fn json_str_inner(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 fn extract_ingest_statements(raw: &str) -> Vec<String> {
@@ -1476,7 +1656,7 @@ fn extract_ingest_statements(raw: &str) -> Vec<String> {
 }
 
 fn is_trivial_greeting(s: &str) -> bool {
-    let core = s.trim_end_matches(|c| matches!(c, '。' | '！' | '!' | '.'));
+    let core = s.trim_end_matches(['。', '！', '!', '.']);
     matches!(
         core,
         "こんにちは"

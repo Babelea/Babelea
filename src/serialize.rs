@@ -233,25 +233,51 @@ pub fn serialize_transition_chains<T: Tokenizer>(
     delimiter: TokenId,
     tokenizer: &T,
 ) -> Vec<TokenId> {
-    let mut out = Vec::with_capacity(pack.total_tokens);
+    serialize_transition_chains_within_budget(store, pack, delimiter, tokenizer, usize::MAX)
+}
+
+/// Budget-bounded variant of [`serialize_transition_chains`]: emits `[CURRENT ...]`
+/// transition pairs when they fit within `budget_tokens`, falling back to the raw
+/// fact tokens (or stopping) so the serialized output never exceeds `budget_tokens`.
+pub fn serialize_transition_chains_within_budget<T: Tokenizer>(
+    store: &Store,
+    pack: &Pack,
+    delimiter: TokenId,
+    tokenizer: &T,
+    budget_tokens: usize,
+) -> Vec<TokenId> {
+    let mut out = Vec::with_capacity(pack.total_tokens.min(budget_tokens));
     for id in &pack.facts {
-        if let Some(fact) = store.get(*id) {
-            if !out.is_empty() {
-                out.push(delimiter);
-            }
-            if let Some(prev_id) = fact.supersedes {
-                if let Some(prev) = store.get(prev_id) {
-                    let cur_text = tokenizer.decode(&fact.block.tokens);
-                    let past_text = tokenizer.decode(&prev.block.tokens);
-                    let cur_day = fact.valid_from.or(Some(fact.recorded_at));
-                    let past_day = prev.valid_from.or(Some(prev.recorded_at));
-                    let formatted = format_transition_pair(cur_day, &cur_text, past_day, &past_text);
-                    out.extend(tokenizer.encode_text(&formatted));
-                    continue;
+        let Some(fact) = store.get(*id) else {
+            continue;
+        };
+        let delim_cost = usize::from(!out.is_empty());
+        let piece: Vec<TokenId> = if let Some(prev_id) = fact.supersedes {
+            if let Some(prev) = store.get(prev_id) {
+                let cur_text = tokenizer.decode(&fact.block.tokens);
+                let past_text = tokenizer.decode(&prev.block.tokens);
+                let cur_day = fact.valid_from.or(Some(fact.recorded_at));
+                let past_day = prev.valid_from.or(Some(prev.recorded_at));
+                let formatted = format_transition_pair(cur_day, &cur_text, past_day, &past_text);
+                let encoded = tokenizer.encode_text(&formatted);
+                if out.len() + delim_cost + encoded.len() <= budget_tokens {
+                    encoded
+                } else {
+                    fact.block.tokens.clone()
                 }
+            } else {
+                fact.block.tokens.clone()
             }
-            out.extend_from_slice(&fact.block.tokens);
+        } else {
+            fact.block.tokens.clone()
+        };
+        if out.len() + delim_cost + piece.len() > budget_tokens {
+            continue;
         }
+        if delim_cost == 1 {
+            out.push(delimiter);
+        }
+        out.extend_from_slice(&piece);
     }
     out
 }

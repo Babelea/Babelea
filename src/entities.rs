@@ -8,7 +8,7 @@
 //!   count anywhere. A single capitalized word counts when it is not
 //!   sentence-initial, and also at sentence start unless it is a
 //!   closed-class function word (determiner, pronoun, preposition,
-//!   auxiliary, conjunction — see [`FUNCTION_WORDS`]): in
+//!   auxiliary, conjunction — see `FUNCTION_WORDS`): in
 //!   fact-style statements a sentence-initial content word that is
 //!   capitalized is a proper noun, while ordinary sentence starts
 //!   are overwhelmingly function words (draft rule). Runs containing
@@ -28,7 +28,7 @@
 //!   a Place (suffix included); before 株式会社/大学/学校 an
 //!   Organization (suffix included); 株式会社 as a prefix also starts
 //!   an Organization. The run is the maximal CJK sequence before the
-//!   suffix, at most [`MAX_RUN`] chars, and stops at particle characters
+//!   suffix, at most `MAX_RUN` chars, and stops at particle characters
 //!   (は/が/を/に/の/も/と/へ/で), which act as boundaries (draft rule).
 //!
 //! Overlaps resolve in favour of the earliest, then longest, span.

@@ -457,7 +457,7 @@ fn is_shape_fact<T: Tokenizer>(
     tokenizer: &T,
     id: crate::fact::FactId,
 ) -> bool {
-    store.get(id).map_or(false, |f| {
+    store.get(id).is_some_and(|f| {
         tokenizer
             .decode(&f.block.tokens)
             .split(|c: char| !c.is_ascii_alphabetic())
@@ -552,7 +552,17 @@ fn retain_anchor_bands<T: Tokenizer>(
     let score_of: std::collections::HashMap<crate::fact::FactId, f64> =
         scored.iter().copied().collect();
     let cost = |id: &crate::fact::FactId| {
-        store.get(*id).map(|f| f.token_len() + 1).unwrap_or(1)
+        let Some(f) = store.get(*id) else {
+            return 1;
+        };
+        let title_extra = if cfg.serialize_fact_titles {
+            crate::serialize::title_prefix(f, tokenizer)
+                .map(|p| tokenizer.encode_text(&p).len())
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        f.token_len() + 1 + title_extra
     };
     let mut facts: Vec<crate::fact::FactId> = base.facts.clone();
     let mut used = base.total_tokens;
@@ -579,7 +589,7 @@ fn retain_anchor_bands<T: Tokenizer>(
             shape.contains(id)
                 && matches
                     .get(id)
-                    .map_or(false, |m| m.iter().any(|ai| shape_eligible(*ai)))
+                    .is_some_and(|m| m.iter().any(|ai| shape_eligible(*ai)))
         })
         .collect();
     // Retain one candidate: make budget room by evicting band
@@ -609,7 +619,7 @@ fn retain_anchor_bands<T: Tokenizer>(
                         .iter()
                         .copied()
                         .filter(|id| {
-                            matches.get(id).map_or(false, |m| m.contains(&i))
+                            matches.get(id).is_some_and(|m| m.contains(&i))
                         })
                         .collect();
                     if reps.len() == 1 {
@@ -666,7 +676,7 @@ fn retain_anchor_bands<T: Tokenizer>(
                 *s >= min_score
                     && !facts.contains(id)
                     && (!shape_only || shape.contains(id))
-                    && matches.get(id).map_or(false, |m| m.contains(&ai))
+                    && matches.get(id).is_some_and(|m| m.contains(&ai))
             })
             .collect();
         ranked.sort_by(|a, b| {
@@ -687,7 +697,7 @@ fn retain_anchor_bands<T: Tokenizer>(
             && cfg.anchor_retention_floor_ratio > 0.0
             && !facts
                 .iter()
-                .any(|id| matches.get(id).map_or(false, |m| m.contains(&ai)))
+                .any(|id| matches.get(id).is_some_and(|m| m.contains(&ai)))
         {
             if let Some(best) = best_candidate(ai, floor, false, &facts, &reference) {
                 retain_one(
@@ -706,7 +716,7 @@ fn retain_anchor_bands<T: Tokenizer>(
             && shape_eligible(ai)
             && !facts.iter().any(|id| {
                 shape.contains(id)
-                    && matches.get(id).map_or(false, |m| m.contains(&ai))
+                    && matches.get(id).is_some_and(|m| m.contains(&ai))
             })
         {
             if let Some(best) =
@@ -841,7 +851,7 @@ fn repack_base<T: Tokenizer>(
                         &fact_identifiers(store, tokenizer, *id),
                         &reserve_reference,
                     ))
-                && store.get(*id).map_or(false, |f| {
+                && store.get(*id).is_some_and(|f| {
                     fact_matches_anchor_texts(tokenizer, f, &next_anchors)
                         && !fact_matches_anchor_texts(tokenizer, f, &state_anchors)
                 })

@@ -30,6 +30,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -102,6 +103,36 @@ except ImportError:
         def get_tool_schemas(self) -> List[Dict[str, Any]]: ...
 
 
+def _current_utc_day() -> int:
+    return int(time.time() // 86400)
+
+
+def _expand_mount_spec(spec: str) -> str:
+    s = spec.strip()
+    if "=" not in s:
+        return s
+    lhs, rhs = s.split("=", 1)
+    expanded_rhs = str(Path(rhs.strip()).expanduser())
+    return f"{lhs.strip()}={expanded_rhs}"
+
+
+def _extract_message_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts: List[str] = []
+        for item in content:
+            if isinstance(item, str) and item.strip():
+                parts.append(item.strip())
+            elif isinstance(item, dict):
+                if item.get("type") == "text" or "text" in item:
+                    txt = item.get("text")
+                    if isinstance(txt, str) and txt.strip():
+                        parts.append(txt.strip())
+        return "\n".join(parts)
+    return ""
+
+
 def resolve_babelea_binary(
     configured_bin: Optional[str] = None,
     hermes_home: Optional[Path] = None,
@@ -141,8 +172,12 @@ def load_provider_config(hermes_home: Path) -> Dict[str, Any]:
 
 def atomic_write_json(path: Path, data: Dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}-{threading.get_ident()}")
+    content = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(content)
+        fh.flush()
+        os.fsync(fh.fileno())
     os.replace(tmp, path)
 
 
@@ -158,14 +193,16 @@ class _BabeleaRpcClient:
         mem_repo_dir: Path,
         auto_compact: int = 2048,
         mounts: Optional[List[str]] = None,
+        stderr_log: Optional[Path] = None,
     ) -> None:
         self._binary = binary
         self._bpack_path = bpack_path
         self._tomb_path = tomb_path
         self._wal_path = wal_path
         self._mem_repo_dir = mem_repo_dir
-        self._auto_compact = auto_compact
-        self._mounts = list(mounts or [])
+        self._auto_compact = max(0, int(auto_compact))
+        self._mounts = [_expand_mount_spec(m) for m in (mounts or []) if str(m).strip()]
+        self._stderr_log = stderr_log or (bpack_path.parent / "serve.log")
         self._lock = threading.RLock()
         self._req_id = 0
         self._proc: Optional[subprocess.Popen[str]] = None
@@ -191,21 +228,29 @@ class _BabeleaRpcClient:
         for m in self._mounts:
             if m.strip():
                 cmd.extend(["--mount", m.strip()])
-        self._proc = subprocess.Popen(
-            cmd,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            encoding="utf-8",
-            bufsize=1,
-        )
+        stderr_fh = None
+        try:
+            self._stderr_log.parent.mkdir(parents=True, exist_ok=True)
+            stderr_fh = open(self._stderr_log, "a", encoding="utf-8")
+        except OSError:
+            stderr_fh = None
+        try:
+            self._proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=stderr_fh if stderr_fh is not None else subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                bufsize=1,
+            )
+        finally:
+            if stderr_fh is not None:
+                stderr_fh.close()
         return self._proc
 
     def call_tool(self, tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         with self._lock:
-            proc = self._ensure_started()
-            assert proc.stdin is not None and proc.stdout is not None
             self._req_id += 1
             req = {
                 "jsonrpc": "2.0",
@@ -214,20 +259,24 @@ class _BabeleaRpcClient:
                 "params": {"name": tool_name, "arguments": arguments},
             }
             payload = json.dumps(req, ensure_ascii=False) + "\n"
-            try:
-                proc.stdin.write(payload)
-                proc.stdin.flush()
-                line = proc.stdout.readline()
-            except BrokenPipeError:
-                self.close()
+            line = ""
+            for attempt in range(2):
                 proc = self._ensure_started()
                 assert proc.stdin is not None and proc.stdout is not None
-                proc.stdin.write(payload)
-                proc.stdin.flush()
-                line = proc.stdout.readline()
+                try:
+                    proc.stdin.write(payload)
+                    proc.stdin.flush()
+                    line = proc.stdout.readline()
+                except (BrokenPipeError, OSError):
+                    line = ""
+                if line:
+                    break
+                self.close()
+                if attempt == 1:
+                    raise RuntimeError(
+                        f"babelea serve exited unexpectedly on {tool_name} (see {self._stderr_log})"
+                    )
 
-            if not line:
-                raise RuntimeError(f"babelea serve exited unexpectedly on {tool_name}")
             resp = json.loads(line)
             if "error" in resp:
                 raise RuntimeError(f"babelea RPC error: {resp['error']}")
@@ -242,14 +291,24 @@ class _BabeleaRpcClient:
     def close(self) -> None:
         with self._lock:
             if self._proc is not None:
+                proc = self._proc
+                self._proc = None
                 try:
-                    if self._proc.stdin:
-                        self._proc.stdin.close()
-                    self._proc.wait(timeout=3.0)
+                    if proc.stdin:
+                        proc.stdin.close()
+                    proc.wait(timeout=3.0)
                 except Exception:
-                    self._proc.kill()
+                    proc.kill()
+                    try:
+                        proc.wait(timeout=1.0)
+                    except Exception:
+                        pass
                 finally:
-                    self._proc = None
+                    if proc.stdout:
+                        try:
+                            proc.stdout.close()
+                        except Exception:
+                            pass
 
 
 class BabeleaMemoryProvider(MemoryProvider):
@@ -268,9 +327,11 @@ class BabeleaMemoryProvider(MemoryProvider):
         self._sync_thread: Optional[threading.Thread] = None
         self._prefetch_thread: Optional[threading.Thread] = None
         self._prefetch_lock = threading.Lock()
+        self._state_lock = threading.Lock()
         self._prefetched: Optional[Tuple[str, str, str, Optional[RecallStatus]]] = None
         self._last_recall_status: Optional[RecallStatus] = None
         self._checkpoint_digests: set[str] = set()
+        self._archived_msg_digests: set[str] = set()
         self._turn_counter: int = 0
 
     @property
@@ -291,6 +352,10 @@ class BabeleaMemoryProvider(MemoryProvider):
         )
 
     def initialize(self, session_id: str, **kwargs: Any) -> None:
+        # Close any previously running daemon cleanly if re-initialized.
+        if self._client is not None:
+            self.shutdown()
+
         raw_home = kwargs.get("hermes_home") or os.environ.get("HERMES_HOME") or (Path.home() / ".hermes")
         self._hermes_home = Path(str(raw_home)).expanduser()
         self._session_id = session_id or "default"
@@ -303,12 +368,13 @@ class BabeleaMemoryProvider(MemoryProvider):
         self._store_dir = (
             Path(raw_store).expanduser() if raw_store else (self._hermes_home / "babelea")
         )
-        self._budget_tokens = int(cfg.get("budget_tokens") or 256)
+        raw_budget = cfg.get("budget_tokens")
+        self._budget_tokens = 256 if raw_budget is None else max(0, int(raw_budget))
         raw_mounts = cfg.get("mounts") or []
         if isinstance(raw_mounts, str):
-            self._mounts = [m.strip() for m in raw_mounts.split(",") if m.strip()]
+            self._mounts = [_expand_mount_spec(m) for m in raw_mounts.split(",") if m.strip()]
         elif isinstance(raw_mounts, list):
-            self._mounts = [str(m).strip() for m in raw_mounts if str(m).strip()]
+            self._mounts = [_expand_mount_spec(str(m)) for m in raw_mounts if str(m).strip()]
         else:
             self._mounts = []
 
@@ -316,63 +382,82 @@ class BabeleaMemoryProvider(MemoryProvider):
         if not binary:
             raise RuntimeError(self.unavailable_reason())
 
-        self._client = _BabeleaRpcClient(
+        raw_auto_compact = cfg.get("auto_compact")
+        auto_compact = 2048 if raw_auto_compact is None else max(0, int(raw_auto_compact))
+
+        client = _BabeleaRpcClient(
             binary=binary,
             bpack_path=self._store_dir / "memory.bpack",
             tomb_path=self._store_dir / "memory.btomb",
             wal_path=self._store_dir / "memory.bwal",
             mem_repo_dir=self._store_dir / "mem_repo",
-            auto_compact=int(cfg.get("auto_compact") or 2048),
+            auto_compact=auto_compact,
             mounts=self._mounts,
+            stderr_log=self._store_dir / "serve.log",
         )
+        self._client = client
         # Eagerly verify/auto-init store on startup (`babelea serve` auto-creates empty .bpack)
-        self._client.call_tool("babelea_stats", {})
+        client.call_tool("babelea_stats", {})
 
     def system_prompt_block(self) -> str:
         # Unlabeled pre-existing memories arrive dynamically via `prefetch()`; no static prompt bloat.
         return ""
 
     def _compute_recall(self, query: str, sid: str) -> Tuple[str, Optional[RecallStatus]]:
-        if self._client is None or is_trivial_prompt(query):
+        client = self._client
+        if client is None or is_trivial_prompt(query) or self._budget_tokens <= 0:
             return "", None
 
         parts: List[str] = []
         fact_count = 0
 
-        if self._mounts:
-            stig = self._client.call_tool(
-                "babelea_stigmergy",
-                {"query": query, "budget_tokens": self._budget_tokens, "max_waves": 3},
+        # Split the configured budget between neveremem (<= 1/3) and main overlay recall
+        # so combined output strictly stays within `self._budget_tokens`.
+        nv_budget = self._budget_tokens // 3
+        nv_used = 0
+        nv: Dict[str, Any] = {}
+        if nv_budget > 0:
+            nv = client.call_tool(
+                "babelea_neveremem_inject",
+                {"query": query, "budget_tokens": nv_budget},
             )
-            if not stig.get("passthrough", True):
-                prem = str(stig.get("intrinsic_premise") or "").strip()
-                if prem:
-                    parts.append(prem)
-                    slots = stig.get("slots")
-                    fact_count += len(slots) if isinstance(slots, list) else 1
+            nv_grounded = nv.get("grounded_items")
+            has_nv_hit = isinstance(nv_grounded, list) and len(nv_grounded) > 0
+            if has_nv_hit:
+                nv_used = min(nv_budget, int(nv.get("used_tokens") or 0))
         else:
-            turn = self._client.call_tool(
-                "babelea_session_turn",
-                {
-                    "session_id": sid,
-                    "query": query,
-                    "budget_tokens": self._budget_tokens,
-                },
-            )
-            if not turn.get("passthrough", True):
-                prem = str(turn.get("premise_text") or "").strip()
-                if prem:
-                    parts.append(prem)
-                    kf = turn.get("known_facts")
-                    fact_count += len(kf) if isinstance(kf, list) and kf else 1
+            nv_grounded = []
+            has_nv_hit = False
 
-        # Check 3-layer Neveremem repository for pinned core profile & content-grounded memories
-        nv = self._client.call_tool(
-            "babelea_neveremem_inject",
-            {"query": query, "budget_tokens": max(64, self._budget_tokens // 2)},
-        )
-        nv_grounded = nv.get("grounded_items")
-        has_nv_hit = isinstance(nv_grounded, list) and len(nv_grounded) > 0
+        main_budget = max(0, self._budget_tokens - nv_used)
+        if main_budget > 0:
+            if self._mounts:
+                stig = client.call_tool(
+                    "babelea_stigmergy",
+                    {"query": query, "budget_tokens": main_budget, "max_waves": 3},
+                )
+                if not stig.get("passthrough", True):
+                    prem = str(stig.get("intrinsic_premise") or "").strip()
+                    if prem:
+                        parts.append(prem)
+                        slots = stig.get("slots")
+                        fact_count += len(slots) if isinstance(slots, list) else 1
+            else:
+                turn = client.call_tool(
+                    "babelea_session_turn",
+                    {
+                        "session_id": sid,
+                        "query": query,
+                        "budget_tokens": main_budget,
+                    },
+                )
+                if not turn.get("passthrough", True):
+                    prem = str(turn.get("premise_text") or "").strip()
+                    if prem:
+                        parts.append(prem)
+                        kf = turn.get("known_facts")
+                        fact_count += len(kf) if isinstance(kf, list) and kf else 1
+
         if parts or has_nv_hit:
             core_fused = str(nv.get("core_fused") or "").strip()
             if core_fused and core_fused not in " ".join(parts):
@@ -436,23 +521,31 @@ class BabeleaMemoryProvider(MemoryProvider):
         return self._last_recall_status
 
     def _ingest_turn_sync(self, sid: str, user_content: str, assistant_content: str) -> None:
-        if self._client is None:
+        client = self._client
+        if client is None:
             return
-        self._turn_counter += 1
-        turn_id = f"{sid}-t{self._turn_counter}"
-        u_clean = (user_content or "").strip()
-        a_clean = (assistant_content or "").strip()
+        with self._state_lock:
+            self._turn_counter += 1
+            turn_num = self._turn_counter
+        turn_id = f"{sid}-t{turn_num}"
+        u_clean = _extract_message_text(user_content)
+        a_clean = _extract_message_text(assistant_content)
         combined = "\n".join(p for p in (u_clean, a_clean) if p)
         if not combined:
             return
-        self._client.call_tool(
+        client.call_tool(
             "babelea_memory_append",
-            {"session_id": sid, "turn_id": turn_id, "text": combined[:4000]},
+            {
+                "session_id": sid,
+                "turn_id": turn_id,
+                "day": _current_utc_day(),
+                "text": combined[:4000],
+            },
         )
         # Distill user statements into delta overlay with base+delta auto-supersession
         if u_clean and not is_trivial_prompt(u_clean) and not u_clean.endswith(("?", "？")):
             if len(u_clean) <= 500:
-                self._client.call_tool(
+                client.call_tool(
                     "babelea_upsert",
                     {"text": u_clean, "pack": "hermes", "auto_supersede": True},
                 )
@@ -489,49 +582,71 @@ class BabeleaMemoryProvider(MemoryProvider):
         require_checkpoint: bool = False,
     ) -> str:
         """Idempotent Pre-Compress Checkpoint API v2: durably archives transcript evidence."""
-        if self._client is None:
+        client = self._client
+        if client is None:
             if require_checkpoint:
                 raise RuntimeError("Babelea client is not initialized for pre-compress checkpoint")
             return ""
 
-        text_rows: List[str] = []
+        text_rows: List[Tuple[str, str]] = []
         for m in messages or []:
             if not isinstance(m, dict):
                 continue
             role = str(m.get("role") or "")
             if role not in ("user", "assistant"):
                 continue
-            content = m.get("content")
-            if isinstance(content, str) and content.strip():
-                text_rows.append(f"{role}: {content.strip()}")
+            txt = _extract_message_text(m.get("content"))
+            if txt:
+                text_rows.append((role, txt))
 
         if not text_rows:
             return "babelea-checkpoint:empty"
 
-        payload = "\n".join(text_rows)
+        payload = "\n".join(f"{r}: {t}" for r, t in text_rows)
         digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
-        if digest in self._checkpoint_digests:
-            return f"babelea-checkpoint:{digest[:12]}"
+        with self._state_lock:
+            if digest in self._checkpoint_digests:
+                return f"babelea-checkpoint:{digest[:12]}"
 
         try:
-            for idx, row in enumerate(text_rows[-16:]):
-                self._client.call_tool(
+            today_day = _current_utc_day()
+            new_user_rows: List[str] = []
+            for role, txt in text_rows:
+                row = f"{role}: {txt}"
+                msg_hash = hashlib.sha256(row.encode("utf-8")).hexdigest()[:16]
+                with self._state_lock:
+                    already = msg_hash in self._archived_msg_digests
+                if already:
+                    continue
+                client.call_tool(
                     "babelea_memory_append",
                     {
                         "session_id": self._session_id,
-                        "turn_id": f"ckpt-{digest[:8]}-{idx}",
+                        "turn_id": f"ckpt-{msg_hash}",
+                        "day": today_day,
                         "text": row[:2000],
                     },
                 )
-            user_only = "\n".join(
-                r[len("user: ") :] for r in text_rows[-16:] if r.startswith("user: ")
-            )
-            if user_only.strip():
-                self._client.call_tool(
-                    "babelea_neveremem_ingest",
-                    {"text": user_only[:4000]},
-                )
-            self._checkpoint_digests.add(digest)
+                with self._state_lock:
+                    self._archived_msg_digests.add(msg_hash)
+                if role == "user":
+                    new_user_rows.append(txt)
+
+            # Chunk user utterances into <=4000 char batches for Neveremem distillation.
+            batch: List[str] = []
+            batch_len = 0
+            for u in new_user_rows:
+                if batch and batch_len + len(u) + 1 > 4000:
+                    client.call_tool("babelea_neveremem_ingest", {"text": "\n".join(batch)})
+                    batch = []
+                    batch_len = 0
+                batch.append(u[:4000])
+                batch_len += len(batch[-1]) + 1
+            if batch:
+                client.call_tool("babelea_neveremem_ingest", {"text": "\n".join(batch)})
+
+            with self._state_lock:
+                self._checkpoint_digests.add(digest)
             return f"babelea-checkpoint:{digest[:12]}"
         except Exception:
             if require_checkpoint:
@@ -546,27 +661,28 @@ class BabeleaMemoryProvider(MemoryProvider):
         content: str,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> None:
-        if self._client is None:
+        client = self._client
+        if client is None:
             return
         prev = ""
         if isinstance(metadata, dict):
             prev = str(metadata.get("previous_content") or "").strip()
         try:
             if prev and action in ("replace", "remove"):
-                q = self._client.call_tool("babelea_query", {"query": prev, "top_k": 4})
+                q = client.call_tool("babelea_query", {"query": prev, "top_k": 4})
                 for h in q.get("hits") or []:
                     if isinstance(h, dict) and str(h.get("text") or "").strip() == prev:
                         fid = h.get("fact_id")
-                        if isinstance(fid, int):
-                            self._client.call_tool("babelea_tombstone", {"fact_id": fid})
+                        if isinstance(fid, int) or (isinstance(fid, str) and fid.isdigit()):
+                            client.call_tool("babelea_tombstone", {"fact_id": str(fid)})
             if action in ("add", "replace") and (content or "").strip():
                 if target == "user":
-                    self._client.call_tool(
+                    client.call_tool(
                         "babelea_neveremem_ingest",
                         {"text": content.strip(), "force_core": True, "pin": True},
                     )
                 else:
-                    self._client.call_tool(
+                    client.call_tool(
                         "babelea_upsert",
                         {
                             "text": content.strip(),
@@ -603,9 +719,10 @@ class BabeleaMemoryProvider(MemoryProvider):
             self._sync_thread.join(timeout=3.0)
         if self._prefetch_thread is not None and self._prefetch_thread.is_alive():
             self._prefetch_thread.join(timeout=1.0)
-        if self._client is not None:
-            self._client.close()
-            self._client = None
+        client = self._client
+        self._client = None
+        if client is not None:
+            client.close()
 
     def get_tool_schemas(self) -> List[Dict[str, Any]]:
         return [
@@ -655,8 +772,8 @@ class BabeleaMemoryProvider(MemoryProvider):
                     "type": "object",
                     "properties": {
                         "fact_id": {
-                            "type": "integer",
-                            "description": "Numeric FactId returned by babelea_recall or babelea_remember.",
+                            "type": "string",
+                            "description": "64-bit FactId (decimal string or integer) returned by babelea_recall or babelea_remember.",
                         }
                     },
                     "required": ["fact_id"],
@@ -666,7 +783,8 @@ class BabeleaMemoryProvider(MemoryProvider):
 
     def handle_tool_call(self, tool_name: str, args: Dict[str, Any], **kwargs: Any) -> str:
         del kwargs
-        if self._client is None:
+        client = self._client
+        if client is None:
             return json.dumps({"error": "Babelea provider not initialized"}, ensure_ascii=False)
 
         if tool_name == "babelea_remember":
@@ -674,11 +792,11 @@ class BabeleaMemoryProvider(MemoryProvider):
             if not text:
                 return json.dumps({"error": "missing 'text'"}, ensure_ascii=False)
             pin_core = bool(args.get("pin_core", False))
-            up = self._client.call_tool(
+            up = client.call_tool(
                 "babelea_upsert",
                 {"text": text, "pack": "hermes", "auto_supersede": True},
             )
-            nv = self._client.call_tool(
+            nv = client.call_tool(
                 "babelea_neveremem_ingest",
                 {"text": text, "force_core": pin_core, "pin": pin_core},
             )
@@ -694,29 +812,49 @@ class BabeleaMemoryProvider(MemoryProvider):
 
         if tool_name == "babelea_recall":
             query = str(args.get("query") or "").strip()
-            budget = int(args.get("budget_tokens") or self._budget_tokens)
-            reason = self._client.call_tool(
+            raw_budget = args.get("budget_tokens")
+            budget = self._budget_tokens if raw_budget is None else max(0, int(raw_budget))
+            reason = client.call_tool(
                 "babelea_reason",
                 {"query": query, "budget_tokens": budget},
             )
-            ep = self._client.call_tool(
+            ep = client.call_tool(
                 "babelea_memory_pack",
-                {"query": query, "budget_tokens": max(64, budget // 2)},
+                {
+                    "query": query,
+                    "query_day": _current_utc_day(),
+                    "budget_tokens": max(64, budget // 2),
+                },
             )
+            hits = reason.get("hits") if isinstance(reason.get("hits"), list) else []
+            fact_ids = [
+                str(h["fact_id"])
+                for h in hits
+                if isinstance(h, dict) and h.get("fact_id") is not None
+            ]
             return json.dumps(
                 {
                     "passthrough": reason.get("passthrough", True),
                     "epistemic_mode": reason.get("epistemic_mode", "silent"),
                     "intrinsic_premise": reason.get("intrinsic_premise", ""),
                     "best_synthesis": reason.get("best_synthesis"),
+                    "fact_ids": fact_ids,
+                    "hits": hits,
                     "episodic_pack": ep.get("pack_text", ""),
                 },
                 ensure_ascii=False,
             )
 
         if tool_name == "babelea_forget":
-            fid = int(args.get("fact_id") or 0)
-            res = self._client.call_tool("babelea_tombstone", {"fact_id": fid})
+            raw_fid = args.get("fact_id")
+            if raw_fid is None or isinstance(raw_fid, bool):
+                return json.dumps({"error": "missing or invalid 'fact_id'"}, ensure_ascii=False)
+            fid_str = str(raw_fid).strip()
+            if not fid_str.isdigit():
+                return json.dumps(
+                    {"error": f"invalid 'fact_id': {raw_fid!r}"}, ensure_ascii=False
+                )
+            res = client.call_tool("babelea_tombstone", {"fact_id": fid_str})
             return json.dumps(res, ensure_ascii=False)
 
         raise NotImplementedError(f"Provider {self.name} does not handle tool {tool_name}")

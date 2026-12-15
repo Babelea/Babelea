@@ -15,7 +15,7 @@
   <img src="https://img.shields.io/badge/Neural%20Weights-0-0ea5e9.svg" alt="Zero Neural Weights" />
   <img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-8b5cf6.svg" alt="MCP JSON-RPC 2.0" />
   <img src="https://img.shields.io/badge/Tokenizer-o200k__base%20%2B%20Pluggable%20BPE-f59e0b.svg" alt="Tokenizer: o200k_base + Pluggable BPE" />
-  <img src="https://img.shields.io/badge/Tests-172%20Passing-16a34a.svg" alt="Tests: 172 Passing" />
+  <a href="https://github.com/Babelea/Babelea/actions/workflows/ci.yml"><img src="https://github.com/Babelea/Babelea/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
 ---
@@ -37,7 +37,7 @@ At query time, Babelea selects and packs single-proposition facts (and conversat
 - **Zero-Dictionary Cross-Script Phonetic & Multi-Hop Symbolic Reasoning (`reasoning`)**
   - Pure phonological Katakana ↔ ASCII Metaphone Consonant-Skeleton bridge (`キャッシュ ↔ cache`, `データベース ↔ database`, `レートリミット ↔ rate limit`, zero domain dictionary), 2–3 hop directional `RHS(S_1) -> LHS(S_2) [-> LHS(S_3)]` entity-chain expansion & synthesis, chained possessive target-attribute `U4` abstention gate, deterministic chronological/date-span/sum/count micro-operators, coordinated `AとB` / `A and B` multi-clause pairing, and dimension-generic unsupervised All-but-the-Top (`k = 2`) Whitened `SpanMaxSim`.
 - **Unified Semantic + Episodic Memory (`memory`, `overlay::hybrid_pack`)**
-  - Pure-IR `MemoryIndex` (4-pass morphological stemmer + CJK bigrams + cross-script phonetic postings, BM25, Per-Facet RRF, role-aware RM3 PRF, 1-hop/2-hop rare-stem expansion, relative date windows, and caller-injected domain aliases) integrated directly into `OverlayEngine` and MCP.
+  - Pure-IR `MemoryIndex` (4-pass morphological stemmer + CJK bigrams + cross-script phonetic postings, BM25, Per-Facet RRF, role-aware RM3 PRF, 1-hop/2-hop rare-stem expansion, relative date windows, lightweight common abbreviation normalization, and caller-injected domain aliases) integrated directly into `OverlayEngine` and MCP.
 - **Federated Multi-`.bpack` Mount & Multi-Wave Stigmergic Blackboard (`federated`)**
   - Mount multiple independent `.bpack` shards (`Code`, `Knowledge`, `Memory`, `General`) without rebuilding, with persistent Barrier worker pool, deterministic query-surface routing, and **Multi-Wave Stigmergic Blackboard Relay** (`pack_stigmergic` / `babelea_stigmergy`) waking dormant downstream shards via recalled callees, identifiers, and RHS entities (`Memory -> Code -> Knowledge`).
 - **Built-In Multi-Language AST Atomizer (`code`)**
@@ -86,6 +86,14 @@ cargo run --example probe
 ### CLI Usage
 
 ```bash
+# Show version / help
+babelea --version
+babelea --help
+
+# Initialize an empty .bpack store and inspect its header/facets
+babelea init ~/.babelea/memory.bpack
+babelea inspect ~/.babelea/memory.bpack
+
 # Ingest a text file and pack top facts within 500 exact tokens
 babelea run notes.txt "When is the Tokyo meeting?" --budget 500 --show-pack
 
@@ -107,9 +115,14 @@ babelea pipe knowledge.bpack --budget 256 --dedup --reason --emit-slots < querie
 # Benchmark single-shard or multi-shard FederatedMount throughput & latency percentiles
 babelea bench knowledge.bpack --iters 500 --budget 256 --top-k 32
 
-# Distill raw notes into a 3-layer Neveremem Markdown memory repo with auto-supersession & decay
+# Distill raw notes into a 3-layer Neveremem Markdown memory repo with auto-supersession, decay & index rebuild
 babelea mem-ingest ./mem_repo "昨日、本番環境は東京リージョンへ移行した。" --today 2026-12-14
 babelea mem-decay ./mem_repo --today 2027-01-20
+babelea mem-index ./mem_repo
+
+# Agent hook helpers (prefetch / ingest via CLI arg or JSON stdin)
+babelea hook prefetch ~/.babelea/memory.bpack "What region is prod?" --budget 256
+babelea hook ingest ~/.babelea/memory.bpack "Prod moved to Tokyo." --wal ~/.babelea/memory.bwal
 
 # Start the persistent MCP / JSON-RPC 2.0 stdio server with WAL, peer shards & Stigmergy
 babelea serve knowledge.bpack \

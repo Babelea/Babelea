@@ -295,7 +295,7 @@ fn truncate(s: &str, max: usize) -> String {
     }
     let cut: String = s.chars().take(max).collect();
     match cut.rfind(' ') {
-        Some(p) if p > max / 2 => cut[..p].to_string(),
+        Some(p) if cut[..p].chars().count() > max / 2 => cut[..p].to_string(),
         _ => cut,
     }
 }
@@ -618,13 +618,20 @@ fn scan_file(file: &str, src: &str) -> FileScan {
                 }
             }
             "impl" => {
-                // impl<...> Trait for Type / impl<...> Type
-                let rest = header
-                    .trim_start_matches("pub")
-                    .trim()
-                    .strip_prefix("impl")
-                    .unwrap_or("")
-                    .trim();
+                // [unsafe] [default] impl<...> Trait for Type / impl<...> Type
+                let mut rest = header.as_str().trim();
+                loop {
+                    if let Some(r) = rest.strip_prefix("pub") {
+                        rest = r.trim_start();
+                    } else if let Some(r) = rest.strip_prefix("unsafe") {
+                        rest = r.trim_start();
+                    } else if let Some(r) = rest.strip_prefix("default") {
+                        rest = r.trim_start();
+                    } else {
+                        break;
+                    }
+                }
+                let rest = rest.strip_prefix("impl").unwrap_or("").trim();
                 let rest = strip_generics_prefix(rest);
                 let (trait_name, ty) = match rest.split_once(" for ") {
                     Some((t, ty)) => (Some(last_segment(t.trim())), type_name(ty.trim())),
@@ -1712,17 +1719,184 @@ fn make_raw_code_fact(file: &str, statement: String) -> RawFact {
     }
 }
 
+/// Strip Python `#` comments and single/double/triple-quoted string literals,
+/// preserving line count and leading indentation.
+fn strip_python_comments_and_strings(src: &str) -> Vec<String> {
+    let bytes = src.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    let mut triple_quote: Option<u8> = None;
+    let mut single_quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = triple_quote {
+            if b == b'\\' && i + 1 < bytes.len() {
+                out.push(b' ');
+                if bytes[i + 1] == b'\n' {
+                    out.push(b'\n');
+                } else {
+                    out.push(b' ');
+                }
+                i += 2;
+                continue;
+            }
+            if b == q && bytes.get(i + 1) == Some(&q) && bytes.get(i + 2) == Some(&q) {
+                out.extend_from_slice(b"   ");
+                i += 3;
+                triple_quote = None;
+                continue;
+            }
+            out.push(if b == b'\n' { b'\n' } else { b' ' });
+            i += 1;
+            continue;
+        }
+        if let Some(q) = single_quote {
+            if b == b'\\' && i + 1 < bytes.len() {
+                out.push(b' ');
+                out.push(if bytes[i + 1] == b'\n' { b'\n' } else { b' ' });
+                i += 2;
+                continue;
+            }
+            if b == q || b == b'\n' {
+                out.push(if b == b'\n' { b'\n' } else { b' ' });
+                single_quote = None;
+                i += 1;
+                continue;
+            }
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        if b == b'#' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                out.push(b' ');
+                i += 1;
+            }
+            continue;
+        }
+        if (b == b'"' || b == b'\'')
+            && bytes.get(i + 1) == Some(&b)
+            && bytes.get(i + 2) == Some(&b)
+        {
+            triple_quote = Some(b);
+            out.extend_from_slice(b"   ");
+            i += 3;
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            single_quote = Some(b);
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(b);
+        i += 1;
+    }
+    let cleaned = String::from_utf8_lossy(&out).into_owned();
+    cleaned.lines().map(str::to_string).collect()
+}
+
+/// Strip C-style `//` and `/* ... */` comments plus quoted / backtick string literals
+/// (for TS/JS/Go), preserving line count and structure.
+fn strip_c_like_comments_and_strings(src: &str, strip_single_quotes: bool) -> Vec<String> {
+    let bytes = src.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    let mut in_block_comment = false;
+    let mut in_backtick = false;
+    let mut quote: Option<u8> = None;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_block_comment {
+            if b == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                out.extend_from_slice(b"  ");
+                i += 2;
+                in_block_comment = false;
+            } else {
+                out.push(if b == b'\n' { b'\n' } else { b' ' });
+                i += 1;
+            }
+            continue;
+        }
+        if in_backtick {
+            if b == b'\\' && i + 1 < bytes.len() {
+                out.push(b' ');
+                out.push(if bytes[i + 1] == b'\n' { b'\n' } else { b' ' });
+                i += 2;
+                continue;
+            }
+            if b == b'`' {
+                out.push(b' ');
+                in_backtick = false;
+            } else {
+                out.push(if b == b'\n' { b'\n' } else { b' ' });
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(q) = quote {
+            if b == b'\\' && i + 1 < bytes.len() {
+                out.push(b' ');
+                out.push(if bytes[i + 1] == b'\n' { b'\n' } else { b' ' });
+                i += 2;
+                continue;
+            }
+            if b == q || b == b'\n' {
+                out.push(if b == b'\n' { b'\n' } else { b' ' });
+                quote = None;
+            } else {
+                out.push(b' ');
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                out.push(b' ');
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            in_block_comment = true;
+            out.extend_from_slice(b"  ");
+            i += 2;
+            continue;
+        }
+        if b == b'`' {
+            in_backtick = true;
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        if b == b'"' || (strip_single_quotes && b == b'\'') {
+            quote = Some(b);
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(b);
+        i += 1;
+    }
+    let cleaned = String::from_utf8_lossy(&out).into_owned();
+    cleaned.lines().map(str::to_string).collect()
+}
+
 /// Lightweight zero-dependency Python AST atomizer (classes, defs, async defs, imports).
 pub fn atomize_python(files: &[(String, String)]) -> Vec<RawFact> {
     let mut facts = Vec::new();
     for (file, src) in files {
         let mut current_class: Option<(usize, String)> = None;
-        for line in src.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
+        let orig_lines: Vec<&str> = src.lines().collect();
+        let clean_lines = strip_python_comments_and_strings(src);
+        for (idx, clean_line) in clean_lines.iter().enumerate() {
+            let trimmed = clean_line.trim();
+            if trimmed.is_empty() {
                 continue;
             }
-            let indent = line.len() - line.trim_start().len();
+            let orig_trimmed = orig_lines.get(idx).copied().unwrap_or(clean_line).trim();
+            let indent = clean_line.len() - clean_line.trim_start().len();
             if let Some((c_indent, _)) = &current_class {
                 if indent <= *c_indent && !trimmed.starts_with('@') {
                     current_class = None;
@@ -1735,7 +1909,7 @@ pub fn atomize_python(files: &[(String, String)]) -> Vec<RawFact> {
                     .unwrap_or("")
                     .trim();
                 if !name.is_empty() {
-                    let sig = trimmed.trim_end_matches(':');
+                    let sig = orig_trimmed.trim_end_matches(':');
                     facts.push(make_raw_code_fact(
                         file,
                         format!("{file} defines Python {sig}."),
@@ -1752,7 +1926,7 @@ pub fn atomize_python(files: &[(String, String)]) -> Vec<RawFact> {
                     .unwrap_or("")
                     .trim();
                 if !name.is_empty() {
-                    let sig = trimmed.trim_end_matches(':');
+                    let sig = orig_trimmed.trim_end_matches(':');
                     let stmt = match &current_class {
                         Some((_, cls)) => {
                             format!("{file} defines method {cls}.{name} ({sig}).")
@@ -1764,7 +1938,7 @@ pub fn atomize_python(files: &[(String, String)]) -> Vec<RawFact> {
             } else if trimmed.starts_with("from ") || trimmed.starts_with("import ") {
                 facts.push(make_raw_code_fact(
                     file,
-                    format!("{file} imports `{trimmed}`."),
+                    format!("{file} imports `{orig_trimmed}`."),
                 ));
             }
         }
@@ -1776,11 +1950,14 @@ pub fn atomize_python(files: &[(String, String)]) -> Vec<RawFact> {
 pub fn atomize_typescript(files: &[(String, String)]) -> Vec<RawFact> {
     let mut facts = Vec::new();
     for (file, src) in files {
-        for line in src.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with('*') {
+        let orig_lines: Vec<&str> = src.lines().collect();
+        let clean_lines = strip_c_like_comments_and_strings(src, true);
+        for (idx, clean_line) in clean_lines.iter().enumerate() {
+            let trimmed = clean_line.trim();
+            if trimmed.is_empty() {
                 continue;
             }
+            let orig_trimmed = orig_lines.get(idx).copied().unwrap_or(clean_line).trim();
             let core = trimmed
                 .strip_prefix("export default ")
                 .or_else(|| trimmed.strip_prefix("export "))
@@ -1792,7 +1969,7 @@ pub fn atomize_typescript(files: &[(String, String)]) -> Vec<RawFact> {
                     .next()
                     .unwrap_or("");
                 if !name.is_empty() {
-                    let sig = trimmed.trim_end_matches('{').trim();
+                    let sig = orig_trimmed.trim_end_matches('{').trim();
                     facts.push(make_raw_code_fact(
                         file,
                         format!("{file} defines TS/JS function {name} ({sig})."),
@@ -1808,7 +1985,7 @@ pub fn atomize_typescript(files: &[(String, String)]) -> Vec<RawFact> {
                     .next()
                     .unwrap_or("");
                 if !name.is_empty() {
-                    let sig = trimmed.trim_end_matches('{').trim();
+                    let sig = orig_trimmed.trim_end_matches('{').trim();
                     facts.push(make_raw_code_fact(
                         file,
                         format!("{file} defines TS/JS symbol {name} ({sig})."),
@@ -1817,7 +1994,7 @@ pub fn atomize_typescript(files: &[(String, String)]) -> Vec<RawFact> {
             } else if trimmed.starts_with("import ") {
                 facts.push(make_raw_code_fact(
                     file,
-                    format!("{file} imports `{trimmed}`."),
+                    format!("{file} imports `{orig_trimmed}`."),
                 ));
             }
         }
@@ -1829,13 +2006,16 @@ pub fn atomize_typescript(files: &[(String, String)]) -> Vec<RawFact> {
 pub fn atomize_go(files: &[(String, String)]) -> Vec<RawFact> {
     let mut facts = Vec::new();
     for (file, src) in files {
-        for line in src.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with("//") {
+        let orig_lines: Vec<&str> = src.lines().collect();
+        let clean_lines = strip_c_like_comments_and_strings(src, true);
+        for (idx, clean_line) in clean_lines.iter().enumerate() {
+            let trimmed = clean_line.trim();
+            if trimmed.is_empty() {
                 continue;
             }
+            let orig_trimmed = orig_lines.get(idx).copied().unwrap_or(clean_line).trim();
             if let Some(rest) = trimmed.strip_prefix("func ") {
-                let sig = trimmed.trim_end_matches('{').trim();
+                let sig = orig_trimmed.trim_end_matches('{').trim();
                 let name = if rest.starts_with('(') {
                     rest.split(')')
                         .nth(1)
@@ -1858,7 +2038,7 @@ pub fn atomize_go(files: &[(String, String)]) -> Vec<RawFact> {
             } else if let Some(rest) = trimmed.strip_prefix("type ") {
                 let name = rest.split_whitespace().next().unwrap_or("");
                 if !name.is_empty() {
-                    let sig = trimmed.trim_end_matches('{').trim();
+                    let sig = orig_trimmed.trim_end_matches('{').trim();
                     facts.push(make_raw_code_fact(
                         file,
                         format!("{file} defines Go type {name} ({sig})."),
@@ -1906,22 +2086,35 @@ pub fn extract_call_edges(
     src: &str,
     known_symbols: &std::collections::HashSet<String>,
 ) -> Vec<CallEdge> {
-    let mut local_defs: Vec<(String, usize)> = Vec::new();
-    let lines: Vec<&str> = src.lines().collect();
+    let is_py = file.ends_with(".py");
+    let is_rs = file.ends_with(".rs");
+    let is_ts = file.ends_with(".ts")
+        || file.ends_with(".tsx")
+        || file.ends_with(".js")
+        || file.ends_with(".jsx");
+    let is_go = file.ends_with(".go");
+    if !(is_py || is_rs || is_ts || is_go) {
+        return Vec::new();
+    }
 
+    let lines: Vec<String> = if is_py {
+        strip_python_comments_and_strings(src)
+    } else if is_rs {
+        strip_source(src).0.lines().map(str::to_string).collect()
+    } else {
+        strip_c_like_comments_and_strings(src, true)
+    };
+
+    let mut local_defs: Vec<(String, usize)> = Vec::new();
     for (line_idx, raw_line) in lines.iter().enumerate() {
         let trimmed = raw_line.trim();
-        let def_name = if file.ends_with(".rs") {
+        let def_name = if is_rs {
             extract_ident_after(trimmed, "fn ")
-        } else if file.ends_with(".py") {
+        } else if is_py {
             extract_ident_after(trimmed, "def ")
-        } else if file.ends_with(".ts")
-            || file.ends_with(".tsx")
-            || file.ends_with(".js")
-            || file.ends_with(".jsx")
-        {
+        } else if is_ts {
             extract_ident_after(trimmed, "function ")
-        } else if file.ends_with(".go") {
+        } else if is_go {
             extract_go_func_name(trimmed)
         } else {
             None
@@ -1939,12 +2132,83 @@ pub fn extract_call_edges(
     }
 
     let mut edges = std::collections::BTreeSet::new();
-    for (idx, (caller, start_line)) in local_defs.iter().enumerate() {
-        let end_line = local_defs
-            .get(idx + 1)
-            .map(|(_, l)| *l)
-            .unwrap_or(lines.len());
-        let body = lines[(*start_line + 1).min(lines.len())..end_line].join("\n");
+    for (caller, start_line) in &local_defs {
+        let body = if is_py {
+            let def_line = &lines[*start_line];
+            let def_indent = def_line.len() - def_line.trim_start().len();
+            let mut parts = Vec::new();
+            // Capture single-line Python functions like `def foo(x): return bar(x)`.
+            if let Some(colon) = def_line.rfind(':') {
+                let inline = def_line[colon + 1..].trim();
+                if !inline.is_empty() {
+                    parts.push(inline.to_string());
+                }
+            }
+            if parts.is_empty() {
+                for l in lines.iter().skip(*start_line + 1) {
+                    if l.trim().is_empty() {
+                        continue;
+                    }
+                    let ind = l.len() - l.trim_start().len();
+                    if ind <= def_indent {
+                        break;
+                    }
+                    parts.push(l.clone());
+                }
+            }
+            parts.join("\n")
+        } else {
+            // Brace-delimited scope extraction starting from the definition line's first `{`.
+            let mut parts = Vec::new();
+            let mut depth = 0i32;
+            let mut started = false;
+            'scan: for l in lines.iter().skip(*start_line) {
+                if !started {
+                    if let Some(brace_pos) = l.find('{') {
+                        started = true;
+                        let tail = &l[brace_pos..];
+                        let mut seg_end = tail.len();
+                        for (bi, ch) in tail.char_indices() {
+                            if ch == '{' {
+                                depth += 1;
+                            } else if ch == '}' {
+                                depth -= 1;
+                                if depth == 0 {
+                                    seg_end = bi + 1;
+                                    break;
+                                }
+                            }
+                        }
+                        parts.push(tail[..seg_end].to_string());
+                        if depth == 0 {
+                            break 'scan;
+                        }
+                    } else if l.contains(';') {
+                        // Declaration without body (e.g. trait method signature).
+                        break 'scan;
+                    }
+                } else {
+                    let mut seg_end = l.len();
+                    for (bi, ch) in l.char_indices() {
+                        if ch == '{' {
+                            depth += 1;
+                        } else if ch == '}' {
+                            depth -= 1;
+                            if depth == 0 {
+                                seg_end = bi + 1;
+                                break;
+                            }
+                        }
+                    }
+                    parts.push(l[..seg_end].to_string());
+                    if depth <= 0 {
+                        break 'scan;
+                    }
+                }
+            }
+            parts.join("\n")
+        };
+
         let bytes = body.as_bytes();
         let mut i = 0usize;
         while i < bytes.len() {

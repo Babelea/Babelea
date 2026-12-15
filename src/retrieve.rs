@@ -229,7 +229,7 @@ const INTERROGATIVE_PROPERTIES: &[(&[&str], &[&str])] = &[
 ];
 
 /// Property ids whose answer type matches an interrogative
-/// expression in `query_text` (see [`INTERROGATIVE_PROPERTIES`]).
+/// expression in `query_text` (see `INTERROGATIVE_PROPERTIES`).
 /// Empty when the query carries no mapped expression.
 pub fn interrogative_properties(query_text: &str) -> Vec<&'static str> {
     // Lowercased for the English patterns; Japanese patterns are
@@ -301,6 +301,9 @@ pub struct GateEvidence {
 /// inside "parish" and "napoleon" matches in "...country
 /// napoleon is...".
 pub(crate) fn contains_at_word_boundary(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
     let mut start = 0usize;
     while let Some(pos) = haystack[start..].find(needle) {
         let begin = start + pos;
@@ -970,7 +973,7 @@ fn katakana_runs(text: &str) -> Vec<String> {
 /// Anchors mechanically derived from a query text: the typed
 /// entities the entity rules find in it (the same rules ingest
 /// applies to statements), plus katakana runs (see
-/// [`katakana_runs`]), each as its token-sequence variants.
+/// `katakana_runs`), each as its token-sequence variants.
 /// A query naming no entity yields no anchors and plain scoring.
 pub fn query_anchors<T: Tokenizer>(
     tokenizer: &T,
@@ -1248,8 +1251,8 @@ fn prose_anchor_weight() -> f64 {
 /// Word-channel hybrid weight (cycle 17, SPEC §12.17): in the
 /// prose regime, seed ranking is the max of the top-normalised
 /// BPE/anchor channel and this weight times the top-normalised
-/// word channel (distinct-word surprisal over statement + title
-/// + alias words; see `fact::word_hashes`). Word-level matching
+/// word channel (distinct-word surprisal over statement, title,
+/// and alias words; see `fact::word_hashes`). Word-level matching
 /// is the measured BM25 advantage on prose (cycle 16 diagnosis:
 /// word-surprisal both-covered 30 vs base 18 at equal budget,
 /// before surface folding); folding recovered part of it in
@@ -1768,7 +1771,11 @@ pub fn candidates_for_query_params<T: Tokenizer>(
             .map(|f| f.token_len())
             .collect();
         lens.sort_unstable();
-        let median = lens[lens.len() / 2];
+        let median = if lens.is_empty() {
+            0
+        } else {
+            lens[lens.len() / 2]
+        };
         // Cycle 36: strong typed evidence among the best seeds
         // vetoes the regime the polluted seed tail triggered
         // (see typed_evidence_veto).

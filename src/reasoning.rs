@@ -1206,7 +1206,7 @@ pub fn search_bpack_extended<T: Tokenizer>(
         return (hop1, stats);
     }
 
-    let mut merged: HashMap<u32, BpackHit> = hop1.iter().map(|h| (h.dense_id, h.clone())).collect();
+    let mut merged: HashMap<u32, BpackHit> = hop1.iter().map(|h| (h.dense_id, *h)).collect();
     let mut queried_bridges: Vec<String> = Vec::new();
     let mut hop2_accepted: Vec<(BpackHit, String)> = Vec::new();
 
@@ -1229,7 +1229,7 @@ pub fn search_bpack_extended<T: Tokenizer>(
                                 e.score = h2.score;
                             }
                         })
-                        .or_insert_with(|| h2.clone());
+                        .or_insert_with(|| h2);
                     if hop2_accepted.len() < 6 && !hop2_accepted.iter().any(|(x, _)| x.dense_id == h2.dense_id) {
                         hop2_accepted.push((h2, t2));
                     }
@@ -2055,7 +2055,7 @@ pub fn synthesize_coordinated_multiclause(
                 continue;
             }
             let union_cov = slot_hits[a].len() + uniq_b.len();
-            if best_pair.map_or(true, |(_, _, best_cov)| union_cov > best_cov) {
+            if best_pair.is_none_or(|(_, _, best_cov)| union_cov > best_cov) {
                 best_pair = Some((a, b, union_cov));
             }
         }
