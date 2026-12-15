@@ -546,9 +546,6 @@ impl Backing {
         }
     }
 
-    fn is_owned(&self) -> bool {
-        matches!(self, Backing::Owned(_))
-    }
 }
 
 impl Drop for Backing {
@@ -1921,15 +1918,15 @@ impl Bpack {
     /// sections (call [`Bpack::verify_integrity`] for an explicit full-payload FNV-1a scan).
     pub fn open(path: &Path) -> io::Result<Self> {
         let backing = mmap_readonly(path)?;
-        Self::from_backing(backing)
+        Self::from_backing(backing, false)
     }
 
     /// Construct a `Bpack` directly from owned bytes, verifying full header and payload integrity.
     pub fn from_bytes(bytes: Vec<u8>) -> io::Result<Self> {
-        Self::from_backing(Backing::Owned(bytes))
+        Self::from_backing(Backing::Owned(bytes), true)
     }
 
-    fn from_backing(backing: Backing) -> io::Result<Self> {
+    fn from_backing(backing: Backing, verify_full_payload: bool) -> io::Result<Self> {
         let buf = backing.as_slice();
         let header = parse_header(buf)?;
 
@@ -1962,7 +1959,7 @@ impl Bpack {
                     "corrupted .bpack v2 header/directory checksum",
                 ));
             }
-            if backing.is_owned() {
+            if verify_full_payload {
                 let expected_pay_crc = compute_v2_payload_checksum(buf, dir_end);
                 if header.pad != expected_pay_crc {
                     return Err(io::Error::new(
