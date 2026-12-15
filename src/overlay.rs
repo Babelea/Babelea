@@ -2502,6 +2502,7 @@ impl OverlayEngine {
             if !self.delta_store.is_empty() {
                 let total_docs = (global_base_docs + self.delta_store.len() as u64).max(2) as f64;
                 let base_idf = (total_docs / 1.5).log2().max(1.5);
+                let phon_mult = crate::reasoning::phonetic_weight_multiplier();
                 for fact in self.delta_store.active_facts() {
                     if let Some(mask) = facet_filter {
                         let fbits = self.delta_facets.get(&fact.id).copied().unwrap_or(u64::MAX);
@@ -2514,7 +2515,7 @@ impl OverlayEngine {
                     let xhits =
                         crate::reasoning::count_cross_script_phonetic_hits(&q_phon, &f_phon);
                     if xhits > 0 {
-                        let add_sc = (xhits as f64) * base_idf * crate::reasoning::phonetic_weight_multiplier();
+                        let add_sc = (xhits as f64) * base_idf * phon_mult;
                         merged
                             .entry(fact.id)
                             .and_modify(|e| {

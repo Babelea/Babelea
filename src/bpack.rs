@@ -2773,6 +2773,7 @@ impl Bpack {
         };
 
         let num_docs = (corpus_docs.max(self.header.num_facts as u64).max(2)) as f64;
+        let phon_mult = crate::reasoning::phonetic_weight_multiplier();
         // Deduplicate by target (is_ascii_target, sid) keeping the maximum weight so that
         // overlapping query tokens (e.g. single token + adjacent 2-word compound skeleton)
         // never double-count the same target skeleton in the same document.
@@ -2829,7 +2830,7 @@ impl Bpack {
                 let idf = ((num_docs + 1.0) / (df_f + 0.5)).log2().max(1.5);
                 // Keep cross-script phonetic contribution strictly below same-df exact lexical BM25.
                 let exact_bonus = if skel_str == qt.skeleton { 1.0 } else { 0.8 };
-                let weight = idf * crate::reasoning::phonetic_weight_multiplier() * exact_bonus;
+                let weight = idf * phon_mult * exact_bonus;
                 best_skel_weight
                     .entry((target_is_ascii, sid))
                     .and_modify(|w| {

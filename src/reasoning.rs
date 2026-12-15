@@ -651,6 +651,7 @@ impl PhoneticBpackIndex {
         if self.use_bpack_section {
             return pack.search_phonetic_cross_script(q_phon, facet_filter, tombstone, top_k);
         }
+        let phon_mult = phonetic_weight_multiplier();
         let mut best_skel_weight: HashMap<(bool, &str), (f64, &Vec<u32>)> = HashMap::new();
         for qt in q_phon {
             let target_is_ascii = qt.is_katakana;
@@ -667,7 +668,7 @@ impl PhoneticBpackIndex {
                     let df = dense_ids.len().max(1) as f64;
                     let idf = ((self.num_docs + 1.0) / (df + 0.5)).log2().max(1.5);
                     let exact_bonus = if skel == &qt.skeleton { 1.0 } else { 0.8 };
-                    let weight = idf * phonetic_weight_multiplier() * exact_bonus;
+                    let weight = idf * phon_mult * exact_bonus;
                     best_skel_weight
                         .entry((target_is_ascii, skel.as_str()))
                         .and_modify(|(w, _)| {
