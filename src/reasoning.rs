@@ -77,8 +77,16 @@ pub struct PhoneticToken {
     pub byte_pos: usize,
 }
 
+/// Returns `true` for all-uppercase ASCII acronyms (e.g. `EDINET`, `API`, `VNC`, `SQL`)
+/// whose consonant-only skeletons collide heavily with unrelated Katakana loanwords
+/// (such as `EDINET` -> `dnt` colliding with `アイデンティティ` -> `dnt`).
+#[inline]
+fn is_ascii_acronym(raw: &str) -> bool {
+    raw.len() >= 2 && raw.bytes().all(|b| b.is_ascii_uppercase())
+}
+
 /// Extracts phonological consonant skeletons from both Katakana runs (`>= 2` chars) and
-/// ASCII alphabetic runs (`>= 3` chars, non-stopwords, plus 2-word adjacent compounds).
+/// ASCII alphabetic runs (`>= 3` chars, non-stopwords, non-acronyms, plus 2-word adjacent compounds).
 pub fn extract_phonetic_tokens(text: &str) -> Vec<PhoneticToken> {
     const EN_STOP: &[&str] = &[
         "what", "where", "when", "who", "how", "why", "which", "are", "was", "were", "the", "and",
@@ -104,8 +112,9 @@ pub fn extract_phonetic_tokens(text: &str) -> Vec<PhoneticToken> {
                     break;
                 }
             }
-            let word = text[start..end].to_ascii_lowercase();
-            if word.len() >= 3 && !EN_STOP.contains(&word.as_str()) {
+            let raw_word = &text[start..end];
+            let word = raw_word.to_ascii_lowercase();
+            if word.len() >= 3 && !is_ascii_acronym(raw_word) && !EN_STOP.contains(&word.as_str()) {
                 let sk = english_to_consonant_skeleton(&word);
                 if sk.len() >= 2 {
                     if let Some((ref p_sk, p_pos)) = prev_en_skel {
@@ -220,7 +229,7 @@ pub fn cross_script_covered_query_stems(
                 }
             }
             let word = &query_text[start..end];
-            if has_ev_kata && word.len() >= 3 {
+            if has_ev_kata && word.len() >= 3 && !is_ascii_acronym(word) {
                 let sk = english_to_consonant_skeleton(&word.to_ascii_lowercase());
                 if sk.len() >= 2 {
                     if ev_phons
@@ -300,10 +309,10 @@ pub fn phonetic_skeletons_match(a: &str, b: &str) -> bool {
         return true;
     }
     let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    // Allow at most 1 trailing consonant difference (e.g. plural `-s` or trailing `-r`:
+    // `bkp`/`bkps`, `rdbrns`/`rdbrnsr`), without unbounded prefix or suffix (`ends_with`)
+    // substring matches that conflate unrelated Katakana words (`strt` vs `kstrt`/`rstrt`/`tstrt`).
     if short.len() >= 3 && long.len() == short.len() + 1 && long.starts_with(short) {
-        return true;
-    }
-    if short.len() >= 4 && (long.starts_with(short) || long.ends_with(short)) {
         return true;
     }
     if short.len() >= 5 && long.len() - short.len() <= 1 && edit_distance_le_1(short, long) {
@@ -2662,6 +2671,34 @@ mod tests {
                 "expected cross-script phonetic match for {ja} ({jp:?}) <-> {en} ({ep:?})"
             );
         }
+    }
+
+    #[test]
+    fn issue_36_phonetic_bridge_rejects_suffix_overmatch_and_acronyms() {
+        // Suffix overmatch: "Strata" (strt) must not match unrelated Katakana words ending in strt.
+        let strata = extract_phonetic_tokens("Strata vision images");
+        for unrelated in ["オーケストレータ", "イラストレーター", "テストルート"] {
+            let jp = extract_phonetic_tokens(unrelated);
+            assert_eq!(
+                count_cross_script_phonetic_hits(&strata, &jp),
+                0,
+                "Strata must not phonetically match {unrelated} ({jp:?})"
+            );
+        }
+
+        // Unbounded prefix overmatch: "Stripe billing" compound (strpbrng) must not match "ストラップ" (strp)
+        // via prefix match on the compound skeleton.
+        assert!(!phonetic_skeletons_match("strp", "strpbrng"));
+        assert!(!phonetic_skeletons_match("strp", "rstrp"));
+
+        // All-uppercase ASCII acronyms (e.g. EDINET) must not collide with Katakana loanwords (アイデンティティ).
+        let edinet = extract_phonetic_tokens("EDINET 全角数字");
+        let identity = extract_phonetic_tokens("アイデンティティ");
+        assert_eq!(
+            count_cross_script_phonetic_hits(&edinet, &identity),
+            0,
+            "acronym EDINET must not phonetically match アイデンティティ"
+        );
     }
 
     #[test]
