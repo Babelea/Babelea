@@ -902,20 +902,25 @@ pub fn retract_derived(store: &mut Store, index: &mut Index, dead: &HashSet<Fact
     if !derivation_enabled() || dead.is_empty() {
         return 0;
     }
-    let derived_ids: Vec<_> = store
-        .active_facts()
-        .filter(|f| !f.derived_from.is_empty())
-        .map(|f| f.id)
-        .collect();
+    // Seed only active base facts referenced by a proof. Unrelated facts
+    // cannot support a conclusion and need no space in the grounded set.
+    let mut derived_ids = Vec::new();
+    let mut grounded = HashSet::new();
+    for fact in store.active_facts().filter(|f| !f.derived_from.is_empty()) {
+        derived_ids.push(fact.id);
+        for &id in fact.derived_from.iter().flatten() {
+            if store
+                .get(id)
+                .is_some_and(|p| p.superseded_by.is_none() && p.derived_from.is_empty())
+            {
+                grounded.insert(id);
+            }
+        }
+    }
     if derived_ids.is_empty() {
         return 0;
     }
 
-    let mut grounded: HashSet<_> = store
-        .active_facts()
-        .filter(|f| f.derived_from.is_empty())
-        .map(|f| f.id)
-        .collect();
     loop {
         let before = grounded.len();
         for &id in &derived_ids {
