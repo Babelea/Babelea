@@ -1568,11 +1568,13 @@ fn compile_to_bytes_with_version<T: Tokenizer>(
         if is_v2 {
             let content_bloom40 = if !f.block.tokens.is_empty() {
                 let decoded = tokenizer.decode(&f.block.tokens);
-                for pt in crate::reasoning::extract_phonetic_tokens(&decoded) {
-                    if pt.is_katakana {
-                        kata_phon_map.entry(pt.skeleton).or_default().push(dense_id);
-                    } else {
-                        ascii_phon_map.entry(pt.skeleton).or_default().push(dense_id);
+                if f.superseded_by.is_none() {
+                    for pt in crate::reasoning::extract_phonetic_tokens(&decoded) {
+                        if pt.is_katakana {
+                            kata_phon_map.entry(pt.skeleton).or_default().push(dense_id);
+                        } else {
+                            ascii_phon_map.entry(pt.skeleton).or_default().push(dense_id);
+                        }
                     }
                 }
                 let mut bmask = crate::reasoning::compute_fact_content_bloom40(&decoded);
@@ -2230,6 +2232,26 @@ impl Bpack {
         }
     }
 
+    /// O(log N) binary search over `TAG_FACT_META` (sorted ascending by `fact_id_hash`).
+    /// Returns `true` if `fact_id` is present in this shard (live, tombstoned, or superseded).
+    #[inline]
+    pub fn contains_fact_id(&self, fact_id: FactId) -> bool {
+        let mut lo = 0u32;
+        let mut hi = self.header.num_facts;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let Some(meta) = self.fact_meta_v2(mid) else {
+                return false;
+            };
+            match meta.fact_id_hash.cmp(&fact_id) {
+                std::cmp::Ordering::Equal => return true,
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+            }
+        }
+        false
+    }
+
     /// O(1) lookup of a fact's fixed metadata by dense id (legacy `FactMeta` API view).
     #[inline]
     pub fn fact_meta(&self, dense_id: u32) -> Option<FactMeta> {
@@ -2866,12 +2888,14 @@ impl Bpack {
                 if tombstone.is_some_and(|t| t.is_dead(dense_id)) {
                     continue;
                 }
+                let Some(meta) = self.fact_meta_v2(dense_id) else {
+                    continue;
+                };
+                if meta.is_superseded() {
+                    continue;
+                }
                 if let Some(mask) = facet_filter {
-                    let fm = self
-                        .fact_meta_v2(dense_id)
-                        .map(|m| m.facet_mask)
-                        .unwrap_or(0);
-                    if (fm & mask) == 0 {
+                    if (meta.facet_mask & mask) == 0 {
                         continue;
                     }
                 }
@@ -2883,6 +2907,9 @@ impl Bpack {
             .into_iter()
             .filter_map(|(dense_id, score)| {
                 let meta = self.fact_meta_v2(dense_id)?;
+                if meta.is_superseded() {
+                    return None;
+                }
                 Some(BpackHit {
                     dense_id,
                     fact_id: meta.fact_id_hash,
@@ -4743,21 +4770,23 @@ pub fn search_multi_shard_block_max_wand(
                     }
                 }
 
-                let dead = tombstone.is_some_and(|t| t.is_dead(pivot_doc));
-                if !dead {
-                    if let Some(meta) = pack.fact_meta_v2(pivot_doc) {
+                if let Some(meta) = pack.fact_meta_v2(pivot_doc) {
+                    let fid = meta.fact_id_hash;
+                    if seen_fact_ids.insert(fid) {
+                        let dead = tombstone.is_some_and(|t| t.is_dead(pivot_doc));
                         let facet_ok = facet_filter
                             .is_none_or(|mask| (meta.facet_mask & mask) != 0);
-                        if !meta.is_superseded()
+                        if !dead
+                            && !meta.is_superseded()
                             && facet_ok
-                            && seen_fact_ids.insert(meta.fact_id_hash)
+                            && !is_shadowed_by_newer_shard(shards, s_idx, fid)
                         {
                             mstats.stats.docs_scored += 1;
                             let final_score = base_score * kind_weight(meta.kind());
                             let candidate = MultiHeapHit {
                                 shard_idx: s_idx,
                                 dense_id: pivot_doc,
-                                fact_id: meta.fact_id_hash,
+                                fact_id: fid,
                                 score: final_score,
                             };
                             if heap.len() < top_k {
@@ -4803,6 +4832,17 @@ pub fn search_multi_shard_block_max_wand(
     (results, mstats)
 }
 
+#[inline]
+fn is_shadowed_by_newer_shard(
+    shards: &[(&Bpack, Option<&Tombstone>)],
+    s_idx: usize,
+    fact_id: FactId,
+) -> bool {
+    shards[s_idx + 1..]
+        .iter()
+        .any(|(newer, _)| newer.contains_fact_id(fact_id))
+}
+
 /// Multi-shard cross-script Katakana ↔ ASCII phonetic search with per-shard 64-Kbit Bloom pruning.
 pub fn search_multi_shard_phonetic_cross_script(
     shards: &[(&Bpack, Option<&Tombstone>)],
@@ -4834,12 +4874,20 @@ pub fn search_multi_shard_phonetic_cross_script(
             top_k,
             global_docs,
         ) {
-            by_fid.entry(ph.fact_id).or_insert(MultiShardHit {
-                shard_idx: s_idx,
-                dense_id: ph.dense_id,
-                fact_id: ph.fact_id,
-                score: ph.score,
-            });
+            if by_fid.contains_key(&ph.fact_id)
+                || is_shadowed_by_newer_shard(shards, s_idx, ph.fact_id)
+            {
+                continue;
+            }
+            by_fid.insert(
+                ph.fact_id,
+                MultiShardHit {
+                    shard_idx: s_idx,
+                    dense_id: ph.dense_id,
+                    fact_id: ph.fact_id,
+                    score: ph.score,
+                },
+            );
         }
     }
     let mut out: Vec<MultiShardHit> = by_fid.into_values().collect();
