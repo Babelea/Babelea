@@ -775,6 +775,38 @@ fn align_tombstone_to_facts(loaded: Tombstone, num_facts: u32) -> Tombstone {
     resized
 }
 
+// This heuristic only examines the final clause, so that an earlier
+// qualifier does not mask a subsequent assertion. It cannot determine
+// the scope of a negation or disambiguate every adjective.
+fn has_nonassertive_ja_ending(text: &str) -> bool {
+    let body = text.trim_end_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '。' | '．' | '！' | '？' | '…' | '.' | '!' | '?')
+    });
+    // Remove one final copula, as in との噂だ / との噂です.
+    let stem = body
+        .strip_suffix("です")
+        .or_else(|| body.strip_suffix('だ'))
+        .unwrap_or(body);
+    if stem.ends_with("らしい") {
+        // The adjective "wonderful" shares the spelling of the hearsay ending.
+        return !stem.ends_with("素晴らしい") && !stem.ends_with("すばらしい");
+    }
+    [
+        "ではない",
+        "ではありません",
+        "ではなかった",
+        "ではなさそう",
+        "じゃない",
+        "じゃありません",
+        "かもしれない",
+        "かもしれません",
+        "との噂",
+        "だそう",
+    ]
+    .iter()
+    .any(|suffix| stem.ends_with(suffix))
+}
+
 fn find_bpack_dense_id(pack: &Bpack, fact_id: FactId) -> Option<u32> {
     let n = pack.num_facts();
     if n == 0 {
@@ -1613,6 +1645,8 @@ impl OverlayEngine {
 
     /// Insert a live fact and automatically tombstone older live facts across all `.bpack` shards
     /// and `delta_store` sharing the same primary entity and predicate stems.
+    /// Skip the similarity-based deletion for certain Japanese negative
+    /// and tentative endings. The new statement is still stored.
     pub fn upsert_fact_auto_supersede<T: Tokenizer>(
         &mut self,
         tokenizer: &T,
@@ -1623,6 +1657,10 @@ impl OverlayEngine {
     ) -> io::Result<(Vec<FactId>, Vec<FactId>)> {
         let _lock = StoreLockGuard::acquire(self.lock_anchor_path().as_deref())?;
         let _ = self.sync_external_changes_locked(tokenizer)?;
+        if has_nonassertive_ja_ending(text) {
+            let ids = self.upsert_fact_locked(tokenizer, text, pack, title, aliases, None)?;
+            return Ok((ids, Vec::new()));
+        }
         let day = today_day();
         let ordered_stems = content_stems(text);
         let new_stems: HashSet<String> = ordered_stems.iter().cloned().collect();
