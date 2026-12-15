@@ -1252,26 +1252,20 @@ pub fn pack<T: Tokenizer>(
     // title's prefix is neither serialized nor charged.
     let mut selected_titles: std::collections::HashSet<String> =
         std::collections::HashSet::new();
-    let fact_cost = |fact: &Fact,
-                     selected_titles: &std::collections::HashSet<String>|
-     -> usize {
-        fact.token_len()
-            + 1
-            + if cfg.serialize_fact_titles
-                && !(crate::serialize::title_dedupe_enabled(store.len())
-                    && fact
-                        .source
-                        .title
-                        .as_ref()
-                        .map(|t| selected_titles.contains(t))
-                        .unwrap_or(false))
-            {
-                crate::serialize::title_prefix(fact, tokenizer)
-                    .map(|prefix| tokenizer.encode_text(&prefix).len())
-                    .unwrap_or(0)
-            } else {
-                0
-            }
+    // A title can be redundant for one fact but necessary for another.
+    // Cache the prefix cost per fact for this pack only. Whether to charge
+    // that prefix still depends on the titles selected in earlier rounds.
+    let dedupe_titles = cfg.serialize_fact_titles && crate::serialize::title_dedupe_enabled(store.len());
+    let mut prefix_costs = std::collections::HashMap::new();
+    let mut title_cost = |fact: &Fact, selected: &std::collections::HashSet<String>| {
+        let title = fact.source.title.as_ref()?;
+        if !cfg.serialize_fact_titles || (dedupe_titles && selected.contains(title)) {
+            return None;
+        }
+        *prefix_costs.entry(fact.id).or_insert_with(|| {
+            crate::serialize::title_prefix(fact, tokenizer)
+                .map(|prefix| tokenizer.encode_text(&prefix).len())
+        })
     };
     let mut first_pick = true;
     loop {
@@ -1285,8 +1279,8 @@ pub fn pack<T: Tokenizer>(
                 continue;
             }
             let fact = store.get(*id).expect("candidate fact exists");
-            let cost = fact_cost(fact, &selected_titles); // +1 delimiter
-            if used + cost > cfg.budget_tokens {
+            let base_cost = fact.token_len() + 1; // includes delimiter
+            if used + base_cost > cfg.budget_tokens {
                 continue;
             }
             if pack_caps_on {
@@ -1308,8 +1302,13 @@ pub fn pack<T: Tokenizer>(
                 }
             }
             if first_pick && i == 0 {
-                best = Some((i, f64::INFINITY));
-                break;
+                if used + base_cost + title_cost(fact, &selected_titles).unwrap_or(0)
+                    <= cfg.budget_tokens
+                {
+                    best = Some((i, f64::INFINITY));
+                    break;
+                }
+                continue;
             }
             let n = *source_counts.get(&saturation_key(fact)).unwrap_or(&0);
             // Per-entity volume (cycle 4): the largest
@@ -1405,6 +1404,18 @@ pub fn pack<T: Tokenizer>(
             {
                 continue;
             }
+            // With nonnegative gain and exponent, adding a title cannot
+            // improve the ratio. Ties keep the earlier candidate.
+            if gain >= 0.0
+                && gain_alpha >= 0.0
+                && best.is_some_and(|(_, r)| gain / (base_cost as f64).powf(gain_alpha) <= r)
+            {
+                continue;
+            }
+            let cost = base_cost + title_cost(fact, &selected_titles).unwrap_or(0);
+            if used + cost > cfg.budget_tokens {
+                continue;
+            }
             let ratio = gain / (cost as f64).powf(gain_alpha);
             if best.map(|(_, r)| ratio > r).unwrap_or(true) {
                 best = Some((i, ratio));
@@ -1420,10 +1431,9 @@ pub fn pack<T: Tokenizer>(
         first_pick = false;
         let (id, s) = candidates[i];
         let fact = store.get(id).expect("candidate fact exists");
-        used += fact_cost(fact, &selected_titles);
-        if cfg.serialize_fact_titles
-            && crate::serialize::title_prefix(fact, tokenizer).is_some()
-        {
+        used += fact.token_len() + 1;
+        if let Some(extra) = title_cost(fact, &selected_titles) {
+            used += extra;
             if let Some(title) = &fact.source.title {
                 selected_titles.insert(title.clone());
             }
