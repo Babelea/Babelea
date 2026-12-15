@@ -437,3 +437,26 @@ pub fn fact_id_for(block: &TokenBlock) -> FactId {
     }
     fnv1a(&bytes)
 }
+
+/// Derive a fact id scoped to its source pack and optional article title,
+/// preventing identical statements from distinct packs or titled articles
+/// from colliding and overwriting each other in the store.
+pub fn fact_id_for_source(
+    block: &TokenBlock,
+    source_pack: &str,
+    title: Option<&str>,
+) -> FactId {
+    let mut bytes = Vec::with_capacity(
+        block.tokens.len() * 4 + source_pack.len() + title.map_or(0, str::len) + 4,
+    );
+    for t in &block.tokens {
+        bytes.extend_from_slice(&t.to_le_bytes());
+    }
+    bytes.push(0xff);
+    bytes.extend_from_slice(source_pack.as_bytes());
+    bytes.push(0xfe);
+    if let Some(t) = title {
+        bytes.extend_from_slice(t.as_bytes());
+    }
+    fnv1a(&bytes)
+}
