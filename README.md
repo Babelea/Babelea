@@ -22,7 +22,7 @@
 
 **Babelea** moves the work that conventional RAG leaves to query time — fact atomization, entity typing, calendar date resolution, contradiction supersession, and exact-budget packing — to **write time**, performed by deterministic Rust code with zero neural weights and zero LLM calls.
 
-At query time, Babelea selects and packs atomic facts (and conversational memory turns) into a **fixed, exact token budget** and hands them to a reader model as **unlabeled, KV-cache-friendly pre-existing cognitive memory** — while passing through cleanly with zero injected tokens whenever Babelea holds no match.
+At query time, Babelea selects and packs single-proposition facts (and conversational memory turns) into a **fixed, exact token budget** and hands them to a reader model as **unlabeled, KV-cache-friendly pre-existing cognitive memory** — while passing through with zero injected tokens whenever Babelea includes no match.
 
 > The name is a play on Borges' *"The Library of Babel"*: a library that contains everything is useless without a catalog and admission rules.
 
@@ -30,14 +30,14 @@ At query time, Babelea selects and packs atomic facts (and conversational memory
 
 - **Write-Time Resolution (`ingest`, `normalize`, `resolve`, `entities`, `derive`)**
   - Sentence atomization, full-width folding, canonical dates (EN/JA absolute & relative), rule-based entity typing, relational derivation, and bi-temporal auto-supersession.
-- **Zero-Copy `.bpack` Binary Format + 2-Layer LSM Overlay (`bpack`, `overlay`)**
-  - `mmap`-backed (`madvise(MADV_RANDOM)`) immutable `.bpack` base with Block-Max WAND pruning, facet-mask isolation, verbatim span lookup, `.btomb` tombstones, crash-safe `.bwal` write-ahead log, cross-layer auto-supersession, and zero-stall background compaction.
-- **Intrinsic Pre-Existing Cognitive State & Clean No-Match Passthrough (`L1 + L2 + L3`)**
-  - Unlabeled world-state premise rendering (`render_intrinsic_premise` & `attach_memory_or_passthrough`: zero `[CURRENT]`/`<|endoftext|>` meta-tags, content-grounded `passthrough: true` / `0`-token silence with zero particle noise or refusal sentinels whenever Babelea has no match so the LLM behaves 100% normally, and natural `KnownUnknownBoundary` separation on entity-matched `U4` missing-attribute traps), append-only monotonic `SessionPacker` / `OverlayEngine::session_turn` preserving 100% LLM KV-cache prefixes across topic switches, and tool-free mid-thought / keystroke stream delta recall (`preconscious_delta_repack`).
+- **Zero-Copy `.bpack` Storage Format + 2-Layer LSM Overlay (`bpack`, `overlay`)**
+  - `mmap`-backed (`madvise(MADV_RANDOM)`) read-only `.bpack` base with Block-Max WAND pruning, facet-mask isolation, verbatim span lookup, `.btomb` tombstones, crash-safe `.bwal` write-ahead log, cross-layer auto-supersession, and zero-stall background compaction.
+- **Intrinsic Pre-Existing Cognitive State & Zero-Token No-Match Passthrough (`L1 + L2 + L3`)**
+  - Unlabeled world-state premise rendering (`render_intrinsic_premise` & `attach_memory_or_passthrough`: zero `[CURRENT]`/`<|endoftext|>` meta-tags, content-grounded `passthrough: true` / `0`-token silence with zero particle noise or refusal tokens whenever Babelea has no match so the LLM behaves 100% normally, and natural `KnownUnknownBoundary` separation on entity-matched `U4` missing-attribute traps), append-only monotonic `SessionPacker` / `OverlayEngine::session_turn` preserving 100% LLM KV-cache prefixes across topic switches, and tool-free mid-thought / keystroke stream delta recall (`preconscious_delta_repack`).
 - **Zero-Dictionary Cross-Script Phonetic & Multi-Hop Symbolic Reasoning (`reasoning`)**
   - Pure phonological Katakana ↔ ASCII Metaphone Consonant-Skeleton bridge (`キャッシュ ↔ cache`, `データベース ↔ database`, `レートリミット ↔ rate limit`, zero domain dictionary), 2–3 hop directional `RHS(S_1) -> LHS(S_2) [-> LHS(S_3)]` entity-chain expansion & synthesis, chained possessive target-attribute `U4` abstention gate, deterministic chronological/date-span/sum/count micro-operators, coordinated `AとB` / `A and B` multi-clause pairing, and dimension-generic unsupervised All-but-the-Top (`k = 2`) Whitened `SpanMaxSim`.
 - **Unified Semantic + Episodic Memory (`memory`, `overlay::hybrid_pack`)**
-  - Pure-IR `MemoryIndex` (4-pass morphological stemmer + CJK bigrams + cross-script phonetic postings, BM25, Per-Facet RRF, role-aware RM3 PRF, 1-hop/2-hop rare-stem bridges, relative date windows, optional caller-injected domain aliases) integrated directly into `OverlayEngine` and MCP.
+  - Pure-IR `MemoryIndex` (4-pass morphological stemmer + CJK bigrams + cross-script phonetic postings, BM25, Per-Facet RRF, role-aware RM3 PRF, 1-hop/2-hop rare-stem expansion, relative date windows, and caller-injected domain aliases) integrated directly into `OverlayEngine` and MCP.
 - **Federated Multi-`.bpack` Mount & Multi-Wave Stigmergic Blackboard (`federated`)**
   - Mount multiple independent `.bpack` shards (`Code`, `Knowledge`, `Memory`, `General`) without rebuilding, with persistent Barrier worker pool, deterministic query-surface routing, and **Multi-Wave Stigmergic Blackboard Relay** (`pack_stigmergic` / `babelea_stigmergy`) waking dormant downstream shards via recalled callees, identifiers, and RHS entities (`Memory -> Code -> Knowledge`).
 - **Built-In Multi-Language AST Atomizer (`code`)**
@@ -143,7 +143,7 @@ assert!(pack.total_tokens <= 500);
 | `src/ingest.rs`, `atomize.rs`, `normalize.rs`, `resolve.rs`, `entities.rs`, `derive.rs` | Write-time fact distillation, EN/JA date resolution, entity typing, supersession, relational derivation |
 | `src/bpack.rs`, `overlay.rs`, `federated.rs` | Zero-copy `mmap` `.bpack`, Block-Max WAND, `.btomb`/`.bwal`, session KV state, pre-conscious delta repack, multi-pack Stigmergic relay |
 | `src/memory.rs`, `text_norm.rs` | Pure-IR conversational `MemoryIndex`, shared 4-pass stemmer + CJK bigrams, BM25/RRF/PRF, submodular gain |
-| `src/reasoning.rs` | Zero-dict Katakana ↔ ASCII Metaphone bridge, 2–3 hop chains, possessive `U4` gate, `IntrinsicPremise`, clean passthrough, symbolic ops, Whitened `SpanMaxSim` |
+| `src/reasoning.rs` | Zero-dict Katakana ↔ ASCII Metaphone matching, 2–3 hop chains, possessive `U4` gate, `IntrinsicPremise`, zero-token passthrough, symbolic ops, Whitened `SpanMaxSim` |
 | `src/retrieve.rs`, `pack.rs`, `repack.rs`, `serialize.rs` | Surprisal retrieval, bridge expansion, checkpoint repacking, monotonic append-only `SessionPacker` & KV-cache serialization |
 | `src/code.rs` | Built-in Rust, Python, TypeScript/JS, and Go AST atomizers & call-graph extractor |
 | `src/tokenizer.rs` | `Tokenizer` trait, `O200kTokenizer`, `PluggableBpeTokenizer` (`.tiktoken` / `cl100k_base`) |
@@ -156,7 +156,7 @@ assert!(pack.total_tokens <= 500);
 Babelea consolidates mechanisms from three earlier projects:
 
 - **fatrag** — verbatim packs, deterministic search, Git-manageable hierarchical index (storage layer).
-- **neveremem** — write-time atomization of conversations and documents into dated atomic facts (write layer).
+- **neveremem** — write-time atomization of conversations and documents into dated single-proposition facts (write layer).
 - **ChronoResonance** — surprisal-weighted selection and submodular saturation packing under a fixed token budget (packing layer).
 
 ## License

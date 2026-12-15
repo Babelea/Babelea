@@ -1,10 +1,10 @@
 # Agent Integrations (Hermes Agent, Claude Code, Codex CLI, Cursor, MCP)
 
-Babelea operates as a **shared, zero-GPU, sub-millisecond cognitive memory layer** across your personal and coding agents. Because `babelea serve` and `babelea hook` automatically initialize an empty `.bpack` on first run, no manual export step is needed.
+Babelea operates as a **shared, zero-GPU, sub-millisecond cognitive memory layer** across your personal and coding agents, and Babelea automatically initializes an empty `.bpack` via `babelea serve` and `babelea hook` on first run with no manual export step.
 
 ## 1. Hermes Agent (`MemoryProvider` Plugin — Automatic Pre-Turn Recall & Capture)
 
-See [`integrations/hermes/README.md`](hermes/README.md) for full details.
+The [`integrations/hermes/README.md`](hermes/README.md) guide covers setup and configuration.
 
 ```bash
 cargo install --git https://github.com/Babelea/Babelea
@@ -21,7 +21,7 @@ Copy the hook and MCP entries from [`integrations/claude-code/settings.example.j
 
 ## 3. Codex CLI / Cursor / Cline / Windsurf / Goose (Standard stdio MCP)
 
-Point any MCP-compatible agent at the same `~/.babelea/memory.bpack` store so decisions and facts learned in Hermes Agent or Claude Code are immediately available everywhere:
+Point any MCP-compatible agent at the same `~/.babelea/memory.bpack` file, so decisions and facts learned in Hermes Agent or Claude Code are immediately available everywhere:
 
 ```json
 {

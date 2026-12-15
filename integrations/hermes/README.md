@@ -5,14 +5,14 @@ Native `MemoryProvider` plugin connecting **Babelea** (`0` neural weights, `0` h
 ## Features
 
 - **Automatic Pre-Turn Recall (`prefetch` + `queue_prefetch`)**: Injects unlabeled pre-existing world-state memories via `babelea_session_turn` (preserving 100% LLM KV-cache prefix stability) or multi-shard `babelea_stigmergy` when peer `.bpack` shards are mounted.
-- **Zero-Noise Passthrough (`passthrough: true`)**: Returns `""` (`0` tokens, `RecallStatus = None`) whenever Babelea has no grounded match so coding, writing, and general prompts run with 100% normal LLM behavior.
-- **Zero-LLM Background Turn Capture (`sync_turn`)**: Captures episodic turns and distills dated atomic facts with bi-temporal auto-supersession on a context-bound background thread (`spawn_context_thread`).
-- **Fail-Closed Pre-Compress Checkpoint API v2 (`on_pre_compress`)**: Supports Hermes's `compression.checkpoint_required: true` contract with idempotent SHA-256 transcript digest deduplication.
+- **Zero-Noise Passthrough (`passthrough: true`)**: Babelea returns `""` (`0` tokens, `RecallStatus = None`) whenever Babelea includes no grounded match so coding, writing, and general prompts run with 100% normal LLM behavior.
+- **Zero-LLM Background Turn Capture (`sync_turn`)**: Captures episodic turns and distills dated single-proposition facts with bi-temporal auto-supersession on a context-bound background thread (`spawn_context_thread`).
+- **Fail-Closed Pre-Compress Checkpoint API v2 (`on_pre_compress`)**: Supports Hermes's `compression.checkpoint_required: true` contract and deduplicates transcripts via SHA-256 digests.
 - **Zero Python Dependencies**: Uses 100% Python stdlib over `babelea serve` stdio JSON-RPC, surviving Hermes venv rebuilds and `hermes update` untouched.
 
 ## Quick Setup
 
-1. **Install the `babelea` binary** (single static Rust executable):
+1. **Install `babelea`** (single static Rust executable):
 
 ```bash
 cargo install --git https://github.com/Babelea/Babelea
@@ -35,7 +35,7 @@ hermes babelea query "本番APIのポートとリージョンは？"
 
 ## Optional Configuration (`$HERMES_HOME/babelea.json`)
 
-By default, storage is strictly isolated per Hermes profile at `$HERMES_HOME/babelea/`. To share a single memory store across **Hermes Agent, Claude Code, Codex CLI, and Cursor**, set `store_dir` (and optional read-only code/knowledge `.bpack` mounts):
+By default, storage is strictly isolated per Hermes profile at `$HERMES_HOME/babelea/`, while setting `store_dir` shares one storage path across **Hermes Agent, Claude Code, Codex CLI, and Cursor** (alongside read-only code/knowledge `.bpack` mounts):
 
 ```json
 {

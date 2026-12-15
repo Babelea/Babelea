@@ -2,20 +2,20 @@
 
 **Babelea** is a deterministic token-space knowledge and cognitive memory layer written in Rust 2021 (`0` neural weights, `0` LLM calls inside the engine, sole crate dependency `tiktoken-rs`).
 
-It shifts fact atomization, calendar date resolution, entity typing, contradiction supersession, and relational closure from query time to **write time**, then serves exact-budget, KV-cache-preserving unlabeled memory state at sub-millisecond latency.
+Babelea shifts fact atomization, calendar date resolution, entity typing, contradiction supersession, and relational closure from query time to **write time**, then serves exact-budget, KV-cache-preserving unlabeled memory state at sub-millisecond latency.
 
 ## 1. Design Principles
 
 1. **Write-Time Resolution**: Ambiguity, relative dates (`yesterday`, `昨日`, `last week`), numeric grouping, bi-temporal validity intervals, and contradiction supersession are resolved deterministically during ingestion.
-2. **Token-Space Exactness**: Facts are stored directly as pre-encoded BPE `TokenBlock`s (`o200k_base` or `PluggableBpeTokenizer` `.tiktoken` / `cl100k_base`). Every packed context strictly satisfies `total_tokens <= budget_tokens` without character-ratio heuristics.
-3. **Intrinsic Pre-Existing Memory (`L1 + L2 + L3`)**: Matched knowledge is rendered as unlabeled declarative world-state prose (`EpistemicMode::Intrinsic`) rather than external RAG snippets, while unmatched queries cleanly pass through (`passthrough: true`, `0` injected tokens, `abstain: false`) so the language model behaves 100% normally.
-4. **Replaceable Reader Models**: Because multi-hop entity chaining, cross-script phonological bridging, date/sum arithmetic, and `U4` missing-attribute detection execute deterministically before generation, even small reader models operate reliably without retrieval RL.
+2. **Token-Space Exactness**: Facts are stored directly as pre-encoded BPE `TokenBlock` instances (`o200k_base` or `PluggableBpeTokenizer` `.tiktoken` / `cl100k_base`), so every packed context strictly satisfies `total_tokens <= budget_tokens` without character-ratio heuristics.
+3. **Intrinsic Pre-Existing Memory (`L1 + L2 + L3`)**: Matched knowledge is rendered as unlabeled declarative world-state prose (`EpistemicMode::Intrinsic`) rather than quoted RAG snippets, while unmatched queries cleanly pass through (`passthrough: true`, `0` injected tokens, `abstain: false`) so the language model behaves 100% normally.
+4. **Replaceable Reader Models**: Because multi-hop entity chaining, cross-script phonological bridging, date/sum arithmetic, and `U4` missing-attribute detection execute deterministically before generation, off-the-shelf reader models operate reliably without retrieval RL.
 
 ## 2. Write-Time Pipeline (`atomize` -> `normalize` -> `entities` -> `resolve` -> `derive`)
 
-- **Atomization (`src/atomize.rs`, `src/code.rs`)**: Splits prose (English & Japanese) into self-contained atomic statements, or parses **Rust, Python, TypeScript/JavaScript, and Go** source trees into symbol signatures, docstrings, imports, and caller-to-callee graph edges.
+- **Atomization (`src/atomize.rs`, `src/code.rs`)**: Splits prose (English & Japanese) into self-contained statements, or extracts symbol signatures, docstrings, imports, and caller-to-callee graph edges from **Rust, Python, TypeScript/JavaScript, and Go** files.
 - **Normalization & Calendar Resolution (`src/normalize.rs`, `src/resolve.rs`)**: Folds full-width forms, normalizes numbers, and resolves absolute and relative EN/JA date expressions against a reference `Day` into canonical dates and `[valid_from, valid_to)` intervals.
-- **Entity Typing & Auto-Supersession (`src/entities.rs`, `src/ingest.rs`)**: Extracts typed entities (`Person`, `Org`, `Place`, `Date`, `Number`, `CodeSymbol`) and predicate signatures. When a newer statement updates an active single-valued `(subject, predicate_frame)` with overlapping validity, the older fact is automatically linked via `superseded_by` and excluded from active packs.
+- **Entity Typing & Auto-Supersession (`src/entities.rs`, `src/ingest.rs`)**: Extracts typed entities (`Person`, `Org`, `Place`, `Date`, `Number`, `CodeSymbol`) and predicate signatures, linking older facts via `superseded_by` and excluding them from active packs whenever a newer statement updates an active single-valued `(subject, predicate_frame)` with overlapping validity.
 - **Write-Time Relational Derivation (`src/derive.rs`)**: Computes bounded transitive `located-in` / `subclass-of` / `part-of` / `depends-on` closures and retracts derived conclusions automatically when any premise is superseded or removed.
 
 ## 3. Binary `.bpack` Format & 2-Layer LSM `OverlayEngine`
@@ -25,30 +25,30 @@ It shifts fact atomization, calendar date resolution, entity typing, contradicti
   - Pre-encoded fact token blocks, surprisal weights, 64-bit facet bitmasks, and CSR bidirectional relation edges.
   - 128-doc blocked postings lists queried via **Block-Max WAND** exact top-$K$ pruning.
   - Optional `.bsrc` verbatim span sidecar for sub-span promotion.
-- **`OverlayEngine` (`src/overlay.rs`)**: Combines an immutable `mmap` `.bpack` base with:
+- **`OverlayEngine` (`src/overlay.rs`)**: Combines a read-only `mmap` `.bpack` base with:
   - `.btomb` non-destructive tombstone bitset sidecar.
-  - `.bwal` CRC-verified write-ahead log replaying live `upsert_fact`, `tombstone_fact`, and `append_memory_turn` mutations on startup.
+  - `.bwal` CRC-verified write-ahead log replaying uncompacted `upsert_fact`, `tombstone_fact`, and `append_memory_turn` mutations on startup.
   - Cross-layer auto-supersession and zero-stall background double-buffer compaction (`start_async_compaction`).
 
 ## 4. Pre-Existing Cognitive State & Clean No-Match Passthrough
 
 - **Content-Grounded Noise Elimination (`QueryContentMatcher`)**: Eliminates raw BPE particle/stopword/punctuation-only WAND matches (e.g., Japanese `の`, `は`, `。` or partial Katakana bigram collisions such as `ログイン` vs `ログ`) at the search root.
-- **L1 Epistemic Premise & `U4` Known-Unknown Boundary (`render_intrinsic_premise`)**:
-  - `EpistemicMode::Silent` (`passthrough: true`): Emits `""` (`0` tokens, `abstain: false`) whenever Babelea holds no grounded match, guaranteeing normal default LLM behavior (`attach_memory_or_passthrough`).
-  - `EpistemicMode::Intrinsic`: Strips structural/bi-temporal markers (`[CURRENT ...]`, `(supersedes ...)`, `<|endoftext|>`) into clean unlabeled declarative sentences.
+- **L1 Epistemic Premise & `U4` `KnownUnknownBoundary` (`render_intrinsic_premise`)**:
+  - `EpistemicMode::Silent` (`passthrough: true`): Babelea returns `""` (`0` tokens, `abstain: false`) whenever Babelea includes no grounded match, guaranteeing normal default LLM behavior (`attach_memory_or_passthrough`).
+  - `EpistemicMode::Intrinsic`: Strips structural/bi-temporal markers (`[CURRENT ...]`, `(supersedes ...)`, `<|endoftext|>`) into unlabeled declarative sentences.
   - `EpistemicMode::KnownUnknownBoundary`: On entity-matched missing-attribute traps (e.g., intermediate entity exists in memory, terminal possessed attribute does not), emits verified intermediate facts alongside an explicit natural memory-boundary sentence.
-- **L2 Monotonic Append-Only Resident KV (`SessionPacker`, `OverlayEngine::session_turn`)**: Splits the token budget into an append-only `resident_prefix` (retaining promoted anchors byte-identically across topic switches for 100% LLM KV-cache reuse until superseded/tombstoned) and a recency-decayed `fleeting_tail`. On unmatched turns, `premise_text` returns `""` (`passthrough: true`) while keeping `resident_prefix` preserved internally for subsequent domain turns.
-- **L3 Sub-Conscious Stream Delta Repack (`OverlayEngine::preconscious_delta_repack`)**: Monitors live partial input or `<think>` / code tokens, triggering recall strictly on newly surfaced session identifiers and returning only unseen 2–3 hop delta facts.
+- **L2 Monotonic Append-Only Resident KV (`SessionPacker`, `OverlayEngine::session_turn`)**: Splits the token budget into an append-only `resident_prefix` (retaining promoted anchors byte-identically across topic switches for 100% LLM KV-cache reuse until superseded/tombstoned) and a recency-decayed `fleeting_tail`, while preserving `resident_prefix` internally and setting `premise_text` to `""` (`passthrough: true`) on unmatched turns.
+- **L3 Sub-Conscious Stream Delta Repack (`OverlayEngine::preconscious_delta_repack`)**: Monitors streaming partial input or `<think>` / code tokens, triggering recall strictly on newly surfaced session identifiers and returning only unseen 2–3 hop delta facts.
 
 ## 5. Cross-Script Phonetic, Multi-Hop & Stigmergic Reasoning
 
-- **Zero-Dictionary Katakana ↔ ASCII Metaphone Bridge (`src/reasoning.rs`)**: Projects Katakana loanwords and English tokens into consonant skeletons (`キャッシュ ↔ cache`, `データベース ↔ database`, `レートリミット ↔ rate limit`, `ログイン ↔ login`) indexed in $O(1)$ via `PhoneticBpackIndex`.
-- **2–3 Hop Directional Entity Chasing & Symbolic Micro-Operators**: Expands `RHS(S_1) -> LHS(S_2) [-> LHS(S_3)]` chains across `.bpack` / `OverlayEngine`, evaluates chronological `latest`/`earliest`, exact day-span deltas, comma-aware unit-aligned sums, distinct counts, coordinated `AとB` / `A and B` pairing, and dimension-generic All-but-the-Top (`k = 2`) Whitened `SpanMaxSim`.
+- **Zero-Dictionary Katakana ↔ ASCII Metaphone Matching (`src/reasoning.rs`)**: Projects Katakana loanwords and English tokens into consonant skeletons (`キャッシュ ↔ cache`, `データベース ↔ database`, `レートリミット ↔ rate limit`, `ログイン ↔ login`) indexed in $O(1)$ via `PhoneticBpackIndex`.
+- **2–3 Hop Directional Entity Chasing & Symbolic Micro-Operators**: Expands `RHS(S_1) -> LHS(S_2) [-> LHS(S_3)]` chains across `.bpack` / `OverlayEngine`. It evaluates chronological `latest`/`earliest`, exact day-span deltas, comma-aware unit-aligned sums, distinct counts, coordinated `AとB` / `A and B` pairing, and dimension-generic All-but-the-Top (`k = 2`) Whitened `SpanMaxSim`.
 - **Multi-Wave Stigmergic Blackboard (`src/federated.rs`)**: `FederatedMount::pack_stigmergic` and `OverlayEngine::stigmergic_pack` post Wave-1 recalled callees, structured identifiers, and RHS entities onto a shared blackboard to wake dormant peer `.bpack` shards (`Memory -> Code -> Knowledge`) across up to 5 waves.
 
 ## 6. Pure-IR `MemoryIndex` & Evaluation Summary
 
-`MemoryIndex` (`src/memory.rs`) indexes conversational turns using a 4-pass morphological stemmer, `CamelCase` splitter, CJK script-boundary bigrams, cross-script phonetic postings, BM25 + Per-Facet RRF, role-aware RM3 pseudo-relevance feedback, 1-hop/2-hop rare-stem bridges, and submodular saturation packing (with optional `.bmem` binary persistence).
+`MemoryIndex` (`src/memory.rs`) stores and indexes turn data using a 4-pass morphological stemmer, `CamelCase` splitter, CJK script-boundary bigrams, cross-script phonetic postings, BM25 + Per-Facet RRF, role-aware RM3 pseudo-relevance feedback, 1-hop/2-hop rare-stem expansion, and submodular saturation packing (supporting `.bmem` persistence).
 
 Evaluated under `o200k_base` at an exact **500-token budget** (`max_excerpt_tokens = 8`, `0` neural weights, `0` hardcoded domain thesaurus):
 
@@ -59,5 +59,5 @@ Evaluated under `o200k_base` at an exact **500-token budget** (`max_excerpt_toke
 
 ## 7. MCP / JSON-RPC 2.0 Server (`babelea serve`)
 
-`babelea serve` runs a zero-dependency newline-delimited JSON-RPC 2.0 / MCP (`protocolVersion: "2024-11-05"`) stdio server exposing 16 tools:
+`babelea serve` runs a zero-dependency newline-delimited JSON-RPC 2.0 / MCP (`protocolVersion: "2024-11-05"`) server on stdio. `babelea serve` provides 16 tools:
 `babelea_query`, `babelea_reason`, `babelea_session_turn`, `babelea_preconscious`, `babelea_stigmergy`, `babelea_repack`, `babelea_upsert`, `babelea_tombstone`, `babelea_compact`, `babelea_memory_append`, `babelea_memory_pack`, `babelea_hybrid_pack`, `babelea_neveremem_ingest`, `babelea_neveremem_inject`, `babelea_neveremem_decay`, and `babelea_stats`.
