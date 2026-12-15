@@ -893,63 +893,61 @@ pub fn derive_all<T: Tokenizer>(
     created
 }
 
-/// Retract derived facts whose premises died (§9.3): a premise
-/// is dead when it is missing from the store or superseded.
-/// Paths through dead premises are pruned; a derived fact with
-/// no standing path is removed from store and index, cascading
-/// to facts derived from it. `dead` seeds the cascade with the
-/// ids just superseded or removed; the check itself re-reads
-/// premise state, so seeding is only an optimization hint for
-/// callers — correctness does not depend on it. Returns the
-/// number of facts retracted.
+/// Retract conclusions with no remaining proof from active base facts (§9.3).
+/// A path requires every premise, but a single complete path suffices. A cycle
+/// cannot provide its own proof after losing the last path into it.
+/// Callers pass the newly removed or superseded IDs as a trigger. The store
+/// supplies the current status of each premise.
 pub fn retract_derived(store: &mut Store, index: &mut Index, dead: &HashSet<FactId>) -> usize {
     if !derivation_enabled() || dead.is_empty() {
         return 0;
     }
-    let mut retracted = 0usize;
+    let derived_ids: Vec<_> = store
+        .active_facts()
+        .filter(|f| !f.derived_from.is_empty())
+        .map(|f| f.id)
+        .collect();
+    if derived_ids.is_empty() {
+        return 0;
+    }
+
+    let mut grounded: HashSet<_> = store
+        .active_facts()
+        .filter(|f| f.derived_from.is_empty())
+        .map(|f| f.id)
+        .collect();
     loop {
-        // One pass: prune dead paths, collect facts with no path
-        // left. Premise liveness is read from the store, so
-        // cascades (a retracted fact was another's premise) are
-        // picked up by the next pass.
-        let derived_ids: Vec<FactId> = store
-            .active_facts()
-            .filter(|f| !f.derived_from.is_empty())
-            .map(|f| f.id)
-            .collect();
-        let mut to_retract: Vec<FactId> = Vec::new();
-        for id in derived_ids {
-            let paths = store
-                .get(id)
-                .map(|f| f.derived_from.clone())
-                .unwrap_or_default();
-            let standing: Vec<Vec<FactId>> = paths
-                .into_iter()
-                .filter(|path| {
-                    path.iter().all(|premise| {
-                        store
-                            .get(*premise)
-                            .map(|f| f.superseded_by.is_none())
-                            .unwrap_or(false)
-                    })
-                })
-                .collect();
-            if standing.is_empty() {
-                to_retract.push(id);
-            } else if let Some(f) = store.fact_mut(id) {
-                if f.derived_from.len() != standing.len() {
-                    f.derived_from = standing;
+        let before = grounded.len();
+        for &id in &derived_ids {
+            if grounded.contains(&id) {
+                continue;
+            }
+            if let Some(fact) = store.get(id) {
+                if fact
+                    .derived_from
+                    .iter()
+                    .any(|path| path.iter().all(|p| grounded.contains(p)))
+                {
+                    grounded.insert(id);
                 }
             }
         }
-        if to_retract.is_empty() {
+        if grounded.len() == before {
             break;
         }
-        for id in to_retract {
-            if let Some(fact) = store.remove(id) {
-                index.remove(&fact);
-                retracted += 1;
+    }
+
+    // Delay mutation so the result is independent of store iteration order.
+    let mut retracted = 0;
+    for id in derived_ids {
+        if grounded.contains(&id) {
+            if let Some(fact) = store.fact_mut(id) {
+                fact.derived_from
+                    .retain(|path| path.iter().all(|p| grounded.contains(p)));
             }
+        } else if let Some(fact) = store.remove(id) {
+            index.remove(&fact);
+            retracted += 1;
         }
     }
     retracted
@@ -1579,6 +1577,41 @@ mod tests {
             "{t:?}"
         );
         assert_eq!(index.doc_count as usize, store.active_facts().count());
+    }
+
+    #[test]
+    fn cyclic_conclusions_need_a_surviving_proof() {
+        let tok = O200kTokenizer::new();
+        let mut store = Store::new();
+        let mut index = Index::new();
+        let day = days_from_civil(2026, 12, 11);
+        for (patch, text) in [
+            ("start", "Start Module depends on Mid Module."),
+            ("left", "Mid Module depends on Alpha Module."),
+            ("right", "Mid Module depends on Beta Module."),
+            ("cycle", "Alpha Module depends on Beta Module."),
+            ("cycle", "Beta Module depends on Alpha Module."),
+        ] {
+            ingest(&mut store, &mut index, &SentenceAtomizer, &tok, text, patch, day);
+        }
+        let check = |store: &Store, index: &Index, expected: bool| {
+            let active = texts(store, &tok);
+            for dep in ["Alpha", "Beta"] {
+                assert_eq!(
+                    active.contains(&format!("Start Module depends on {dep} Module.")),
+                    expected,
+                    "{active:?}"
+                );
+            }
+            assert!(active.contains(&"Alpha Module depends on Beta Module.".to_string()));
+            assert!(active.contains(&"Beta Module depends on Alpha Module.".to_string()));
+            assert_eq!(index.doc_count as usize, store.active_facts().count());
+        };
+        check(&store, &index, true);
+        remove_patch(&mut store, &mut index, "left", &tok, day);
+        check(&store, &index, true);
+        remove_patch(&mut store, &mut index, "right", &tok, day);
+        check(&store, &index, false);
     }
 
     #[test]
