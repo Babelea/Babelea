@@ -844,10 +844,12 @@ class BabeleaMemoryProvider(MemoryProvider):
             # When read-only peer `.bpack` packs are mounted, also search across mounted shards
             # so `babelea_recall` stays consistent with `prefetch()`.
             mounted_slots: List[str] = []
-            if self._mounts and budget > 0 and query:
+            reason_used = 0 if passthrough else max(0, int(reason.get("total_tokens") or 0))
+            stig_budget = max(0, budget - reason_used)
+            if self._mounts and stig_budget > 0 and query:
                 stig = client.call_tool(
                     "babelea_stigmergy",
-                    {"query": query, "budget_tokens": budget, "max_waves": 3},
+                    {"query": query, "budget_tokens": stig_budget, "max_waves": 3},
                 )
                 if not stig.get("passthrough", True):
                     passthrough = False
