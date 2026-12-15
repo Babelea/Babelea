@@ -684,7 +684,7 @@ pub fn pack<T: Tokenizer>(
         // alone already removes the full-mix production tax
         // (foreign 13/223 -> 0/204). The regime decision is
         // made once, on the seed set it was measured on.
-        if lens[lens.len() / 2] >= regime_len {
+        if !lens.is_empty() && lens[lens.len() / 2] >= regime_len {
             prose_regime = true;
             // The regime rule only lowers floors; a disabled
             // floor (0.0, the ablation form) stays disabled.
@@ -2555,7 +2555,7 @@ mod tests {
         };
         let after = PackConfig {
             predicate_class_saturation: true,
-            ..before.clone()
+            ..before
         };
         assert!(
             band_in(&before) >= 8,

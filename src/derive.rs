@@ -257,6 +257,30 @@ fn derive_pair<T: Tokenizer>(
 /// exactly as it reaches its premises. Validity is the premises'
 /// interval intersection. Returns the new fact's id, or `None`
 /// when the conclusion already existed.
+fn has_provenance_ancestor(store: &Store, start: FactId, target: FactId) -> bool {
+    if start == target {
+        return true;
+    }
+    let mut stack = vec![start];
+    let mut visited = HashSet::new();
+    while let Some(cur) = stack.pop() {
+        if !visited.insert(cur) {
+            continue;
+        }
+        if let Some(f) = store.get(cur) {
+            for path in &f.derived_from {
+                for &p in path {
+                    if p == target {
+                        return true;
+                    }
+                    stack.push(p);
+                }
+            }
+        }
+    }
+    false
+}
+
 #[allow(clippy::too_many_arguments)]
 fn materialize<T: Tokenizer>(
     store: &mut Store,
@@ -279,6 +303,10 @@ fn materialize<T: Tokenizer>(
     let id = fact_id_for(&block);
     if let Some(existing) = store.get(id) {
         if !existing.derived_from.is_empty() && existing.superseded_by.is_none() {
+            // Never attach a cyclic provenance path (where `id` already supports one of `premises`).
+            if premises.iter().any(|&p| has_provenance_ancestor(store, p, id)) {
+                return None;
+            }
             let path = premises.to_vec();
             // A shorter derivation path lowers the stored depth
             // (cycle 18): depth is max-premise+1, so a balanced
@@ -906,49 +934,54 @@ pub fn retract_derived(store: &mut Store, index: &mut Index, dead: &HashSet<Fact
     if !derivation_enabled() || dead.is_empty() {
         return 0;
     }
-    let mut retracted = 0usize;
+    // Well-founded grounding: a derived fact stands iff it is reachable from
+    // active base (non-derived) facts via acyclic provenance paths.
+    let mut grounded: HashSet<FactId> = store
+        .active_facts()
+        .filter(|f| f.derived_from.is_empty())
+        .map(|f| f.id)
+        .collect();
+    let derived_snapshot: Vec<(FactId, Vec<Vec<FactId>>)> = store
+        .active_facts()
+        .filter(|f| !f.derived_from.is_empty())
+        .map(|f| (f.id, f.derived_from.clone()))
+        .collect();
+
     loop {
-        // One pass: prune dead paths, collect facts with no path
-        // left. Premise liveness is read from the store, so
-        // cascades (a retracted fact was another's premise) are
-        // picked up by the next pass.
-        let derived_ids: Vec<FactId> = store
-            .active_facts()
-            .filter(|f| !f.derived_from.is_empty())
-            .map(|f| f.id)
-            .collect();
-        let mut to_retract: Vec<FactId> = Vec::new();
-        for id in derived_ids {
-            let paths = store
-                .get(id)
-                .map(|f| f.derived_from.clone())
-                .unwrap_or_default();
-            let standing: Vec<Vec<FactId>> = paths
-                .into_iter()
-                .filter(|path| {
-                    path.iter().all(|premise| {
-                        store
-                            .get(*premise)
-                            .map(|f| f.superseded_by.is_none())
-                            .unwrap_or(false)
-                    })
-                })
-                .collect();
-            if standing.is_empty() {
-                to_retract.push(id);
-            } else if let Some(f) = store.fact_mut(id) {
-                if f.derived_from.len() != standing.len() {
-                    f.derived_from = standing;
-                }
+        let mut progressed = false;
+        for (id, paths) in &derived_snapshot {
+            if grounded.contains(id) {
+                continue;
+            }
+            if paths
+                .iter()
+                .any(|path| !path.is_empty() && path.iter().all(|p| grounded.contains(p)))
+            {
+                grounded.insert(*id);
+                progressed = true;
             }
         }
-        if to_retract.is_empty() {
+        if !progressed {
             break;
         }
-        for id in to_retract {
+    }
+
+    let mut retracted = 0usize;
+    for (id, paths) in derived_snapshot {
+        if !grounded.contains(&id) {
             if let Some(fact) = store.remove(id) {
                 index.remove(&fact);
                 retracted += 1;
+            }
+        } else {
+            let standing: Vec<Vec<FactId>> = paths
+                .into_iter()
+                .filter(|path| !path.is_empty() && path.iter().all(|p| grounded.contains(p)))
+                .collect();
+            if let Some(f) = store.fact_mut(id) {
+                if f.derived_from.len() != standing.len() {
+                    f.derived_from = standing;
+                }
             }
         }
     }

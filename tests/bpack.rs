@@ -446,11 +446,11 @@ fn v2_fact_meta_64b_supports_over_65536_source_packs_and_64bit_spans() {
         recorded_at: 20_000,
         title_off: 0,
         span_start: 5_000_000_000,
-        content_bloom_and_span_len: (0x55aa_1122_33u64 << 24) | 128,
+        content_bloom_and_span_len: (0x0055_aa11_2233_u64 << 24) | 128,
     };
     assert_eq!(sample_meta.block_offset(), (3u64 << 32) | 0x1234_5678);
     assert_eq!(sample_meta.span_len(), 128);
-    assert_eq!(sample_meta.content_bloom40(), 0x55aa_1122_33);
+    assert_eq!(sample_meta.content_bloom40(), 0x0055_aa11_2233);
 
     // Build a template fact and replicate across 66,000 distinct pack names (> u16::MAX = 65,535)
     // plus one fact with a > 4 GiB source_span on 64-bit targets.

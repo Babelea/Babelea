@@ -57,21 +57,23 @@ impl JsonVal {
     pub fn as_u64(&self) -> Option<u64> {
         match self {
             JsonVal::UInt(u) => Some(*u),
-            JsonVal::Num(n) if *n >= 0.0 => Some(*n as u64),
+            JsonVal::Num(n) if n.is_finite() && *n >= 0.0 && *n <= (u64::MAX as f64) => {
+                Some(*n as u64)
+            }
             JsonVal::Str(s) => s.parse::<u64>().ok(),
             _ => None,
         }
     }
 
     pub fn as_usize(&self) -> Option<usize> {
-        self.as_u64().map(|v| v as usize)
+        self.as_u64().and_then(|v| usize::try_from(v).ok())
     }
 
     pub fn as_f64(&self) -> Option<f64> {
         match self {
-            JsonVal::Num(n) => Some(*n),
+            JsonVal::Num(n) if n.is_finite() => Some(*n),
             JsonVal::UInt(u) => Some(*u as f64),
-            JsonVal::Str(s) => s.parse::<f64>().ok(),
+            JsonVal::Str(s) => s.parse::<f64>().ok().filter(|n| n.is_finite()),
             _ => None,
         }
     }
@@ -161,6 +163,8 @@ fn write_json_str(s: &str, out: &mut String) {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
             c if (c as u32) < 0x20 => {
                 out.push_str(&format!("\\u{:04x}", c as u32));
             }
@@ -170,16 +174,25 @@ fn write_json_str(s: &str, out: &mut String) {
     out.push('"');
 }
 
+const MAX_JSON_DEPTH: usize = 128;
+const MAX_RPC_LINE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_TOP_K: usize = 4096;
+const MAX_BUDGET_TOKENS: usize = 131_072;
+
 struct JsonParser<'a> {
+    input: &'a str,
     bytes: &'a [u8],
     pos: usize,
+    depth: usize,
 }
 
 impl<'a> JsonParser<'a> {
     fn new(input: &'a str) -> Self {
         Self {
+            input,
             bytes: input.as_bytes(),
             pos: 0,
+            depth: 0,
         }
     }
 
@@ -232,6 +245,12 @@ impl<'a> JsonParser<'a> {
                 self.pos += 1;
                 return Ok(out);
             }
+            if b < 0x20 {
+                return Err(format!(
+                    "unescaped control character 0x{b:02x} in string at {}",
+                    self.pos
+                ));
+            }
             if b == b'\\' {
                 self.pos += 1;
                 if self.pos >= self.bytes.len() {
@@ -250,27 +269,56 @@ impl<'a> JsonParser<'a> {
                     b't' => out.push('\t'),
                     b'u' => {
                         let code = self.parse_hex4()?;
-                        if (0xD800..=0xDBFF).contains(&code)
-                            && self.bytes.get(self.pos..self.pos + 2) == Some(b"\\u")
-                        {
+                        if (0xD800..=0xDBFF).contains(&code) {
+                            if self.bytes.get(self.pos..self.pos + 2) != Some(b"\\u") {
+                                return Err(format!(
+                                    "unpaired high UTF-16 surrogate \\u{code:04x} at {}",
+                                    self.pos
+                                ));
+                            }
                             self.pos += 2;
                             let low = self.parse_hex4()?;
-                            let cp = 0x10000
-                                + (((code as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
-                            if let Some(ch) = char::from_u32(cp) {
-                                out.push(ch);
+                            if !(0xDC00..=0xDFFF).contains(&low) {
+                                return Err(format!(
+                                    "invalid low UTF-16 surrogate \\u{low:04x} after \\u{code:04x}"
+                                ));
                             }
+                            let cp = 0x10000
+                                + ((((code as u32) - 0xD800) << 10) | ((low as u32) - 0xDC00));
+                            let ch = char::from_u32(cp)
+                                .ok_or_else(|| "invalid Unicode scalar value".to_string())?;
+                            out.push(ch);
+                        } else if (0xDC00..=0xDFFF).contains(&code) {
+                            return Err(format!(
+                                "unpaired low UTF-16 surrogate \\u{code:04x} at {}",
+                                self.pos
+                            ));
                         } else if let Some(ch) = char::from_u32(code as u32) {
                             out.push(ch);
+                        } else {
+                            return Err(format!("invalid Unicode escape \\u{code:04x}"));
                         }
                     }
                     other => return Err(format!("invalid escape \\{}", other as char)),
                 }
+            } else if b < 0x80 {
+                // Fast-path contiguous ASCII span.
+                let start = self.pos;
+                self.pos += 1;
+                while self.pos < self.bytes.len() {
+                    let nb = self.bytes[self.pos];
+                    if nb < 0x20 || nb == b'"' || nb == b'\\' || nb >= 0x80 {
+                        break;
+                    }
+                    self.pos += 1;
+                }
+                out.push_str(&self.input[start..self.pos]);
             } else {
-                // Copy UTF-8 character slice directly.
-                let rest = std::str::from_utf8(&self.bytes[self.pos..])
-                    .map_err(|_| "invalid utf-8".to_string())?;
-                let ch = rest.chars().next().ok_or_else(|| "EOF in string".to_string())?;
+                // O(1) char decode directly from the validated &str slice.
+                let ch = self.input[self.pos..]
+                    .chars()
+                    .next()
+                    .ok_or_else(|| "EOF in string".to_string())?;
                 out.push(ch);
                 self.pos += ch.len_utf8();
             }
@@ -294,76 +342,128 @@ impl<'a> JsonParser<'a> {
         if self.bytes.get(self.pos) == Some(&b'-') {
             self.pos += 1;
         }
-        while self.pos < self.bytes.len()
-            && matches!(
-                self.bytes[self.pos],
-                b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-'
-            )
-        {
-            self.pos += 1;
+        let int_start = self.pos;
+        match self.bytes.get(self.pos) {
+            Some(&b'0') => self.pos += 1,
+            Some(b'1'..=b'9') => {
+                while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+                    self.pos += 1;
+                }
+            }
+            _ => return Err(format!("invalid number at {start}")),
         }
-        let s = std::str::from_utf8(&self.bytes[start..self.pos])
-            .map_err(|_| "invalid num".to_string())?;
-        if !s.starts_with('-') && !s.contains('.') && !s.contains('e') && !s.contains('E') {
+        if self.pos == int_start {
+            return Err(format!("invalid number at {start}"));
+        }
+        let mut is_float = false;
+        if self.bytes.get(self.pos) == Some(&b'.') {
+            is_float = true;
+            self.pos += 1;
+            let frac_start = self.pos;
+            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+                self.pos += 1;
+            }
+            if self.pos == frac_start {
+                return Err(format!("invalid fractional number at {start}"));
+            }
+        }
+        if matches!(self.bytes.get(self.pos), Some(b'e' | b'E')) {
+            is_float = true;
+            self.pos += 1;
+            if matches!(self.bytes.get(self.pos), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            let exp_start = self.pos;
+            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+                self.pos += 1;
+            }
+            if self.pos == exp_start {
+                return Err(format!("invalid exponent in number at {start}"));
+            }
+        }
+        let s = &self.input[start..self.pos];
+        if !is_float && !s.starts_with('-') {
             if let Ok(u) = s.parse::<u64>() {
                 return Ok(JsonVal::UInt(u));
             }
         }
         let n: f64 = s.parse().map_err(|_| format!("invalid number '{s}'"))?;
+        if !n.is_finite() {
+            return Err(format!("non-finite number '{s}'"));
+        }
         Ok(JsonVal::Num(n))
     }
 
     fn parse_arr(&mut self) -> Result<JsonVal, String> {
+        self.depth += 1;
+        if self.depth > MAX_JSON_DEPTH {
+            return Err("JSON nesting depth limit exceeded".to_string());
+        }
         self.pos += 1; // '['
         let mut items = Vec::new();
-        if self.peek() == Some(b']') {
+        let res = if self.peek() == Some(b']') {
             self.pos += 1;
-            return Ok(JsonVal::Arr(items));
-        }
-        loop {
-            items.push(self.parse_val()?);
-            match self.peek() {
-                Some(b',') => self.pos += 1,
-                Some(b']') => {
-                    self.pos += 1;
-                    return Ok(JsonVal::Arr(items));
+            Ok(JsonVal::Arr(items))
+        } else {
+            loop {
+                items.push(self.parse_val()?);
+                match self.peek() {
+                    Some(b',') => self.pos += 1,
+                    Some(b']') => {
+                        self.pos += 1;
+                        break Ok(JsonVal::Arr(items));
+                    }
+                    _ => break Err(format!("expected ',' or ']' at {}", self.pos)),
                 }
-                _ => return Err(format!("expected ',' or ']' at {}", self.pos)),
             }
-        }
+        };
+        self.depth -= 1;
+        res
     }
 
     fn parse_obj(&mut self) -> Result<JsonVal, String> {
+        self.depth += 1;
+        if self.depth > MAX_JSON_DEPTH {
+            return Err("JSON nesting depth limit exceeded".to_string());
+        }
         self.pos += 1; // '{'
         let mut map = BTreeMap::new();
-        if self.peek() == Some(b'}') {
+        let res = if self.peek() == Some(b'}') {
             self.pos += 1;
-            return Ok(JsonVal::Obj(map));
-        }
-        loop {
-            self.skip_ws();
-            let k = self.parse_str()?;
-            if self.peek() != Some(b':') {
-                return Err(format!("expected ':' at {}", self.pos));
-            }
-            self.pos += 1;
-            let v = self.parse_val()?;
-            map.insert(k, v);
-            match self.peek() {
-                Some(b',') => self.pos += 1,
-                Some(b'}') => {
-                    self.pos += 1;
-                    return Ok(JsonVal::Obj(map));
+            Ok(JsonVal::Obj(map))
+        } else {
+            loop {
+                self.skip_ws();
+                let k = self.parse_str()?;
+                if self.peek() != Some(b':') {
+                    break Err(format!("expected ':' at {}", self.pos));
                 }
-                _ => return Err(format!("expected ',' or '}}' at {}", self.pos)),
+                self.pos += 1;
+                let v = self.parse_val()?;
+                map.insert(k, v);
+                match self.peek() {
+                    Some(b',') => self.pos += 1,
+                    Some(b'}') => {
+                        self.pos += 1;
+                        break Ok(JsonVal::Obj(map));
+                    }
+                    _ => break Err(format!("expected ',' or '}}' at {}", self.pos)),
+                }
             }
-        }
+        };
+        self.depth -= 1;
+        res
     }
 }
 
 pub fn parse_json(input: &str) -> Result<JsonVal, String> {
     let mut p = JsonParser::new(input);
-    p.parse_val()
+    let val = p.parse_val()?;
+    p.skip_ws();
+    if p.pos != p.bytes.len() {
+        return Err(format!("trailing characters at byte {}", p.pos));
+    }
+    Ok(val)
 }
 
 fn obj(pairs: Vec<(&str, JsonVal)>) -> JsonVal {
@@ -410,16 +510,25 @@ fn err_response(id: JsonVal, code: i64, message: &str) -> JsonVal {
     ])
 }
 
-fn tool_schema(name: &str, description: &str, props: Vec<(&str, &str, &str)>, required: &[&str]) -> JsonVal {
+fn tool_schema(
+    name: &str,
+    description: &str,
+    props: Vec<(&str, &str, &str)>,
+    required: &[&str],
+) -> JsonVal {
     let mut prop_map = BTreeMap::new();
     for (pname, ptype, pdesc) in props {
-        prop_map.insert(
-            pname.to_string(),
-            obj(vec![
-                ("type", JsonVal::Str(ptype.to_string())),
-                ("description", JsonVal::Str(pdesc.to_string())),
-            ]),
-        );
+        let mut fields = vec![
+            ("type", JsonVal::Str(ptype.to_string())),
+            ("description", JsonVal::Str(pdesc.to_string())),
+        ];
+        if ptype == "array" {
+            fields.push((
+                "items",
+                obj(vec![("type", JsonVal::Str("string".to_string()))]),
+            ));
+        }
+        prop_map.insert(pname.to_string(), obj(fields));
     }
     obj(vec![
         ("name", JsonVal::Str(name.to_string())),
@@ -447,9 +556,10 @@ fn tools_list_result() -> JsonVal {
                 "Run deterministic Block-Max WAND + cross-script Katakana<->ASCII Metaphone + delta overlay retrieval over the resident .bpack (with optional 2-3 hop bridge expansion, conflict-safe DedupSignature, attribute/possessive U4 gate, non-shared slot output, and deterministic reasoning).",
                 vec![
                     ("query", "string", "Search query text."),
-                    ("top_k", "integer", "Max hits to return (default 16)."),
-                    ("budget_tokens", "integer", "Token budget for packed context (default 256)."),
+                    ("top_k", "integer", "Max hits to return (default 16, max 4096)."),
+                    ("budget_tokens", "integer", "Token budget for packed context (default 256, max 131072)."),
                     ("facet", "string", "Optional pack/facet name filter."),
+                    ("anchors", "array", "Optional anchor phrases to boost during retrieval."),
                     ("multihop", "boolean", "Expand 2-3 hop directional entity bridges (RHS -> LHS) across .bpack + delta (default false, or true when 'reason' is true)."),
                     ("reason", "boolean", "Run deterministic v0.5.0 symbolic/multi-hop/multi-clause reasoning and possessive U4 audit over packed slots (default false)."),
                     ("dedup", "boolean", "Suppress near-duplicate paraphrases while preserving numeric and negation contrasts (default false)."),
@@ -464,12 +574,14 @@ fn tools_list_result() -> JsonVal {
                 "Retrieve (Block-Max WAND + zero-dict Katakana<->ASCII Metaphone + 2-3 hop RHS->LHS bridge expansion + conflict-safe DedupSignature) and execute deterministic v0.5.0 reasoning (2-3 hop chain synthesis, symbolic date/math operators, coordinated multi-clause pairing, and possessive target-attribute U4 abstention).",
                 vec![
                     ("query", "string", "Question or task query text."),
-                    ("top_k", "integer", "Max candidate hits after multi-hop expansion (default 24)."),
-                    ("budget_tokens", "integer", "Exact token budget for packed slots (default 256)."),
+                    ("top_k", "integer", "Max candidate hits after multi-hop expansion (default 24, max 4096)."),
+                    ("budget_tokens", "integer", "Exact token budget for packed slots (default 256, max 131072)."),
                     ("facet", "string", "Optional pack/facet name filter."),
+                    ("anchors", "array", "Optional anchor phrases to boost during retrieval."),
                     ("multihop", "boolean", "Enable 2-3 hop directional RHS->LHS bridge expansion (default true)."),
                     ("dedup", "boolean", "Enable conflict-safe DedupSignature near-duplicate suppression (default true)."),
                     ("dedup_threshold", "number", "Stem-overlap threshold for DedupSignature (0.5..1.0, default 0.88)."),
+                    ("gate", "boolean", "Force strict abstention sentinel even when zero facts match (default false)."),
                 ],
                 &["query"],
             ),
@@ -482,7 +594,8 @@ fn tools_list_result() -> JsonVal {
                     ("spec_texts", "array", "Optional spec source texts for anchor preservation."),
                     ("next_task", "string", "Optional next task item."),
                     ("checkpoint", "string", "StageBoundary | TurnBoundary | OnError."),
-                    ("budget_tokens", "integer", "Exact token budget (default 256)."),
+                    ("budget_tokens", "integer", "Exact token budget (default 256, max 131072)."),
+                    ("top_k", "integer", "Candidate hit pool size (default 32, max 4096)."),
                     ("facet", "string", "Optional pack/facet name filter."),
                 ],
                 &["original_request"],
@@ -494,14 +607,15 @@ fn tools_list_result() -> JsonVal {
                     ("text", "string", "Atomic fact text."),
                     ("pack", "string", "Pack/facet name (default 'live')."),
                     ("title", "string", "Optional fact title."),
-                    ("supersede_fact_id", "integer", "Optional base FactId to mark dead in .btomb."),
+                    ("supersede_fact_id", "string", "Optional 64-bit base FactId (decimal string; integer also accepted) to mark dead in .btomb."),
+                    ("auto_supersede", "boolean", "Automatically supersede conflicting older facts in the same subject/predicate (default false)."),
                 ],
                 &["text"],
             ),
             tool_schema(
                 "babelea_tombstone",
                 "Mark a fact ID dead in .btomb (or remove it from the live delta layer).",
-                vec![("fact_id", "integer", "FactId to tombstone.")],
+                vec![("fact_id", "string", "64-bit FactId to tombstone (decimal string; integer also accepted).")],
                 &["fact_id"],
             ),
             tool_schema(
@@ -516,7 +630,7 @@ fn tools_list_result() -> JsonVal {
                 vec![
                     ("session_id", "string", "Conversation session identifier."),
                     ("turn_id", "string", "Unique turn identifier."),
-                    ("day", "integer", "Unix day number (default 0)."),
+                    ("day", "integer", "Unix day number (defaults to current UTC day)."),
                     ("text", "string", "Turn text (optional 'Speaker: body' prefix)."),
                 ],
                 &["session_id", "turn_id", "text"],
@@ -527,7 +641,7 @@ fn tools_list_result() -> JsonVal {
                 vec![
                     ("query", "string", "Query text."),
                     ("query_day", "integer", "Optional Unix day anchor for relative dates."),
-                    ("budget_tokens", "integer", "Exact token budget (default 500)."),
+                    ("budget_tokens", "integer", "Exact token budget (default 500, max 131072)."),
                     ("max_excerpt_tokens", "integer", "Max tokens per turn excerpt (default 8)."),
                 ],
                 &["query"],
@@ -538,9 +652,10 @@ fn tools_list_result() -> JsonVal {
                 vec![
                     ("query", "string", "Query text."),
                     ("query_day", "integer", "Optional Unix day anchor."),
-                    ("budget_tokens", "integer", "Total token budget (default 500)."),
+                    ("budget_tokens", "integer", "Total token budget (default 500, max 131072)."),
                     ("memory_ratio", "number", "Fraction of budget allocated to episodic memory (0.0..1.0, default 0.5)."),
                     ("facet", "string", "Optional pack/facet name filter."),
+                    ("anchors", "array", "Optional anchor phrases to boost during retrieval."),
                     ("dedup", "boolean", "Suppress near-duplicate knowledge facts while preserving numeric and negation contrasts (default false)."),
                     ("dedup_threshold", "number", "Stem-overlap threshold for conflict-safe DedupSignature (0.5..1.0, default 0.88)."),
                 ],
@@ -551,9 +666,10 @@ fn tools_list_result() -> JsonVal {
                 "Distill raw conversation turns or notes into a 3-layer Neveremem Markdown memory repo (<repo_dir>/entries/*.md) with zero LLM calls, additive [YYYY-MM-DD] relative-date grounding, duplicate confirmation, automatic surface->settled temporal supersession, 1-hop related linking, and INDEX.md/index.json rebuild.",
                 vec![
                     ("text", "string", "Raw utterance, conversation turn, or note text to distill."),
-                    ("repo_dir", "string", "Path to Neveremem repository directory (optional if --mem-repo was set on babelea serve)."),
+                    ("repo_dir", "string", "Path to Neveremem repository directory (must match --mem-repo bound on babelea serve)."),
                     ("today", "string", "Reference ISO date YYYY-MM-DD for relative-date grounding (defaults to current UTC date)."),
                     ("subject", "string", "Optional subject override (self | counterpart | world | auto)."),
+                    ("salience", "integer", "Optional salience override (1..5)."),
                     ("audience", "string", "Optional 'for' audience tag."),
                     ("force_core", "boolean", "Force entry depth to 'core' (locked environmental premise)."),
                     ("pin", "boolean", "Pin entry in the always-on layer."),
@@ -565,8 +681,8 @@ fn tools_list_result() -> JsonVal {
                 "Retrieve and pack 3-layer Neveremem structural memories (core fused premise + relevant BM25/1-hop graph + pinned/intentions) under an exact token budget (default 100 tokens) with digit- and negation-safe deduplication and frontmatter stripping.",
                 vec![
                     ("query", "string", "Query text for relevant memory selection."),
-                    ("repo_dir", "string", "Path to Neveremem repository directory (optional if --mem-repo was set on babelea serve)."),
-                    ("budget_tokens", "integer", "Strict token budget (default 100)."),
+                    ("repo_dir", "string", "Path to Neveremem repository directory (must match --mem-repo bound on babelea serve)."),
+                    ("budget_tokens", "integer", "Strict token budget (default 100, max 131072)."),
                     ("today", "string", "Optional ISO date YYYY-MM-DD for TTL filtering."),
                     ("audience", "string", "Optional 'for' audience filter."),
                     ("max_slots", "integer", "Max non-shared reader context slots to partition into (default 8)."),
@@ -577,7 +693,7 @@ fn tools_list_result() -> JsonVal {
                 "babelea_neveremem_decay",
                 "Run deterministic Neveremem lifecycle maintenance (30d episode/surface->settled sinking, 90d fact decay, expired TTL and done/dropped archiving) and rebuild INDEX.md + index.json.",
                 vec![
-                    ("repo_dir", "string", "Path to Neveremem repository directory (optional if --mem-repo was set on babelea serve)."),
+                    ("repo_dir", "string", "Path to Neveremem repository directory (must match --mem-repo bound on babelea serve)."),
                     ("today", "string", "Reference ISO date YYYY-MM-DD (defaults to current UTC date)."),
                 ],
                 &[],
@@ -588,10 +704,10 @@ fn tools_list_result() -> JsonVal {
                 vec![
                     ("query", "string", "User message or turn query text."),
                     ("session_id", "string", "Conversation session identifier (default 'default')."),
-                    ("budget_tokens", "integer", "Total token budget across resident KV prefix + fleeting tail (default 256)."),
+                    ("budget_tokens", "integer", "Total token budget across resident KV prefix + fleeting tail (default 256, max 131072)."),
                     ("resident_ratio", "number", "Fraction of budget reserved for permanent append-only KV anchors (0.1..0.85, default 0.55)."),
-                    ("top_k", "integer", "Candidate pool size (default 24)."),
-                    ("pin_fact_id", "integer", "Optional FactId to pin immediately into the session's monotonic resident KV prefix."),
+                    ("top_k", "integer", "Candidate pool size (default 24, max 4096)."),
+                    ("pin_fact_id", "string", "Optional 64-bit FactId (decimal string; integer also accepted) to pin immediately into the session's monotonic resident KV prefix."),
                 ],
                 &["query"],
             ),
@@ -602,8 +718,8 @@ fn tools_list_result() -> JsonVal {
                     ("stream_text", "string", "Live input chunk, mid-generation thought stream, or partial code fragment."),
                     ("session_id", "string", "Conversation session identifier (default 'default')."),
                     ("task_context", "string", "Optional original task prompt for disambiguation."),
-                    ("budget_tokens", "integer", "Delta token budget for newly surfaced facts (default 128)."),
-                    ("top_k", "integer", "Candidate pool size (default 16)."),
+                    ("budget_tokens", "integer", "Delta token budget for newly surfaced facts (default 128, max 131072)."),
+                    ("top_k", "integer", "Candidate pool size (default 16, max 4096)."),
                 ],
                 &["stream_text"],
             ),
@@ -612,9 +728,10 @@ fn tools_list_result() -> JsonVal {
                 "Multi-Wave Stigmergic Blackboard associative recall across mounted .bpack shards (Memory -> Code -> Knowledge) and domains, posting Wave-1 callees/identifiers/RHS entities onto a shared blackboard to wake dormant downstream shards.",
                 vec![
                     ("query", "string", "Query text."),
-                    ("budget_tokens", "integer", "Exact token budget (default 256)."),
-                    ("top_k", "integer", "Max candidate pool per wave (default 24)."),
+                    ("budget_tokens", "integer", "Exact token budget (default 256, max 131072)."),
+                    ("top_k", "integer", "Max candidate pool per wave (default 24, max 4096)."),
                     ("max_waves", "integer", "Maximum Stigmergic relay waves (1..5, default 3)."),
+                    ("anchors", "array", "Optional anchor phrases to seed Wave-1 retrieval."),
                 ],
                 &["query"],
             ),
@@ -628,12 +745,31 @@ fn tools_list_result() -> JsonVal {
     )])
 }
 
+enum DispatchError {
+    UnknownTool(String),
+    InvalidParams(String),
+}
+
+impl DispatchError {
+    fn into_message(self) -> String {
+        match self {
+            DispatchError::UnknownTool(s) | DispatchError::InvalidParams(s) => s,
+        }
+    }
+}
+
+impl From<String> for DispatchError {
+    fn from(s: String) -> Self {
+        DispatchError::InvalidParams(s)
+    }
+}
+
 fn dispatch_tool<T: Tokenizer>(
     engine: &mut OverlayEngine,
     tokenizer: &T,
     tool_name: &str,
     args: &JsonVal,
-) -> Result<JsonVal, String> {
+) -> Result<JsonVal, DispatchError> {
     let _ = engine.sync_external_changes(tokenizer);
     match tool_name {
         "babelea_query" | "babelea/query" => {
@@ -641,11 +777,16 @@ fn dispatch_tool<T: Tokenizer>(
                 .get("query")
                 .and_then(JsonVal::as_str)
                 .ok_or_else(|| "missing required string 'query'".to_string())?;
-            let top_k = args.get("top_k").and_then(JsonVal::as_usize).unwrap_or(16);
+            let top_k = args
+                .get("top_k")
+                .and_then(JsonVal::as_usize)
+                .unwrap_or(16)
+                .min(MAX_TOP_K);
             let budget = args
                 .get("budget_tokens")
                 .and_then(JsonVal::as_usize)
-                .unwrap_or(256);
+                .unwrap_or(256)
+                .min(MAX_BUDGET_TOKENS);
             let facet_mask = args
                 .get("facet")
                 .and_then(JsonVal::as_str)
@@ -720,7 +861,7 @@ fn dispatch_tool<T: Tokenizer>(
                             OverlaySource::Delta => "delta",
                         };
                         obj(vec![
-                            ("fact_id", JsonVal::UInt(h.fact_id)),
+                            ("fact_id", JsonVal::Str(h.fact_id.to_string())),
                             ("source", JsonVal::Str(src.to_string())),
                             ("score", JsonVal::Num((h.score * 1000.0).round() / 1000.0)),
                             ("text", JsonVal::Str(engine.hit_text(tokenizer, h))),
@@ -801,11 +942,16 @@ fn dispatch_tool<T: Tokenizer>(
                 .get("query")
                 .and_then(JsonVal::as_str)
                 .ok_or_else(|| "missing required string 'query'".to_string())?;
-            let top_k = args.get("top_k").and_then(JsonVal::as_usize).unwrap_or(24);
+            let top_k = args
+                .get("top_k")
+                .and_then(JsonVal::as_usize)
+                .unwrap_or(24)
+                .min(MAX_TOP_K);
             let budget = args
                 .get("budget_tokens")
                 .and_then(JsonVal::as_usize)
-                .unwrap_or(256);
+                .unwrap_or(256)
+                .min(MAX_BUDGET_TOKENS);
             let facet_mask = args
                 .get("facet")
                 .and_then(JsonVal::as_str)
@@ -867,6 +1013,26 @@ fn dispatch_tool<T: Tokenizer>(
                 INSUFFICIENT_EVIDENCE_SENTINEL.to_string()
             } else {
                 packed.text
+            };
+            let hits_json: Vec<JsonVal> = if passthrough {
+                Vec::new()
+            } else {
+                packed
+                    .hits
+                    .iter()
+                    .map(|h| {
+                        let src = match h.source {
+                            OverlaySource::Base { .. } | OverlaySource::Shard { .. } => "base",
+                            OverlaySource::Delta => "delta",
+                        };
+                        obj(vec![
+                            ("fact_id", JsonVal::Str(h.fact_id.to_string())),
+                            ("source", JsonVal::Str(src.to_string())),
+                            ("score", JsonVal::Num((h.score * 1000.0).round() / 1000.0)),
+                            ("text", JsonVal::Str(engine.hit_text(tokenizer, h))),
+                        ])
+                    })
+                    .collect()
             };
             let chains_json: Vec<JsonVal> = r
                 .multihop_chains
@@ -956,6 +1122,7 @@ fn dispatch_tool<T: Tokenizer>(
                         .map(JsonVal::Str)
                         .unwrap_or(JsonVal::Null),
                 ),
+                ("hits", JsonVal::Arr(hits_json)),
                 ("slots", JsonVal::Arr(out_slots)),
                 ("multihop_chains", JsonVal::Arr(chains_json)),
                 ("symbolic_candidates", JsonVal::Arr(sym_json)),
@@ -983,8 +1150,13 @@ fn dispatch_tool<T: Tokenizer>(
             let budget = args
                 .get("budget_tokens")
                 .and_then(JsonVal::as_usize)
-                .unwrap_or(256);
-            let top_k = args.get("top_k").and_then(JsonVal::as_usize).unwrap_or(32);
+                .unwrap_or(256)
+                .min(MAX_BUDGET_TOKENS);
+            let top_k = args
+                .get("top_k")
+                .and_then(JsonVal::as_usize)
+                .unwrap_or(32)
+                .min(MAX_TOP_K);
             let facet_mask = args
                 .get("facet")
                 .and_then(JsonVal::as_str)
@@ -1020,7 +1192,10 @@ fn dispatch_tool<T: Tokenizer>(
                 .unwrap_or("live");
             let title = args.get("title").and_then(JsonVal::as_str);
             let supersede_id = args.get("supersede_fact_id").and_then(JsonVal::as_u64);
-            let auto_super = matches!(args.get("auto_supersede"), Some(JsonVal::Bool(true)));
+            let auto_super = args
+                .get("auto_supersede")
+                .and_then(JsonVal::as_bool)
+                .unwrap_or(false);
             let (ids, auto_superseded) = if auto_super && supersede_id.is_none() {
                 engine
                     .upsert_fact_auto_supersede(tokenizer, text, pack, title, Vec::new())
@@ -1034,11 +1209,20 @@ fn dispatch_tool<T: Tokenizer>(
             Ok(obj(vec![
                 (
                     "fact_ids",
-                    JsonVal::Arr(ids.into_iter().map(JsonVal::UInt).collect()),
+                    JsonVal::Arr(
+                        ids.into_iter()
+                            .map(|id| JsonVal::Str(id.to_string()))
+                            .collect(),
+                    ),
                 ),
                 (
                     "superseded_ids",
-                    JsonVal::Arr(auto_superseded.into_iter().map(JsonVal::UInt).collect()),
+                    JsonVal::Arr(
+                        auto_superseded
+                            .into_iter()
+                            .map(|id| JsonVal::Str(id.to_string()))
+                            .collect(),
+                    ),
                 ),
                 ("delta_facts", JsonVal::Num(engine.stats().delta_facts as f64)),
             ]))
@@ -1047,12 +1231,12 @@ fn dispatch_tool<T: Tokenizer>(
             let fact_id = args
                 .get("fact_id")
                 .and_then(JsonVal::as_u64)
-                .ok_or_else(|| "missing required integer 'fact_id'".to_string())?;
+                .ok_or_else(|| "missing required integer/string 'fact_id'".to_string())?;
             let removed = engine
                 .tombstone_fact(fact_id)
                 .map_err(|e| e.to_string())?;
             Ok(obj(vec![
-                ("fact_id", JsonVal::UInt(fact_id)),
+                ("fact_id", JsonVal::Str(fact_id.to_string())),
                 ("tombstoned", JsonVal::Bool(removed)),
                 ("base_dead", JsonVal::Num(engine.stats().base_dead as f64)),
             ]))
@@ -1085,7 +1269,11 @@ fn dispatch_tool<T: Tokenizer>(
                 .get("text")
                 .and_then(JsonVal::as_str)
                 .ok_or_else(|| "missing required string 'text'".to_string())?;
-            let day = args.get("day").and_then(JsonVal::as_u64).unwrap_or(0) as i64;
+            let day = args
+                .get("day")
+                .and_then(JsonVal::as_u64)
+                .map(|d| d as i64)
+                .unwrap_or_else(current_utc_day);
             let idx = engine
                 .append_memory_turn(tokenizer, session_id, turn_id, day, text)
                 .map_err(|e| e.to_string())?;
@@ -1102,10 +1290,10 @@ fn dispatch_tool<T: Tokenizer>(
             let query_day = args.get("query_day").and_then(JsonVal::as_u64).map(|d| d as i64);
             let mut cfg = MemoryConfig::default();
             if let Some(b) = args.get("budget_tokens").and_then(JsonVal::as_usize) {
-                cfg.budget_tokens = b;
+                cfg.budget_tokens = b.min(MAX_BUDGET_TOKENS);
             }
             if let Some(m) = args.get("max_excerpt_tokens").and_then(JsonVal::as_usize) {
-                cfg.max_excerpt_tokens = m;
+                cfg.max_excerpt_tokens = m.min(MAX_BUDGET_TOKENS);
             }
             let pack = engine.memory_pack(tokenizer, query, query_day, &cfg);
             let hits_json: Vec<JsonVal> = pack
@@ -1131,12 +1319,15 @@ fn dispatch_tool<T: Tokenizer>(
                 .and_then(JsonVal::as_str)
                 .ok_or_else(|| "missing required string 'query'".to_string())?;
             let query_day = args.get("query_day").and_then(JsonVal::as_u64).map(|d| d as i64);
-            let budget = args.get("budget_tokens").and_then(JsonVal::as_usize).unwrap_or(500);
-            let memory_ratio = match args.get("memory_ratio") {
-                Some(JsonVal::Num(n)) => *n,
-                Some(JsonVal::UInt(u)) => *u as f64,
-                _ => 0.5,
-            };
+            let budget = args
+                .get("budget_tokens")
+                .and_then(JsonVal::as_usize)
+                .unwrap_or(500)
+                .min(MAX_BUDGET_TOKENS);
+            let memory_ratio = args
+                .get("memory_ratio")
+                .and_then(JsonVal::as_f64)
+                .unwrap_or(0.5);
             let facet_mask = args
                 .get("facet")
                 .and_then(JsonVal::as_str)
@@ -1246,13 +1437,15 @@ fn dispatch_tool<T: Tokenizer>(
             let budget = args
                 .get("budget_tokens")
                 .and_then(JsonVal::as_usize)
-                .unwrap_or(DEFAULT_NEVEREMEM_BUDGET);
+                .unwrap_or(DEFAULT_NEVEREMEM_BUDGET)
+                .min(MAX_BUDGET_TOKENS);
             let today_opt = args.get("today").and_then(JsonVal::as_str);
             let audience_opt = args.get("audience").and_then(JsonVal::as_str);
             let max_slots = args
                 .get("max_slots")
                 .and_then(JsonVal::as_usize)
-                .unwrap_or(8);
+                .unwrap_or(8)
+                .min(256);
 
             let entries = if repo_path.exists() {
                 load_memory_repo(&repo_path)?
@@ -1342,12 +1535,17 @@ fn dispatch_tool<T: Tokenizer>(
             let budget = args
                 .get("budget_tokens")
                 .and_then(JsonVal::as_usize)
-                .unwrap_or(256);
+                .unwrap_or(256)
+                .min(MAX_BUDGET_TOKENS);
             let resident_ratio = args
                 .get("resident_ratio")
                 .and_then(JsonVal::as_f64)
                 .unwrap_or(0.55);
-            let top_k = args.get("top_k").and_then(JsonVal::as_usize).unwrap_or(24);
+            let top_k = args
+                .get("top_k")
+                .and_then(JsonVal::as_usize)
+                .unwrap_or(24)
+                .min(MAX_TOP_K);
             if let Some(pin_id) = args.get("pin_fact_id").and_then(JsonVal::as_u64) {
                 engine.pin_session_anchor(session_id, pin_id);
             }
@@ -1420,8 +1618,13 @@ fn dispatch_tool<T: Tokenizer>(
             let budget = args
                 .get("budget_tokens")
                 .and_then(JsonVal::as_usize)
-                .unwrap_or(128);
-            let top_k = args.get("top_k").and_then(JsonVal::as_usize).unwrap_or(16);
+                .unwrap_or(128)
+                .min(MAX_BUDGET_TOKENS);
+            let top_k = args
+                .get("top_k")
+                .and_then(JsonVal::as_usize)
+                .unwrap_or(16)
+                .min(MAX_TOP_K);
 
             let res = engine.preconscious_delta_repack(
                 tokenizer,
@@ -1460,12 +1663,18 @@ fn dispatch_tool<T: Tokenizer>(
             let budget = args
                 .get("budget_tokens")
                 .and_then(JsonVal::as_usize)
-                .unwrap_or(256);
-            let top_k = args.get("top_k").and_then(JsonVal::as_usize).unwrap_or(24);
+                .unwrap_or(256)
+                .min(MAX_BUDGET_TOKENS);
+            let top_k = args
+                .get("top_k")
+                .and_then(JsonVal::as_usize)
+                .unwrap_or(24)
+                .min(MAX_TOP_K);
             let max_waves = args
                 .get("max_waves")
                 .and_then(JsonVal::as_usize)
-                .unwrap_or(3);
+                .unwrap_or(3)
+                .clamp(1, 5);
             let anchors = str_list(args.get("anchors"));
 
             let res = engine.stigmergic_pack(tokenizer, query, &anchors, budget, top_k, max_waves);
@@ -1515,21 +1724,47 @@ fn dispatch_tool<T: Tokenizer>(
                 ("memory_shards", JsonVal::Num(engine.num_memory_shards() as f64)),
             ]))
         }
-        other => Err(format!("unknown tool '{other}'")),
+        other => Err(DispatchError::UnknownTool(format!(
+            "unknown tool '{other}'"
+        ))),
     }
 }
 
-fn has_parent_traversal(path: &Path) -> bool {
-    path.components()
-        .any(|c| matches!(c, std::path::Component::ParentDir))
+fn normalize_for_compare(path: &Path) -> Option<std::path::PathBuf> {
+    if let Ok(c) = std::fs::canonicalize(path) {
+        return Some(c);
+    }
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    let mut cur = abs.as_path();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    while !cur.exists() {
+        let name = cur.file_name()?;
+        tail.push(name.to_os_string());
+        cur = cur.parent()?;
+    }
+    let mut resolved = std::fs::canonicalize(cur).ok()?;
+    for seg in tail.into_iter().rev() {
+        if seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            return None;
+        }
+        resolved.push(seg);
+    }
+    Some(resolved)
 }
 
 fn same_target_path(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
     }
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(ca), Ok(cb)) => ca == cb,
+    match (normalize_for_compare(a), normalize_for_compare(b)) {
+        (Some(ca), Some(cb)) => ca == cb,
         _ => false,
     }
 }
@@ -1544,27 +1779,22 @@ fn resolve_compact_out_path(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    if let Some(bound) = engine.bpack_path() {
-        if let Some(req) = requested {
-            let req_p = Path::new(req);
-            if !same_target_path(req_p, bound) {
-                return Err(format!(
-                    "refusing 'out_path' outside server's bound .bpack ({})",
-                    bound.display()
-                ));
-            }
-        }
-        return Ok(bound.to_path_buf());
-    }
-
-    let Some(req) = requested else {
-        return Err("missing 'out_path' for unbound in-memory engine".to_string());
+    let Some(bound) = engine.bpack_path() else {
+        return Err(
+            "server is not bound to a .bpack path; refusing unbound 'babelea_compact' filesystem write"
+                .to_string(),
+        );
     };
-    let req_p = Path::new(req);
-    if has_parent_traversal(req_p) || req_p.extension().and_then(|s| s.to_str()) != Some("bpack") {
-        return Err("unbound 'out_path' must end with '.bpack' and contain no '..' segments".to_string());
+    if let Some(req) = requested {
+        let req_p = Path::new(req);
+        if !same_target_path(req_p, bound) {
+            return Err(format!(
+                "refusing 'out_path' outside server's bound .bpack ({})",
+                bound.display()
+            ));
+        }
     }
-    Ok(req_p.to_path_buf())
+    Ok(bound.to_path_buf())
 }
 
 fn resolve_mem_repo_arg(
@@ -1577,36 +1807,34 @@ fn resolve_mem_repo_arg(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    if let Some(bound) = engine.mem_repo() {
-        if let Some(req) = requested {
-            let req_p = Path::new(req);
-            if !same_target_path(req_p, bound) {
-                return Err(format!(
-                    "refusing 'repo_dir' override outside server's bound --mem-repo ({})",
-                    bound.display()
-                ));
-            }
-        }
-        return Ok(bound.to_path_buf());
-    }
-
+    let Some(bound) = engine.mem_repo() else {
+        return Err(
+            "server was not started with --mem-repo; refusing unbound 'repo_dir' filesystem access"
+                .to_string(),
+        );
+    };
     if let Some(req) = requested {
         let req_p = Path::new(req);
-        if has_parent_traversal(req_p) {
-            return Err("refusing 'repo_dir' with '..' path traversal".to_string());
+        if !same_target_path(req_p, bound) {
+            return Err(format!(
+                "refusing 'repo_dir' override outside server's bound --mem-repo ({})",
+                bound.display()
+            ));
         }
-        return Ok(req_p.to_path_buf());
     }
-    Err("missing 'repo_dir' argument (pass 'repo_dir' or start server with --mem-repo <DIR>)".to_string())
+    Ok(bound.to_path_buf())
 }
 
-fn current_utc_iso() -> String {
-    let day = (std::time::SystemTime::now()
+fn current_utc_day() -> i64 {
+    (std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
-        / 86_400) as i64;
-    canonical_iso_date(day)
+        / 86_400) as i64
+}
+
+fn current_utc_iso() -> String {
+    canonical_iso_date(current_utc_day())
 }
 
 /// Handle one newline-delimited JSON-RPC 2.0 request. Returns `None` for
@@ -1616,18 +1844,50 @@ pub fn handle_rpc_line<T: Tokenizer>(
     tokenizer: &T,
     line: &str,
 ) -> Option<String> {
+    if line.len() > MAX_RPC_LINE_BYTES {
+        return Some(
+            err_response(
+                JsonVal::Null,
+                -32600,
+                "invalid request: line exceeds maximum size",
+            )
+            .to_json_string(),
+        );
+    }
     let trimmed = line.trim();
     if trimmed.is_empty() {
         return None;
     }
     let req = match parse_json(trimmed) {
         Ok(v) => v,
-        Err(e) => return Some(err_response(JsonVal::Null, -32700, &format!("parse error: {e}")).to_json_string()),
+        Err(e) => {
+            return Some(
+                err_response(JsonVal::Null, -32700, &format!("parse error: {e}")).to_json_string(),
+            )
+        }
     };
+
+    if !matches!(req, JsonVal::Obj(_)) {
+        return Some(
+            err_response(
+                JsonVal::Null,
+                -32600,
+                "invalid request: expected JSON object",
+            )
+            .to_json_string(),
+        );
+    }
 
     let id = req.get("id").cloned();
     let Some(method) = req.get("method").and_then(JsonVal::as_str) else {
-        return id.map(|i| err_response(i, -32600, "missing method").to_json_string());
+        return Some(
+            err_response(
+                id.unwrap_or(JsonVal::Null),
+                -32600,
+                "invalid request: missing string 'method'",
+            )
+            .to_json_string(),
+        );
     };
     let params = req
         .get("params")
@@ -1635,9 +1895,7 @@ pub fn handle_rpc_line<T: Tokenizer>(
         .unwrap_or_else(|| JsonVal::Obj(BTreeMap::new()));
 
     // Notifications (no `id`) produce no response.
-    let Some(id_val) = id else {
-        return None;
-    };
+    let id_val = id?;
 
     let resp = match method {
         "initialize" => ok_response(
@@ -1649,7 +1907,7 @@ pub fn handle_rpc_line<T: Tokenizer>(
                     "serverInfo",
                     obj(vec![
                         ("name", JsonVal::Str("babelea".to_string())),
-                        ("version", JsonVal::Str("0.1.0".to_string())),
+                        ("version", JsonVal::Str(env!("CARGO_PKG_VERSION").to_string())),
                     ]),
                 ),
             ]),
@@ -1680,14 +1938,14 @@ pub fn handle_rpc_line<T: Tokenizer>(
                         ]),
                     )
                 }
-                Err(msg) => ok_response(
+                Err(err) => ok_response(
                     id_val,
                     obj(vec![
                         (
                             "content",
                             JsonVal::Arr(vec![obj(vec![
                                 ("type", JsonVal::Str("text".to_string())),
-                                ("text", JsonVal::Str(msg)),
+                                ("text", JsonVal::Str(err.into_message())),
                             ])]),
                         ),
                         ("isError", JsonVal::Bool(true)),
@@ -1697,7 +1955,8 @@ pub fn handle_rpc_line<T: Tokenizer>(
         }
         m if m.starts_with("babelea/") => match dispatch_tool(engine, tokenizer, m, &params) {
             Ok(payload) => ok_response(id_val, payload),
-            Err(msg) => err_response(id_val, -32602, &msg),
+            Err(DispatchError::UnknownTool(msg)) => err_response(id_val, -32601, &msg),
+            Err(DispatchError::InvalidParams(msg)) => err_response(id_val, -32602, &msg),
         },
         other => err_response(id_val, -32601, &format!("method not found: {other}")),
     };
@@ -1705,16 +1964,61 @@ pub fn handle_rpc_line<T: Tokenizer>(
     Some(resp.to_json_string())
 }
 
+fn read_bounded_rpc_line<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+) -> io::Result<Option<Result<String, (i64, String)>>> {
+    buf.clear();
+    let limit = (MAX_RPC_LINE_BYTES + 1) as u64;
+    let n = {
+        let mut limited = io::Read::take(reader.by_ref(), limit);
+        limited.read_until(b'\n', buf)?
+    };
+    if n == 0 {
+        return Ok(None);
+    }
+    if buf.len() > MAX_RPC_LINE_BYTES && !buf.ends_with(b"\n") {
+        // Drain remaining bytes of the oversized line until '\n' or EOF.
+        loop {
+            let chunk = reader.fill_buf()?;
+            if chunk.is_empty() {
+                break;
+            }
+            if let Some(pos) = chunk.iter().position(|&b| b == b'\n') {
+                reader.consume(pos + 1);
+                break;
+            }
+            let len = chunk.len();
+            reader.consume(len);
+        }
+        return Ok(Some(Err((
+            -32600,
+            "invalid request: line exceeds maximum size".to_string(),
+        ))));
+    }
+    while matches!(buf.last(), Some(b'\n' | b'\r')) {
+        buf.pop();
+    }
+    match std::str::from_utf8(buf) {
+        Ok(s) => Ok(Some(Ok(s.to_string()))),
+        Err(_) => Ok(Some(Err((-32700, "parse error: invalid UTF-8".to_string())))),
+    }
+}
+
 /// Serve newline-delimited JSON-RPC 2.0 / MCP over `reader` -> `writer` until EOF.
 pub fn serve_stdio<T: Tokenizer, R: BufRead, W: Write>(
     engine: &mut OverlayEngine,
     tokenizer: &T,
-    reader: R,
+    mut reader: R,
     mut writer: W,
 ) -> io::Result<()> {
-    for line in reader.lines() {
-        let line = line?;
-        if let Some(resp) = handle_rpc_line(engine, tokenizer, &line) {
+    let mut buf = Vec::new();
+    while let Some(item) = read_bounded_rpc_line(&mut reader, &mut buf)? {
+        let resp_opt = match item {
+            Ok(line) => handle_rpc_line(engine, tokenizer, &line),
+            Err((code, msg)) => Some(err_response(JsonVal::Null, code, &msg).to_json_string()),
+        };
+        if let Some(resp) = resp_opt {
             writeln!(writer, "{resp}")?;
             writer.flush()?;
         }

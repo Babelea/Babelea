@@ -62,9 +62,12 @@ impl Index {
                 self.postings.entry(t).or_default().push(fact.id);
             }
         }
+        let mut seen_words = std::collections::HashSet::new();
         for &h in &fact.word_hashes {
-            *self.word_df.entry(h).or_insert(0) += 1;
-            self.word_postings.entry(h).or_default().push(fact.id);
+            if seen_words.insert(h) {
+                *self.word_df.entry(h).or_insert(0) += 1;
+                self.word_postings.entry(h).or_default().push(fact.id);
+            }
         }
         let mut seen_surfaces = std::collections::HashSet::new();
         for e in &fact.entities {
@@ -101,7 +104,7 @@ impl Index {
         for &t in &fact.surface_tokens {
             if seen.insert(t) {
                 if let Some(df) = self.df.get_mut(&t) {
-                    *df -= 1;
+                    *df = df.saturating_sub(1);
                     if *df == 0 {
                         self.df.remove(&t);
                     }
@@ -125,17 +128,20 @@ impl Index {
                 }
             }
         }
+        let mut seen_words = std::collections::HashSet::new();
         for &h in &fact.word_hashes {
-            if let Some(df) = self.word_df.get_mut(&h) {
-                *df -= 1;
-                if *df == 0 {
-                    self.word_df.remove(&h);
+            if seen_words.insert(h) {
+                if let Some(df) = self.word_df.get_mut(&h) {
+                    *df = df.saturating_sub(1);
+                    if *df == 0 {
+                        self.word_df.remove(&h);
+                    }
                 }
-            }
-            if let Some(list) = self.word_postings.get_mut(&h) {
-                list.retain(|&id| id != fact.id);
-                if list.is_empty() {
-                    self.word_postings.remove(&h);
+                if let Some(list) = self.word_postings.get_mut(&h) {
+                    list.retain(|&id| id != fact.id);
+                    if list.is_empty() {
+                        self.word_postings.remove(&h);
+                    }
                 }
             }
         }

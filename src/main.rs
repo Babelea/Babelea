@@ -59,6 +59,19 @@ fn today() -> Day {
         / 86_400) as Day
 }
 
+fn expand_tilde_path(raw: &str) -> String {
+    if raw == "~" {
+        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+            return Path::new(&home).to_string_lossy().into_owned();
+        }
+    } else if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+            return Path::new(&home).join(rest).to_string_lossy().into_owned();
+        }
+    }
+    raw.to_string()
+}
+
 fn unescape_tsv(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars();
@@ -398,6 +411,7 @@ fn parse_mount_spec(spec: &str) -> (String, babelea::federated::PackDomain, Stri
         eprintln!("invalid --mount '{spec}' (expected [domain:]name=path.bpack)");
         std::process::exit(2);
     };
+    let expanded = expand_tilde_path(path);
     if let Some((dom_s, name)) = lhs.split_once(':') {
         let dom = match dom_s.to_ascii_lowercase().as_str() {
             "code" => PackDomain::Code,
@@ -405,9 +419,9 @@ fn parse_mount_spec(spec: &str) -> (String, babelea::federated::PackDomain, Stri
             "knowledge" | "know" => PackDomain::Knowledge,
             _ => PackDomain::General,
         };
-        (name.to_string(), dom, path.to_string())
+        (name.to_string(), dom, expanded)
     } else {
-        (lhs.to_string(), PackDomain::General, path.to_string())
+        (lhs.to_string(), PackDomain::General, expanded)
     }
 }
 
@@ -757,8 +771,68 @@ fn pipe_pack<T: Tokenizer>(
             slot_vec.as_deref(),
             reasoning_opt.as_ref(),
         );
-        let _ = writeln!(out, "{rec}");
-        let _ = out.flush();
+        if let Err(e) = writeln!(out, "{rec}").and_then(|_| out.flush()) {
+            if e.kind() == std::io::ErrorKind::BrokenPipe {
+                break;
+            }
+            eprintln!("pipe write error: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn collect_file_symbols_for_sync(rel: &str, content: &str, out: &mut std::collections::HashSet<String>) {
+    for raw_line in content.lines() {
+        let trimmed = raw_line.trim();
+        let name = if rel.ends_with(".rs") {
+            trimmed.find("fn ").map(|pos| {
+                trimmed[pos + 3..]
+                    .trim_start()
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect::<String>()
+            })
+        } else if rel.ends_with(".py") {
+            trimmed.find("def ").map(|pos| {
+                trimmed[pos + 4..]
+                    .trim_start()
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect::<String>()
+            })
+        } else if rel.ends_with(".ts")
+            || rel.ends_with(".tsx")
+            || rel.ends_with(".js")
+            || rel.ends_with(".jsx")
+        {
+            trimmed.find("function ").map(|pos| {
+                trimmed[pos + 9..]
+                    .trim_start()
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect::<String>()
+            })
+        } else if rel.ends_with(".go") {
+            trimmed.strip_prefix("func ").map(|rest| {
+                let r = rest.trim_start();
+                let after = if r.starts_with('(') {
+                    r.find(')').map(|i| r[i + 1..].trim_start()).unwrap_or(r)
+                } else {
+                    r
+                };
+                after
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect::<String>()
+            })
+        } else {
+            None
+        };
+        if let Some(ident) = name {
+            if ident.len() >= 2 {
+                out.insert(ident);
+            }
+        }
     }
 }
 
@@ -776,10 +850,17 @@ fn sync_dir<T: Tokenizer>(tok: &T, dir_path: &str, pack_path: &str, manifest_pat
     let pack_p = Path::new(pack_path);
     let rec_day = today();
 
+    let mut known = std::collections::HashSet::new();
+    for rel in new_manifest.files.keys() {
+        let full = root.join(rel);
+        if let Ok(content) = std::fs::read_to_string(&full) {
+            collect_file_symbols_for_sync(rel, &content, &mut known);
+        }
+    }
+
     if !pack_p.exists() {
         let mut store = Store::new();
         let mut index = Index::new();
-        let known = std::collections::HashSet::new();
         for rel in new_manifest.files.keys() {
             let full = root.join(rel);
             let Ok(content) = std::fs::read_to_string(&full) else {
@@ -823,7 +904,6 @@ fn sync_dir<T: Tokenizer>(tok: &T, dir_path: &str, pack_path: &str, manifest_pat
             eprintln!("cannot open {pack_path}: {e}");
             std::process::exit(1);
         });
-        let known = std::collections::HashSet::new();
         for rel in &diff.deleted {
             let _ = eng.refresh_file_facts(tok, rel, rel, &[]);
         }
@@ -836,7 +916,11 @@ fn sync_dir<T: Tokenizer>(tok: &T, dir_path: &str, pack_path: &str, manifest_pat
             let edges = extract_call_edges(rel, &content, &known);
             raws.extend(call_edges_to_raw_facts(&edges));
             let stmts: Vec<String> = if raws.is_empty() {
-                vec![content]
+                SentenceAtomizer
+                    .atomize(&content)
+                    .into_iter()
+                    .map(|r| r.statement)
+                    .collect()
             } else {
                 raws.into_iter().map(|r| r.statement).collect()
             };
@@ -932,6 +1016,7 @@ fn load_bench_queries(path: &Path) -> Vec<String> {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_bench_cmd<T: Tokenizer + Sync>(
     tok: &T,
     pack_paths: &[String],
@@ -995,6 +1080,63 @@ fn run_bench_cmd<T: Tokenizer + Sync>(
     );
 }
 
+fn extract_text_from_json_content(val: &babelea::serve::JsonVal) -> Option<String> {
+    if let Some(s) = val.as_str() {
+        let t = s.trim();
+        return if t.is_empty() {
+            None
+        } else {
+            Some(t.to_string())
+        };
+    }
+    if let Some(arr) = val.as_arr() {
+        let mut parts = Vec::new();
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                if !s.trim().is_empty() {
+                    parts.push(s.trim().to_string());
+                }
+            } else if item.get("type").and_then(|x| x.as_str()) == Some("text")
+                || item.get("text").is_some()
+            {
+                if let Some(t) = item.get("text").and_then(|x| x.as_str()) {
+                    if !t.trim().is_empty() {
+                        parts.push(t.trim().to_string());
+                    }
+                }
+            }
+        }
+        if !parts.is_empty() {
+            return Some(parts.join("\n"));
+        }
+    }
+    None
+}
+
+fn extract_from_transcript_jsonl(path: &str) -> Option<String> {
+    let expanded = expand_tilde_path(path);
+    let raw = std::fs::read_to_string(&expanded).ok()?;
+    let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
+    let mut parts = Vec::new();
+    for line in lines.iter().rev().take(16).rev() {
+        let Ok(v) = parse_json(line) else { continue };
+        let msg = v.get("message").unwrap_or(&v);
+        if let Some(content) = msg.get("content").and_then(extract_text_from_json_content) {
+            parts.push(content);
+        } else if let Some(text) = v.get("text").and_then(|x| x.as_str()) {
+            let t = text.trim();
+            if !t.is_empty() {
+                parts.push(t.to_string());
+            }
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("\n"))
+    }
+}
+
 fn extract_hook_payload(raw_stdin: &str) -> (String, Option<String>) {
     let trimmed = raw_stdin.trim();
     if trimmed.is_empty() {
@@ -1007,36 +1149,53 @@ fn extract_hook_payload(raw_stdin: &str) -> (String, Option<String>) {
                 .or_else(|| v.get("sessionId"))
                 .and_then(|x| x.as_str())
                 .map(str::to_string);
-            for key in ["prompt", "user_prompt", "query", "message", "text", "content"] {
-                if let Some(s) = v.get(key).and_then(|x| x.as_str()) {
-                    if !s.trim().is_empty() {
-                        let mut out = s.trim().to_string();
-                        for rkey in ["response", "assistant_response", "assistant", "output"] {
-                            if let Some(r) = v.get(rkey).and_then(|x| x.as_str()) {
-                                if !r.trim().is_empty() {
-                                    out.push('\n');
-                                    out.push_str(r.trim());
-                                    break;
-                                }
-                            }
+            for key in [
+                "prompt",
+                "user_prompt",
+                "query",
+                "message",
+                "text",
+                "content",
+                "last_assistant_message",
+            ] {
+                if let Some(mut out) = v.get(key).and_then(extract_text_from_json_content) {
+                    for rkey in [
+                        "response",
+                        "assistant_response",
+                        "assistant",
+                        "output",
+                        "last_assistant_message",
+                    ] {
+                        if rkey == key {
+                            continue;
                         }
-                        return (out, sid);
+                        if let Some(r) = v.get(rkey).and_then(extract_text_from_json_content) {
+                            out.push('\n');
+                            out.push_str(&r);
+                            break;
+                        }
                     }
+                    return (out, sid);
                 }
             }
             if let Some(msgs) = v.get("messages").and_then(|x| x.as_arr()) {
                 let mut parts = Vec::new();
                 for m in msgs.iter().rev().take(6).rev() {
-                    if let Some(c) = m.get("content").and_then(|x| x.as_str()) {
-                        if !c.trim().is_empty() {
-                            parts.push(c.trim().to_string());
-                        }
+                    if let Some(c) = m.get("content").and_then(extract_text_from_json_content) {
+                        parts.push(c);
                     }
                 }
                 if !parts.is_empty() {
                     return (parts.join("\n"), sid);
                 }
             }
+            if let Some(tp) = v.get("transcript_path").and_then(|x| x.as_str()) {
+                if let Some(txt) = extract_from_transcript_jsonl(tp) {
+                    return (txt, sid);
+                }
+            }
+            // Valid JSON hook envelope with no extractable text: do NOT ingest raw JSON metadata.
+            return (String::new(), sid);
         }
     }
     (trimmed.to_string(), None)
@@ -1062,7 +1221,7 @@ fn run_hook_prefetch<T: Tokenizer>(
         let _ = std::io::stdin().read_to_string(&mut buf);
         extract_hook_payload(&buf)
     };
-    if query.is_empty() {
+    if query.is_empty() || budget == 0 {
         return;
     }
     let session_id = session_id_opt
@@ -1090,17 +1249,17 @@ fn run_hook_prefetch<T: Tokenizer>(
 
     let mut out_parts: Vec<String> = Vec::new();
     let nv_budget = if mem_repo.is_some() { budget / 3 } else { 0 };
-    let pack_budget = budget.saturating_sub(nv_budget).max(32);
+    let mut nv_used = 0usize;
 
     if let Some(mr) = mem_repo {
         let mr_path = Path::new(mr);
-        if mr_path.exists() {
+        if nv_budget > 0 && mr_path.exists() {
             if let Ok(entries) = load_memory_repo(mr_path) {
                 let inj = inject_within_budget_with_tokenizer(
                     tok,
                     &entries,
                     &query,
-                    nv_budget.max(48),
+                    nv_budget,
                     None,
                     None,
                 );
@@ -1119,20 +1278,24 @@ fn run_hook_prefetch<T: Tokenizer>(
                         }
                     }
                     out_parts.push(babelea::reasoning::join_premise_sentences(&grounded));
+                    nv_used = inj.used_tokens.min(nv_budget);
                 }
             }
         }
     }
 
-    if !peer_mounts.is_empty() {
-        let stig = engine.stigmergic_pack(tok, &query, &[], pack_budget, 24, 3);
-        if !stig.passthrough && !stig.intrinsic_premise.trim().is_empty() {
-            out_parts.push(stig.intrinsic_premise.trim().to_string());
-        }
-    } else {
-        let turn = engine.session_turn(tok, session_id, &query, pack_budget, 0.55, 24);
-        if !turn.passthrough && !turn.premise.premise_text.trim().is_empty() {
-            out_parts.push(turn.premise.premise_text.trim().to_string());
+    let pack_budget = budget.saturating_sub(nv_used);
+    if pack_budget > 0 {
+        if !peer_mounts.is_empty() {
+            let stig = engine.stigmergic_pack(tok, &query, &[], pack_budget, 24, 3);
+            if !stig.passthrough && !stig.intrinsic_premise.trim().is_empty() {
+                out_parts.push(stig.intrinsic_premise.trim().to_string());
+            }
+        } else {
+            let turn = engine.session_turn(tok, session_id, &query, pack_budget, 0.55, 24);
+            if !turn.passthrough && !turn.premise.premise_text.trim().is_empty() {
+                out_parts.push(turn.premise.premise_text.trim().to_string());
+            }
         }
     }
 
@@ -1212,26 +1375,38 @@ fn run_hook_ingest<T: Tokenizer>(
     }
 }
 
+const USAGE_TEXT: &str = "usage:\n  \
+     babelea --version | -V\n  \
+     babelea --help | -h\n  \
+     babelea init <out.bpack>\n  \
+     babelea run <file> <query> [--budget N] [--show-pack]\n  \
+     babelea export <input.bfacts|input.txt> <out.bpack> [--pack NAME]\n  \
+     babelea inspect <file.bpack>\n  \
+     babelea query-pack <file.bpack> <query> [--top-k N] [--budget N] [--facet NAME] [--tombstone FILE] [--dedup] [--multihop] [--reason] [--profile FILE] [--show-pack]\n  \
+     babelea serve <file.bpack> [--tombstone FILE] [--wal FILE] [--auto-compact N] [--mem-repo DIR] [--mount [domain:]name=FILE]\n  \
+     babelea hook prefetch <file.bpack> [<query>] [--wal FILE] [--tombstone FILE] [--mem-repo DIR] [--mount [domain:]name=FILE] [--session S] [--budget N]\n  \
+     babelea hook ingest <file.bpack> [<text>] [--wal FILE] [--tombstone FILE] [--mem-repo DIR] [--session S] [--pack NAME] [--auto-compact N]\n  \
+     babelea pipe <file.bpack> [--budget N] [--top-k N] [--bsrc FILE] [--gate] [--dedup] [--multihop] [--reason] [--emit-slots] [--profile FILE]\n  \
+     babelea sync <dir> <file.bpack> [--manifest FILE]\n  \
+     babelea tune <file.bpack> --queries <bench.jsonl> [--budget N] [--rounds R] [-o|--out tuning.json]\n  \
+     babelea bench [<file.bpack>...] [--synthetic N] [--queries FILE] [--iters N] [--budget N] [--top-k N] [--profile FILE]\n  \
+     babelea mem-ingest <repo_dir> [<input_file_or_text>] [--today YYYY-MM-DD] [--subject S] [--core] [--pin]\n  \
+     babelea mem-decay <repo_dir> [--today YYYY-MM-DD]\n  \
+     babelea mem-index <repo_dir>";
+
 fn usage() -> ! {
-    eprintln!(
-        "usage:\n  \
-         babelea init <out.bpack>\n  \
-         babelea run <file> <query> [--budget N] [--show-pack]\n  \
-         babelea export <input.bfacts|input.txt> <out.bpack> [--pack NAME]\n  \
-         babelea inspect <file.bpack>\n  \
-         babelea query-pack <file.bpack> <query> [--top-k N] [--budget N] [--facet NAME] [--tombstone FILE] [--dedup] [--multihop] [--reason] [--profile FILE] [--show-pack]\n  \
-         babelea serve <file.bpack> [--tombstone FILE] [--wal FILE] [--auto-compact N] [--mem-repo DIR] [--mount [domain:]name=FILE]\n  \
-         babelea hook prefetch <file.bpack> [<query>] [--wal FILE] [--tombstone FILE] [--mem-repo DIR] [--mount [domain:]name=FILE] [--session S] [--budget N]\n  \
-         babelea hook ingest <file.bpack> [<text>] [--wal FILE] [--tombstone FILE] [--mem-repo DIR] [--session S] [--pack NAME] [--auto-compact N]\n  \
-         babelea pipe <file.bpack> [--budget N] [--top-k N] [--bsrc FILE] [--gate] [--dedup] [--multihop] [--reason] [--emit-slots] [--profile FILE]\n  \
-         babelea sync <dir> <file.bpack> [--manifest FILE]\n  \
-         babelea tune <file.bpack> --queries <bench.jsonl> [--budget N] [--rounds R] [-o|--out tuning.json]\n  \
-         babelea bench [<file.bpack>...] [--synthetic N] [--queries FILE] [--iters N] [--budget N] [--top-k N] [--profile FILE]\n  \
-         babelea mem-ingest <repo_dir> [<input_file_or_text>] [--today YYYY-MM-DD] [--subject S] [--core] [--pin]\n  \
-         babelea mem-decay <repo_dir> [--today YYYY-MM-DD]\n  \
-         babelea mem-index <repo_dir>"
-    );
+    eprintln!("{USAGE_TEXT}");
     std::process::exit(2);
+}
+
+fn require_flag_value(args: &[String], i: usize) -> &str {
+    let Some(val) = args.get(i + 1) else {
+        usage();
+    };
+    if val.starts_with('-') {
+        usage();
+    }
+    val.as_str()
 }
 
 fn main() {
@@ -1239,23 +1414,34 @@ fn main() {
     if args.is_empty() {
         usage();
     }
+    if matches!(args[0].as_str(), "-V" | "--version") {
+        println!("babelea {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    if matches!(args[0].as_str(), "-h" | "--help" | "help")
+        || args[1..].iter().any(|a| a == "-h" || a == "--help")
+    {
+        println!("{USAGE_TEXT}");
+        return;
+    }
     match args[0].as_str() {
         "init" => {
-            if args.len() != 2 {
+            if args.len() != 2 || args[1].starts_with('-') {
                 usage();
             }
-            let out_path = Path::new(&args[1]);
+            let expanded = expand_tilde_path(&args[1]);
+            let out_path = Path::new(&expanded);
             let created = match O200kTokenizer::try_new() {
                 Some(tok) => OverlayEngine::ensure_bpack_exists(out_path, &tok),
                 None => OverlayEngine::ensure_bpack_exists(out_path, &NaiveTokenizer),
             }
             .unwrap_or_else(|e| {
-                eprintln!("cannot initialize {}: {e}", args[1]);
+                eprintln!("cannot initialize {expanded}: {e}");
                 std::process::exit(1);
             });
             println!(
                 "babelea init: {} ({})",
-                args[1],
+                expanded,
                 if created { "created" } else { "already_exists" }
             );
         }
@@ -1264,7 +1450,7 @@ fn main() {
                 usage();
             }
             let sub = args[1].as_str();
-            let pack_path = args[2].clone();
+            let pack_path = expand_tilde_path(&args[2]);
             let mut positional: Option<String> = None;
             let mut tomb: Option<String> = None;
             let mut wal: Option<String> = None;
@@ -1277,39 +1463,45 @@ fn main() {
             let mut i = 3;
             while i < args.len() {
                 match args[i].as_str() {
-                    "--tombstone" if i + 1 < args.len() => {
-                        tomb = Some(args[i + 1].clone());
+                    "--tombstone" => {
+                        tomb = Some(expand_tilde_path(require_flag_value(&args, i)));
                         i += 2;
                     }
-                    "--wal" if i + 1 < args.len() => {
-                        wal = Some(args[i + 1].clone());
+                    "--wal" => {
+                        wal = Some(expand_tilde_path(require_flag_value(&args, i)));
                         i += 2;
                     }
-                    "--mem-repo" if i + 1 < args.len() => {
-                        mem_repo = Some(args[i + 1].clone());
+                    "--mem-repo" => {
+                        mem_repo = Some(expand_tilde_path(require_flag_value(&args, i)));
                         i += 2;
                     }
-                    "--mount" if i + 1 < args.len() => {
-                        mounts.push(args[i + 1].clone());
+                    "--mount" => {
+                        mounts.push(require_flag_value(&args, i).to_string());
                         i += 2;
                     }
-                    "--session" if i + 1 < args.len() => {
-                        session = Some(args[i + 1].clone());
+                    "--session" => {
+                        session = Some(require_flag_value(&args, i).to_string());
                         i += 2;
                     }
-                    "--pack" if i + 1 < args.len() => {
-                        pack_name = args[i + 1].clone();
+                    "--pack" => {
+                        pack_name = require_flag_value(&args, i).to_string();
                         i += 2;
                     }
-                    "--budget" if i + 1 < args.len() => {
-                        budget = args[i + 1].parse().unwrap_or_else(|_| usage());
+                    "--budget" => {
+                        budget = require_flag_value(&args, i)
+                            .parse()
+                            .unwrap_or_else(|_| usage());
                         i += 2;
                     }
-                    "--auto-compact" if i + 1 < args.len() => {
-                        auto_compact = Some(args[i + 1].parse().unwrap_or_else(|_| usage()));
+                    "--auto-compact" => {
+                        auto_compact = Some(
+                            require_flag_value(&args, i)
+                                .parse()
+                                .unwrap_or_else(|_| usage()),
+                        );
                         i += 2;
                     }
-                    s if !s.starts_with("--") && positional.is_none() => {
+                    s if !s.starts_with('-') && positional.is_none() => {
                         positional = Some(s.to_string());
                         i += 1;
                     }
@@ -1369,22 +1561,22 @@ fn main() {
             }
         }
         "inspect" => {
-            if args.len() != 2 {
+            if args.len() != 2 || args[1].starts_with('-') {
                 usage();
             }
-            inspect_pack(&args[1]);
+            inspect_pack(&expand_tilde_path(&args[1]));
         }
         "export" => {
             if args.len() < 3 {
                 usage();
             }
-            let input_path = args[1].clone();
-            let out_path = args[2].clone();
+            let input_path = expand_tilde_path(&args[1]);
+            let out_path = expand_tilde_path(&args[2]);
             let mut default_pack = input_path.clone();
             let mut i = 3;
             while i < args.len() {
-                if args[i] == "--pack" && i + 1 < args.len() {
-                    default_pack = args[i + 1].clone();
+                if args[i] == "--pack" {
+                    default_pack = require_flag_value(&args, i).to_string();
                     i += 2;
                 } else {
                     usage();
@@ -1408,7 +1600,7 @@ fn main() {
             if args.len() < 3 {
                 usage();
             }
-            let pack_path = args[1].clone();
+            let pack_path = expand_tilde_path(&args[1]);
             let query = args[2].clone();
             let mut top_k = 32usize;
             let mut budget = 500usize;
@@ -1422,20 +1614,24 @@ fn main() {
             let mut i = 3;
             while i < args.len() {
                 match args[i].as_str() {
-                    "--top-k" if i + 1 < args.len() => {
-                        top_k = args[i + 1].parse().unwrap_or_else(|_| usage());
+                    "--top-k" => {
+                        top_k = require_flag_value(&args, i)
+                            .parse()
+                            .unwrap_or_else(|_| usage());
                         i += 2;
                     }
-                    "--budget" if i + 1 < args.len() => {
-                        budget = args[i + 1].parse().unwrap_or_else(|_| usage());
+                    "--budget" => {
+                        budget = require_flag_value(&args, i)
+                            .parse()
+                            .unwrap_or_else(|_| usage());
                         i += 2;
                     }
-                    "--facet" if i + 1 < args.len() => {
-                        facet = Some(args[i + 1].clone());
+                    "--facet" => {
+                        facet = Some(require_flag_value(&args, i).to_string());
                         i += 2;
                     }
-                    "--tombstone" if i + 1 < args.len() => {
-                        tomb = Some(args[i + 1].clone());
+                    "--tombstone" => {
+                        tomb = Some(expand_tilde_path(require_flag_value(&args, i)));
                         i += 2;
                     }
                     "--dedup" => {
@@ -1450,8 +1646,8 @@ fn main() {
                         reason = true;
                         i += 1;
                     }
-                    "--profile" if i + 1 < args.len() => {
-                        profile = Some(args[i + 1].clone());
+                    "--profile" => {
+                        profile = Some(expand_tilde_path(require_flag_value(&args, i)));
                         i += 2;
                     }
                     "--show-pack" => {
@@ -1501,7 +1697,7 @@ fn main() {
             if args.len() < 2 {
                 usage();
             }
-            let pack_path = args[1].clone();
+            let pack_path = expand_tilde_path(&args[1]);
             let mut tomb: Option<String> = None;
             let mut wal: Option<String> = None;
             let mut auto_compact: Option<usize> = None;
@@ -1509,23 +1705,32 @@ fn main() {
             let mut peer_mounts: Vec<String> = Vec::new();
             let mut i = 2;
             while i < args.len() {
-                if args[i] == "--tombstone" && i + 1 < args.len() {
-                    tomb = Some(args[i + 1].clone());
-                    i += 2;
-                } else if args[i] == "--wal" && i + 1 < args.len() {
-                    wal = Some(args[i + 1].clone());
-                    i += 2;
-                } else if args[i] == "--auto-compact" && i + 1 < args.len() {
-                    auto_compact = Some(args[i + 1].parse().unwrap_or_else(|_| usage()));
-                    i += 2;
-                } else if args[i] == "--mem-repo" && i + 1 < args.len() {
-                    mem_repo = Some(args[i + 1].clone());
-                    i += 2;
-                } else if args[i] == "--mount" && i + 1 < args.len() {
-                    peer_mounts.push(args[i + 1].clone());
-                    i += 2;
-                } else {
-                    usage();
+                match args[i].as_str() {
+                    "--tombstone" => {
+                        tomb = Some(expand_tilde_path(require_flag_value(&args, i)));
+                        i += 2;
+                    }
+                    "--wal" => {
+                        wal = Some(expand_tilde_path(require_flag_value(&args, i)));
+                        i += 2;
+                    }
+                    "--auto-compact" => {
+                        auto_compact = Some(
+                            require_flag_value(&args, i)
+                                .parse()
+                                .unwrap_or_else(|_| usage()),
+                        );
+                        i += 2;
+                    }
+                    "--mem-repo" => {
+                        mem_repo = Some(expand_tilde_path(require_flag_value(&args, i)));
+                        i += 2;
+                    }
+                    "--mount" => {
+                        peer_mounts.push(require_flag_value(&args, i).to_string());
+                        i += 2;
+                    }
+                    _ => usage(),
                 }
             }
             match O200kTokenizer::try_new() {
@@ -1556,7 +1761,7 @@ fn main() {
             if args.len() < 2 {
                 usage();
             }
-            let pack_path = args[1].clone();
+            let pack_path = expand_tilde_path(&args[1]);
             let mut budget = 500usize;
             let mut top_k = 32usize;
             let mut bsrc: Option<String> = None;
@@ -1569,16 +1774,20 @@ fn main() {
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
-                    "--budget" if i + 1 < args.len() => {
-                        budget = args[i + 1].parse().unwrap_or_else(|_| usage());
+                    "--budget" => {
+                        budget = require_flag_value(&args, i)
+                            .parse()
+                            .unwrap_or_else(|_| usage());
                         i += 2;
                     }
-                    "--top-k" if i + 1 < args.len() => {
-                        top_k = args[i + 1].parse().unwrap_or_else(|_| usage());
+                    "--top-k" => {
+                        top_k = require_flag_value(&args, i)
+                            .parse()
+                            .unwrap_or_else(|_| usage());
                         i += 2;
                     }
-                    "--bsrc" if i + 1 < args.len() => {
-                        bsrc = Some(args[i + 1].clone());
+                    "--bsrc" => {
+                        bsrc = Some(expand_tilde_path(require_flag_value(&args, i)));
                         i += 2;
                     }
                     "--gate" => {
@@ -1601,8 +1810,8 @@ fn main() {
                         emit_slots = true;
                         i += 1;
                     }
-                    "--profile" if i + 1 < args.len() => {
-                        profile = Some(args[i + 1].clone());
+                    "--profile" => {
+                        profile = Some(expand_tilde_path(require_flag_value(&args, i)));
                         i += 2;
                     }
                     _ => usage(),
@@ -1641,13 +1850,13 @@ fn main() {
             if args.len() < 3 {
                 usage();
             }
-            let dir_path = args[1].clone();
-            let pack_path = args[2].clone();
+            let dir_path = expand_tilde_path(&args[1]);
+            let pack_path = expand_tilde_path(&args[2]);
             let mut manifest = format!("{pack_path}.bsync");
             let mut i = 3;
             while i < args.len() {
-                if args[i] == "--manifest" && i + 1 < args.len() {
-                    manifest = args[i + 1].clone();
+                if args[i] == "--manifest" {
+                    manifest = expand_tilde_path(require_flag_value(&args, i));
                     i += 2;
                 } else {
                     usage();
@@ -1662,7 +1871,7 @@ fn main() {
             if args.len() < 4 {
                 usage();
             }
-            let pack_path = args[1].clone();
+            let pack_path = expand_tilde_path(&args[1]);
             let mut queries_path: Option<String> = None;
             let mut budget = 500usize;
             let mut rounds = 3usize;
@@ -1670,20 +1879,24 @@ fn main() {
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
-                    "--queries" | "--qa" if i + 1 < args.len() => {
-                        queries_path = Some(args[i + 1].clone());
+                    "--queries" | "--qa" => {
+                        queries_path = Some(expand_tilde_path(require_flag_value(&args, i)));
                         i += 2;
                     }
-                    "--budget" if i + 1 < args.len() => {
-                        budget = args[i + 1].parse().unwrap_or_else(|_| usage());
+                    "--budget" => {
+                        budget = require_flag_value(&args, i)
+                            .parse()
+                            .unwrap_or_else(|_| usage());
                         i += 2;
                     }
-                    "--rounds" if i + 1 < args.len() => {
-                        rounds = args[i + 1].parse().unwrap_or_else(|_| usage());
+                    "--rounds" => {
+                        rounds = require_flag_value(&args, i)
+                            .parse()
+                            .unwrap_or_else(|_| usage());
                         i += 2;
                     }
-                    "-o" | "--out" if i + 1 < args.len() => {
-                        out_path = Some(args[i + 1].clone());
+                    "-o" | "--out" => {
+                        out_path = Some(expand_tilde_path(require_flag_value(&args, i)));
                         i += 2;
                     }
                     _ => usage(),
@@ -1717,32 +1930,42 @@ fn main() {
             let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
-                    "--synthetic" if i + 1 < args.len() => {
-                        synthetic_facts = Some(args[i + 1].parse().unwrap_or_else(|_| usage()));
+                    "--synthetic" => {
+                        synthetic_facts = Some(
+                            require_flag_value(&args, i)
+                                .parse()
+                                .unwrap_or_else(|_| usage()),
+                        );
                         i += 2;
                     }
-                    "--queries" if i + 1 < args.len() => {
-                        queries_path = Some(args[i + 1].clone());
+                    "--queries" => {
+                        queries_path = Some(expand_tilde_path(require_flag_value(&args, i)));
                         i += 2;
                     }
-                    "--iters" if i + 1 < args.len() => {
-                        iters = args[i + 1].parse().unwrap_or_else(|_| usage());
+                    "--iters" => {
+                        iters = require_flag_value(&args, i)
+                            .parse()
+                            .unwrap_or_else(|_| usage());
                         i += 2;
                     }
-                    "--budget" if i + 1 < args.len() => {
-                        budget = args[i + 1].parse().unwrap_or_else(|_| usage());
+                    "--budget" => {
+                        budget = require_flag_value(&args, i)
+                            .parse()
+                            .unwrap_or_else(|_| usage());
                         i += 2;
                     }
-                    "--top-k" if i + 1 < args.len() => {
-                        top_k = args[i + 1].parse().unwrap_or_else(|_| usage());
+                    "--top-k" => {
+                        top_k = require_flag_value(&args, i)
+                            .parse()
+                            .unwrap_or_else(|_| usage());
                         i += 2;
                     }
-                    "--profile" if i + 1 < args.len() => {
-                        profile = Some(args[i + 1].clone());
+                    "--profile" => {
+                        profile = Some(expand_tilde_path(require_flag_value(&args, i)));
                         i += 2;
                     }
                     arg if !arg.starts_with('-') => {
-                        pack_paths.push(arg.to_string());
+                        pack_paths.push(expand_tilde_path(arg));
                         i += 1;
                     }
                     _ => usage(),
@@ -1775,7 +1998,7 @@ fn main() {
             if args.len() < 2 {
                 usage();
             }
-            let repo_dir = args[1].clone();
+            let repo_dir = expand_tilde_path(&args[1]);
             let mut raw_arg: Option<String> = None;
             let mut opts = IngestOptions {
                 today_iso: canonical_iso_date(today()),
@@ -1784,12 +2007,12 @@ fn main() {
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
-                    "--today" if i + 1 < args.len() => {
-                        opts.today_iso = args[i + 1].clone();
+                    "--today" => {
+                        opts.today_iso = require_flag_value(&args, i).to_string();
                         i += 2;
                     }
-                    "--subject" if i + 1 < args.len() => {
-                        opts.subject_override = Some(args[i + 1].clone());
+                    "--subject" => {
+                        opts.subject_override = Some(require_flag_value(&args, i).to_string());
                         i += 2;
                     }
                     "--core" => {
@@ -1808,13 +2031,17 @@ fn main() {
                 }
             }
             let raw_text = match raw_arg {
-                Some(a) if Path::new(&a).is_file() => {
-                    std::fs::read_to_string(&a).unwrap_or_else(|e| {
-                        eprintln!("cannot read {a}: {e}");
-                        std::process::exit(1);
-                    })
+                Some(a) => {
+                    let expanded = expand_tilde_path(&a);
+                    if Path::new(&expanded).is_file() {
+                        std::fs::read_to_string(&expanded).unwrap_or_else(|e| {
+                            eprintln!("cannot read {expanded}: {e}");
+                            std::process::exit(1);
+                        })
+                    } else {
+                        a
+                    }
                 }
-                Some(a) => a,
                 None => {
                     use std::io::Read;
                     let mut buf = String::new();
@@ -1839,12 +2066,12 @@ fn main() {
             if args.len() < 2 {
                 usage();
             }
-            let repo_dir = args[1].clone();
+            let repo_dir = expand_tilde_path(&args[1]);
             let mut today_iso = canonical_iso_date(today());
             let mut i = 2;
             while i < args.len() {
-                if args[i] == "--today" && i + 1 < args.len() {
-                    today_iso = args[i + 1].clone();
+                if args[i] == "--today" {
+                    today_iso = require_flag_value(&args, i).to_string();
                     i += 2;
                 } else {
                     usage();
@@ -1866,10 +2093,11 @@ fn main() {
             );
         }
         "mem-index" => {
-            if args.len() != 2 {
+            if args.len() != 2 || args[1].starts_with('-') {
                 usage();
             }
-            let count = build_repository_index(Path::new(&args[1])).unwrap_or_else(|e| {
+            let repo_dir = expand_tilde_path(&args[1]);
+            let count = build_repository_index(Path::new(&repo_dir)).unwrap_or_else(|e| {
                 eprintln!("mem-index error: {e}");
                 std::process::exit(1);
             });
@@ -1879,14 +2107,16 @@ fn main() {
             if args.len() < 3 {
                 usage();
             }
-            let path = args[1].clone();
+            let path = expand_tilde_path(&args[1]);
             let query = args[2].clone();
             let mut budget = 500usize;
             let mut show_pack = false;
             let mut i = 3;
             while i < args.len() {
-                if args[i] == "--budget" && i + 1 < args.len() {
-                    budget = args[i + 1].parse().unwrap_or_else(|_| usage());
+                if args[i] == "--budget" {
+                    budget = require_flag_value(&args, i)
+                        .parse()
+                        .unwrap_or_else(|_| usage());
                     i += 2;
                 } else if args[i] == "--show-pack" {
                     show_pack = true;

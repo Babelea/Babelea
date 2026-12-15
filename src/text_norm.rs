@@ -217,6 +217,13 @@ pub fn is_kanji(c: char) -> bool {
     ('\u{4e00}'..='\u{9fff}').contains(&c)
         || ('\u{3400}'..='\u{4dbf}').contains(&c)
         || ('\u{f900}'..='\u{faff}').contains(&c)
+        || c == '々'
+}
+
+#[inline]
+fn is_latin_alnum(c: char) -> bool {
+    c.is_ascii_alphanumeric()
+        || (c.is_alphabetic() && matches!(c as u32, 0x00C0..=0x024F | 0x1E00..=0x1EFF))
 }
 
 #[inline]
@@ -290,6 +297,7 @@ fn emit_non_ascii_run(chars: &[char], script: NonAsciiScript, out: &mut Vec<Stri
 
 /// Extract content stems:
 /// - ASCII morphological stems + hyphen-joined compounds + `CamelCase` decomposition
+/// - Unicode Latin words (e.g. `résumé`, `München`) kept intact rather than split on accents
 /// - Single-digit numbers (`"0"`..=`"9"`) and standalone single-character identifiers (`"C"`, `"R"`)
 ///   preserved without leaking apostrophe contraction suffixes (`'s`, `'t`, `'m`)
 /// - Non-ASCII / CJK script-boundary runs (`Kanji`, `Katakana`, `Hiragana`) with Japanese
@@ -306,10 +314,14 @@ pub fn content_stems(text: &str) -> Vec<String> {
             let joined: String = trimmed
                 .chars()
                 .filter(|c| c.is_alphanumeric())
-                .map(|c| c.to_ascii_lowercase())
+                .flat_map(|c| c.to_lowercase())
                 .collect();
-            if joined.len() >= 3 && !is_stopword(&joined) {
-                out.push(light_stem(&joined));
+            if joined.chars().count() >= 3 && !is_stopword(&joined) {
+                if joined.is_ascii() {
+                    out.push(light_stem(&joined));
+                } else {
+                    out.push(joined);
+                }
             }
         }
         let is_standalone_one = trimmed.chars().count() == 1 && !has_apostrophe;
@@ -352,53 +364,60 @@ pub fn content_stems(text: &str) -> Vec<String> {
                     out.push(light_stem(&low));
                 }
             } else {
-                let mut ascii_buf = String::new();
+                let mut latin_buf = String::new();
                 let mut cjk_buf: Vec<char> = Vec::new();
                 let mut cur_script: Option<NonAsciiScript> = None;
 
-                let flush_ascii = |abuf: &mut String, out: &mut Vec<String>| {
-                    if abuf.is_empty() {
+                let flush_latin = |lbuf: &mut String, out: &mut Vec<String>| {
+                    if lbuf.is_empty() {
                         return;
                     }
-                    if abuf.len() == 1 {
-                        let b = abuf.as_bytes()[0];
-                        if b.is_ascii_digit() {
-                            out.push(abuf.clone());
-                        } else if !has_apostrophe && b.is_ascii_alphabetic() {
-                            let low = abuf.to_ascii_lowercase();
-                            if !is_stopword(&low) {
-                                out.push(low);
+                    if lbuf.is_ascii() {
+                        if lbuf.len() == 1 {
+                            let b = lbuf.as_bytes()[0];
+                            if b.is_ascii_digit() {
+                                out.push(lbuf.clone());
+                            } else if !has_apostrophe && b.is_ascii_alphabetic() {
+                                let low = lbuf.to_ascii_lowercase();
+                                if !is_stopword(&low) {
+                                    out.push(low);
+                                }
                             }
-                        }
-                    } else {
-                        let parts = split_camel_case(abuf);
-                        if parts.len() > 1 {
-                            for p in &parts {
-                                if p.len() >= 2 {
-                                    let plow = p.to_ascii_lowercase();
-                                    if !is_stopword(&plow) {
-                                        out.push(light_stem(&plow));
+                        } else {
+                            let parts = split_camel_case(lbuf);
+                            if parts.len() > 1 {
+                                for p in &parts {
+                                    if p.len() >= 2 {
+                                        let plow = p.to_ascii_lowercase();
+                                        if !is_stopword(&plow) {
+                                            out.push(light_stem(&plow));
+                                        }
                                     }
                                 }
                             }
+                            let low = lbuf.to_ascii_lowercase();
+                            if !is_stopword(&low) {
+                                out.push(light_stem(&low));
+                            }
                         }
-                        let low = abuf.to_ascii_lowercase();
-                        if !is_stopword(&low) {
-                            out.push(light_stem(&low));
+                    } else {
+                        let low = lbuf.to_lowercase();
+                        if low.chars().count() >= 2 && !is_stopword(&low) {
+                            out.push(low);
                         }
                     }
-                    abuf.clear();
+                    lbuf.clear();
                 };
 
                 for ch in tok.chars() {
-                    if ch.is_ascii_alphanumeric() {
+                    if is_latin_alnum(ch) {
                         if let Some(sc) = cur_script.take() {
                             emit_non_ascii_run(&cjk_buf, sc, &mut out);
                             cjk_buf.clear();
                         }
-                        ascii_buf.push(ch);
+                        latin_buf.push(ch);
                     } else {
-                        flush_ascii(&mut ascii_buf, &mut out);
+                        flush_latin(&mut latin_buf, &mut out);
                         for low_c in ch.to_lowercase() {
                             let sc = classify_non_ascii_script(low_c);
                             if let Some(prev_sc) = cur_script {
@@ -412,7 +431,7 @@ pub fn content_stems(text: &str) -> Vec<String> {
                         }
                     }
                 }
-                flush_ascii(&mut ascii_buf, &mut out);
+                flush_latin(&mut latin_buf, &mut out);
                 if let Some(sc) = cur_script.take() {
                     emit_non_ascii_run(&cjk_buf, sc, &mut out);
                 }
@@ -433,6 +452,16 @@ pub struct DedupSignature {
     pub negations: BTreeSet<String>,
 }
 
+fn to_half_digit(ch: char) -> Option<char> {
+    if ('０'..='９').contains(&ch) {
+        Some((b'0' + (ch as u32 - '０' as u32) as u8) as char)
+    } else if ch.is_ascii_digit() {
+        Some(ch)
+    } else {
+        None
+    }
+}
+
 impl DedupSignature {
     pub fn from_text(s: &str) -> Self {
         let mut stems: BTreeSet<String> = content_stems(s).into_iter().collect();
@@ -444,19 +473,22 @@ impl DedupSignature {
         }
 
         let mut digits = BTreeSet::new();
+        let chars: Vec<char> = s.chars().collect();
         let mut cur_num = String::new();
-        for ch in s.chars() {
-            let half_d = if ('０'..='９').contains(&ch) {
-                Some((b'0' + (ch as u32 - '０' as u32) as u8) as char)
-            } else if ch.is_ascii_digit() {
-                Some(ch)
-            } else {
-                None
-            };
-            if let Some(d) = half_d {
+        for (i, &ch) in chars.iter().enumerate() {
+            if let Some(d) = to_half_digit(ch) {
                 cur_num.push(d);
             } else if ch == ',' && !cur_num.is_empty() {
-                continue;
+                // Only treat `,` as a thousands separator when followed by exactly 3 digits
+                // (e.g. `1,000` -> `1000`), not comma-separated lists like `1,2,3`.
+                let next3_digits = chars.get(i + 1).and_then(|&c| to_half_digit(c)).is_some()
+                    && chars.get(i + 2).and_then(|&c| to_half_digit(c)).is_some()
+                    && chars.get(i + 3).and_then(|&c| to_half_digit(c)).is_some();
+                let fourth_not_digit = chars.get(i + 4).and_then(|&c| to_half_digit(c)).is_none();
+                if next3_digits && fourth_not_digit {
+                    continue;
+                }
+                digits.insert(std::mem::take(&mut cur_num));
             } else if !cur_num.is_empty() {
                 digits.insert(std::mem::take(&mut cur_num));
             }
@@ -498,7 +530,7 @@ impl DedupSignature {
     pub fn is_near_duplicate_of(&self, pool: &[DedupSignature], threshold: f64) -> bool {
         let thresh = threshold.clamp(0.5, 1.0);
         for prev in pool {
-            if !self.digits.is_empty() && self.digits != prev.digits {
+            if (!self.digits.is_empty() || !prev.digits.is_empty()) && self.digits != prev.digits {
                 continue;
             }
             if self.negations != prev.negations {

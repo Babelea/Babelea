@@ -218,7 +218,7 @@ fn load_lme(path: &str) -> Vec<LmeInst> {
             }
             "END" => {
                 if let Some(mut inst) = cur.take() {
-                    let ev_str = line.splitn(2, '\t').nth(1).unwrap_or("");
+                    let ev_str = line.split_once('\t').map(|x| x.1).unwrap_or("");
                     inst.ev_turns = split_csv(ev_str);
                     insts.push(inst);
                 }
