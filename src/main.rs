@@ -807,7 +807,19 @@ fn sync_dir<T: Tokenizer>(tok: &T, dir_path: &str, pack_path: &str, manifest_pat
             std::process::exit(1);
         });
     } else if !diff.added.is_empty() || !diff.modified.is_empty() || !diff.deleted.is_empty() {
-        let mut eng = OverlayEngine::open(pack_p, None).unwrap_or_else(|e| {
+        let auto_tomb = pack_p.with_extension("btomb");
+        let auto_wal = pack_p.with_extension("bwal");
+        let tomb_opt = if auto_tomb.exists() {
+            Some(auto_tomb.as_path())
+        } else {
+            None
+        };
+        let wal_opt = if auto_wal.exists() {
+            Some(auto_wal.as_path())
+        } else {
+            None
+        };
+        let mut eng = OverlayEngine::open_with_wal(pack_p, tomb_opt, wal_opt, tok).unwrap_or_else(|e| {
             eprintln!("cannot open {pack_path}: {e}");
             std::process::exit(1);
         });

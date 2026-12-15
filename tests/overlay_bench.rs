@@ -929,3 +929,63 @@ fn open_or_create_with_wal_auto_initializes_missing_bpack_for_zero_friction_agen
 
     let _ = std::fs::remove_dir_all(&base_dir);
 }
+
+
+#[test]
+fn mcp_rejects_out_of_bounds_compact_and_mem_repo_path_overrides() {
+    let tok = O200kTokenizer::try_new().expect("o200k tokenizer");
+    let bpack_path = temp_path("mcp_bound_sec", "bpack");
+    let mem_repo = temp_path("mcp_bound_nv", "dir");
+    let evil_target = temp_path("mcp_evil_clobber", "txt");
+    let evil_repo = temp_path("mcp_evil_repo", "dir");
+    std::fs::write(&evil_target, "DO_NOT_CLOBBER").unwrap();
+
+    let mut engine = OverlayEngine::open_or_create_with_wal(&bpack_path, None, None, &tok).unwrap();
+    engine.set_mem_repo(mem_repo.clone());
+
+    let reqs = format!(
+        concat!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"babelea_compact\",\"arguments\":{{\"out_path\":\"{}\"}}}}}}\n",
+            "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"babelea_neveremem_ingest\",\"arguments\":{{\"repo_dir\":\"{}\",\"text\":\"Injected fact.\"}}}}}}\n",
+            "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"babelea_compact\",\"arguments\":{{}}}}}}\n"
+        ),
+        evil_target.display(),
+        evil_repo.display()
+    );
+    let mut out = Vec::new();
+    serve_stdio(&mut engine, &tok, Cursor::new(reqs.as_bytes()), &mut out).unwrap();
+    let out_str = String::from_utf8(out).unwrap();
+    let lines: Vec<&str> = out_str.lines().collect();
+    assert_eq!(lines.len(), 3);
+
+    let r1 = parse_json(lines[0]).unwrap();
+    assert_eq!(
+        r1.get("result").and_then(|r| r.get("isError")).and_then(|v| v.as_bool()),
+        Some(true),
+        "arbitrary out_path must be rejected: {}",
+        lines[0]
+    );
+    assert_eq!(std::fs::read_to_string(&evil_target).unwrap(), "DO_NOT_CLOBBER");
+
+    let r2 = parse_json(lines[1]).unwrap();
+    assert_eq!(
+        r2.get("result").and_then(|r| r.get("isError")).and_then(|v| v.as_bool()),
+        Some(true),
+        "arbitrary repo_dir override must be rejected: {}",
+        lines[1]
+    );
+    assert!(!evil_repo.exists());
+
+    let r3 = parse_json(lines[2]).unwrap();
+    assert_ne!(
+        r3.get("result").and_then(|r| r.get("isError")).and_then(|v| v.as_bool()),
+        Some(true),
+        "default bound babelea_compact should succeed: {}",
+        lines[2]
+    );
+
+    let _ = std::fs::remove_file(&bpack_path);
+    let _ = std::fs::remove_file(format!("{}.lock", bpack_path.display()));
+    let _ = std::fs::remove_file(&evil_target);
+    let _ = std::fs::remove_dir_all(&mem_repo);
+}

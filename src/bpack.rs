@@ -273,8 +273,15 @@ impl Tombstone {
             ));
         }
         let num_facts = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
-        let expected_words = ((num_facts as usize) + 63) / 64;
-        if bytes.len() != 12 + expected_words * 8 {
+        let expected_words = (num_facts as usize)
+            .checked_add(63)
+            .map(|n| n / 64)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid .btomb fact count"))?;
+        let expected_len = expected_words
+            .checked_mul(8)
+            .and_then(|n| n.checked_add(12))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "overflow in .btomb size"))?;
+        if bytes.len() != expected_len {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "truncated .btomb payload",
@@ -1011,7 +1018,10 @@ impl Bpack {
             ));
         }
 
-        let dir_end = 64 + (header.num_sections as usize) * 24;
+        let dir_end = (header.num_sections as usize)
+            .checked_mul(24)
+            .and_then(|n| n.checked_add(64))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "section directory overflow"))?;
         if dir_end > buf.len() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -1121,9 +1131,13 @@ impl Bpack {
             return;
         };
         let arena = self.section_slice(TAG_TOKEN_ARENA);
-        let start = (meta.block_off as usize) * 4;
         let count = meta.block_len as usize;
-        let end = start + count * 4;
+        let Some(start) = (meta.block_off as usize).checked_mul(4) else {
+            return;
+        };
+        let Some(end) = count.checked_mul(4).and_then(|n| start.checked_add(n)) else {
+            return;
+        };
         if end > arena.len() {
             return;
         }
@@ -1153,20 +1167,8 @@ impl Bpack {
 
     /// Read a fact's `TokenBlock` directly from `TokenArena`.
     pub fn fact_tokens(&self, dense_id: u32) -> Vec<TokenId> {
-        let Some(meta) = self.fact_meta(dense_id) else {
-            return Vec::new();
-        };
-        let arena = self.section_slice(TAG_TOKEN_ARENA);
-        let start = (meta.block_off as usize) * 4;
-        let count = meta.block_len as usize;
-        let end = start + count * 4;
-        if end > arena.len() {
-            return Vec::new();
-        }
-        let mut out = Vec::with_capacity(count);
-        for chunk in arena[start..end].chunks_exact(4) {
-            out.push(u32::from_le_bytes(chunk.try_into().unwrap()));
-        }
+        let mut out = Vec::new();
+        self.fact_tokens_into(dense_id, &mut out);
         out
     }
 
@@ -1178,11 +1180,95 @@ impl Bpack {
         }
         let pool = self.section_slice(TAG_STRING_POOL);
         let start = meta.title_off as usize;
-        let end = start + meta.title_len as usize;
+        let end = start.checked_add(meta.title_len as usize)?;
         if end > pool.len() {
             return None;
         }
         std::str::from_utf8(&pool[start..end]).ok()
+    }
+
+    /// Resolve a fact's exact `source.pack` name via `FactMeta::source_pack_id` (preserving
+    /// distinct pack names even when >64 packs share the 64-bit `facet_mask` modulo 64).
+    pub fn fact_pack_name(&self, dense_id: u32) -> Option<&str> {
+        let meta = self.fact_meta(dense_id)?;
+        if let Some((_, name)) = self.facet_names.get(meta.source_pack_id as usize) {
+            return Some(name.as_str());
+        }
+        if meta.facet_mask != 0 {
+            let bit = meta.facet_mask.trailing_zeros() as u8;
+            if let Some((_, name)) = self.facet_names.iter().find(|(b, _)| *b == bit) {
+                return Some(name.as_str());
+            }
+        }
+        None
+    }
+
+    /// Decode `FactMeta::recorded_at` back to an optional [`Day`].
+    pub fn fact_recorded_day(&self, dense_id: u32) -> Option<Day> {
+        let meta = self.fact_meta(dense_id)?;
+        if meta.recorded_at == DAY_NONE {
+            None
+        } else {
+            Some(meta.recorded_at as Day)
+        }
+    }
+
+    /// Returns `true` if `dense_id` was derived transitively at write time (`FLAG_DERIVED`).
+    pub fn is_fact_derived(&self, dense_id: u32) -> bool {
+        self.fact_meta(dense_id)
+            .map(|m| (m.kind_flags & FLAG_DERIVED) != 0)
+            .unwrap_or(false)
+    }
+
+    /// Read all `(kind, token_ids)` sequences from `TAG_ALIAS_CSR` for `dense_id`
+    /// (`kind == 0`: entity alias sequence; `kind == 1`: predicate sequence).
+    pub fn fact_alias_token_seqs(&self, dense_id: u32) -> Vec<(u8, Vec<TokenId>)> {
+        let mut out = Vec::new();
+        if dense_id >= self.header.num_facts {
+            return out;
+        }
+        let sec = self.section_slice(TAG_ALIAS_CSR);
+        let n_offsets = (self.header.num_facts as usize).saturating_add(1);
+        let Some(header_bytes) = n_offsets.checked_mul(4) else {
+            return out;
+        };
+        if sec.len() < header_bytes {
+            return out;
+        }
+        let idx = dense_id as usize;
+        let off_start = read_u32_le(sec, idx * 4) as usize;
+        let off_end = read_u32_le(sec, (idx + 1) * 4) as usize;
+        let Some(abs_start) = header_bytes.checked_add(off_start) else {
+            return out;
+        };
+        let Some(abs_end) = header_bytes.checked_add(off_end) else {
+            return out;
+        };
+        if abs_start > abs_end || abs_end > sec.len() {
+            return out;
+        }
+        let mut pos = abs_start;
+        while pos.checked_add(3).map_or(false, |e| e <= abs_end) {
+            let kind = sec[pos];
+            let seq_len = read_u16_le(sec, pos + 1) as usize;
+            pos += 3;
+            let Some(byte_len) = seq_len.checked_mul(4) else {
+                break;
+            };
+            let Some(seq_end) = pos.checked_add(byte_len) else {
+                break;
+            };
+            if seq_end > abs_end {
+                break;
+            }
+            let mut toks = Vec::with_capacity(seq_len);
+            for chunk in sec[pos..seq_end].chunks_exact(4) {
+                toks.push(u32::from_le_bytes(chunk.try_into().unwrap()));
+            }
+            out.push((kind, toks));
+            pos = seq_end;
+        }
+        out
     }
 
     /// Binary search a sorted posting dictionary section.
@@ -1742,15 +1828,27 @@ impl BsrcStore {
                 "invalid .bsrc magic or truncated header",
             ));
         }
-        let text_len = u64::from_le_bytes(slice[8..16].try_into().unwrap()) as usize;
+        let raw_text_len = u64::from_le_bytes(slice[8..16].try_into().unwrap());
         let expected_crc = u64::from_le_bytes(slice[16..24].try_into().unwrap());
-        if slice.len() < BSRC_HEADER_LEN + text_len {
+        let Some(text_len) = usize::try_from(raw_text_len).ok() else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "overflow in .bsrc payload length",
+            ));
+        };
+        let Some(payload_end) = BSRC_HEADER_LEN.checked_add(text_len) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "overflow in .bsrc payload end",
+            ));
+        };
+        if slice.len() < payload_end {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "truncated .bsrc payload",
             ));
         }
-        let payload = &slice[BSRC_HEADER_LEN..BSRC_HEADER_LEN + text_len];
+        let payload = &slice[BSRC_HEADER_LEN..payload_end];
         if fnv1a(payload) != expected_crc {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -1892,5 +1990,21 @@ mod u3_tests {
         assert!(text.contains("14.82 MPa"), "verbatim excerpt should be promoted, got: {text}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn malformed_overflow_headers_return_invalid_data_without_panic() {
+        // Malformed .bsrc with u64::MAX length
+        let mut bad_bsrc = Vec::new();
+        bad_bsrc.extend_from_slice(&BSRC_MAGIC);
+        bad_bsrc.extend_from_slice(&u64::MAX.to_le_bytes());
+        bad_bsrc.extend_from_slice(&0u64.to_le_bytes());
+        assert!(BsrcStore::from_bytes(bad_bsrc).is_err());
+
+        // Malformed .bmem with u64::MAX stem_dir_offset
+        let mut bad_bmem = vec![0u8; 48];
+        bad_bmem[..8].copy_from_slice(b"BMEM\x00\x02\x00\x00");
+        bad_bmem[24..32].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(crate::memory::MappedMemoryPack::from_bytes(bad_bmem).is_err());
     }
 }

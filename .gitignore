@@ -7,3 +7,6 @@ __pycache__/
 *.bmem
 *.bsrc
 .DS_Store
+*.bpack.lock
+*.bwal.lock
+*.tmp

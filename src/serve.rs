@@ -506,9 +506,9 @@ fn tools_list_result() -> JsonVal {
             ),
             tool_schema(
                 "babelea_compact",
-                "Compact base .bpack + live delta - tombstones into a fresh .bpack file and hot-swap mmap.",
-                vec![("out_path", "string", "Output path for the compacted .bpack file.")],
-                &["out_path"],
+                "Compact base .bpack + live delta - tombstones into the server's bound .bpack file and hot-swap mmap.",
+                vec![("out_path", "string", "Optional output .bpack path (defaults to the server's bound .bpack path; external path overrides are rejected).")],
+                &[],
             ),
             tool_schema(
                 "babelea_memory_append",
@@ -634,6 +634,7 @@ fn dispatch_tool<T: Tokenizer>(
     tool_name: &str,
     args: &JsonVal,
 ) -> Result<JsonVal, String> {
+    let _ = engine.sync_external_changes(tokenizer);
     match tool_name {
         "babelea_query" | "babelea/query" => {
             let query = args
@@ -1057,15 +1058,15 @@ fn dispatch_tool<T: Tokenizer>(
             ]))
         }
         "babelea_compact" | "babelea/compact" => {
-            let out_path = args
-                .get("out_path")
-                .and_then(JsonVal::as_str)
-                .ok_or_else(|| "missing required string 'out_path'".to_string())?;
+            let target_path = resolve_compact_out_path(engine, args)?;
             let st = engine
-                .compact_to_path(tokenizer, Path::new(out_path))
+                .compact_to_path(tokenizer, &target_path)
                 .map_err(|e| e.to_string())?;
             Ok(obj(vec![
-                ("out_path", JsonVal::Str(out_path.to_string())),
+                (
+                    "out_path",
+                    JsonVal::Str(target_path.to_string_lossy().into_owned()),
+                ),
                 ("base_facts", JsonVal::Num(st.base_facts as f64)),
                 ("delta_facts", JsonVal::Num(st.delta_facts as f64)),
                 ("base_dead", JsonVal::Num(st.base_dead as f64)),
@@ -1516,17 +1517,83 @@ fn dispatch_tool<T: Tokenizer>(
     }
 }
 
+fn has_parent_traversal(path: &Path) -> bool {
+    path.components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+}
+
+fn same_target_path(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
+fn resolve_compact_out_path(
+    engine: &OverlayEngine,
+    args: &JsonVal,
+) -> Result<std::path::PathBuf, String> {
+    let requested = args
+        .get("out_path")
+        .and_then(JsonVal::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if let Some(bound) = engine.bpack_path() {
+        if let Some(req) = requested {
+            let req_p = Path::new(req);
+            if !same_target_path(req_p, bound) {
+                return Err(format!(
+                    "refusing 'out_path' outside server's bound .bpack ({})",
+                    bound.display()
+                ));
+            }
+        }
+        return Ok(bound.to_path_buf());
+    }
+
+    let Some(req) = requested else {
+        return Err("missing 'out_path' for unbound in-memory engine".to_string());
+    };
+    let req_p = Path::new(req);
+    if has_parent_traversal(req_p) || req_p.extension().and_then(|s| s.to_str()) != Some("bpack") {
+        return Err("unbound 'out_path' must end with '.bpack' and contain no '..' segments".to_string());
+    }
+    Ok(req_p.to_path_buf())
+}
+
 fn resolve_mem_repo_arg(
     engine: &OverlayEngine,
     args: &JsonVal,
 ) -> Result<std::path::PathBuf, String> {
-    if let Some(p) = args.get("repo_dir").and_then(JsonVal::as_str) {
-        if !p.trim().is_empty() {
-            return Ok(std::path::PathBuf::from(p.trim()));
+    let requested = args
+        .get("repo_dir")
+        .and_then(JsonVal::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if let Some(bound) = engine.mem_repo() {
+        if let Some(req) = requested {
+            let req_p = Path::new(req);
+            if !same_target_path(req_p, bound) {
+                return Err(format!(
+                    "refusing 'repo_dir' override outside server's bound --mem-repo ({})",
+                    bound.display()
+                ));
+            }
         }
+        return Ok(bound.to_path_buf());
     }
-    if let Some(default_p) = engine.mem_repo() {
-        return Ok(default_p.to_path_buf());
+
+    if let Some(req) = requested {
+        let req_p = Path::new(req);
+        if has_parent_traversal(req_p) {
+            return Err("refusing 'repo_dir' with '..' path traversal".to_string());
+        }
+        return Ok(req_p.to_path_buf());
     }
     Err("missing 'repo_dir' argument (pass 'repo_dir' or start server with --mem-repo <DIR>)".to_string())
 }

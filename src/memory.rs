@@ -1590,8 +1590,17 @@ impl MappedMemoryPack {
         }
         let num_turns = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
         let num_stems = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
-        let stem_dir_offset =
-            BMEM_HEADER_LEN + u64::from_le_bytes(bytes[24..32].try_into().unwrap()) as usize;
+        let raw_stem_off = u64::from_le_bytes(bytes[24..32].try_into().unwrap());
+        let stem_dir_offset = usize::try_from(raw_stem_off)
+            .ok()
+            .and_then(|off| BMEM_HEADER_LEN.checked_add(off))
+            .filter(|&end| end <= bytes.len())
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "out-of-bounds stem directory offset in .bmem",
+                )
+            })?;
         let expected_crc = u64::from_le_bytes(bytes[32..40].try_into().unwrap());
         if bmem_fnv1a(&bytes[BMEM_HEADER_LEN..]) != expected_crc {
             return Err(std::io::Error::new(
@@ -1600,16 +1609,35 @@ impl MappedMemoryPack {
             ));
         }
 
-        let mut turn_offsets = Vec::with_capacity(num_turns);
+        let n_hint = num_turns.min(bytes.len() / 12);
+        let mut turn_offsets = Vec::with_capacity(n_hint);
         let mut pos = BMEM_HEADER_LEN;
         let n = get_varint(&bytes, &mut pos)? as usize;
         for _ in 0..n {
+            let Some(after_day) = pos.checked_add(8) else {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "overflow reading turn day in .bmem",
+                ));
+            };
+            if after_day > bytes.len() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "truncated turn day in .bmem",
+                ));
+            }
             turn_offsets.push(pos);
-            pos += 8; // day
+            pos = after_day;
             let _ = get_str(&bytes, &mut pos)?; // session
             let _ = get_str(&bytes, &mut pos)?; // turn_id
             let _ = get_str(&bytes, &mut pos)?; // norm_text
             let _ = get_varint(&bytes, &mut pos)?; // pos_in_session
+            if pos >= bytes.len() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "truncated temporal flag in .bmem",
+                ));
+            }
             pos += 1; // has_temporal_cue
         }
 
@@ -1632,12 +1660,13 @@ impl MappedMemoryPack {
         let mut hi = self.num_stems;
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            let dir_pos = self.stem_dir_offset + mid * 8;
-            if dir_pos + 8 > self.bytes.len() {
+            let dir_pos = mid.checked_mul(8).and_then(|m| self.stem_dir_offset.checked_add(m))?;
+            if dir_pos.checked_add(8).map_or(true, |e| e > self.bytes.len()) {
                 return None;
             }
-            let rel_off = u64::from_le_bytes(self.bytes[dir_pos..dir_pos + 8].try_into().ok()?) as usize;
-            let mut entry_pos = BMEM_HEADER_LEN + rel_off;
+            let raw_rel = u64::from_le_bytes(self.bytes[dir_pos..dir_pos + 8].try_into().ok()?);
+            let rel_off = usize::try_from(raw_rel).ok()?;
+            let mut entry_pos = BMEM_HEADER_LEN.checked_add(rel_off)?;
             let stem = get_str(&self.bytes, &mut entry_pos).ok()?;
             match stem.cmp(target) {
                 std::cmp::Ordering::Equal => return Some(entry_pos),

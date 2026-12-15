@@ -1242,15 +1242,28 @@ fn first_summary_line(body: &str) -> String {
 }
 
 fn sanitize_rel_path(s: &str) -> String {
-    s.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '/' || c == '_' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect()
+    let mut segments = Vec::new();
+    for raw_seg in s.split(['/', '\\']) {
+        let mut cleaned: String = raw_seg
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        cleaned = cleaned.trim_matches('-').to_string();
+        if !cleaned.is_empty() {
+            segments.push(cleaned);
+        }
+    }
+    if segments.is_empty() {
+        "unnamed".to_string()
+    } else {
+        segments.join("/")
+    }
 }
 
 fn json_str_inner(s: &str) -> String {
@@ -1722,5 +1735,12 @@ related: []
         );
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn sanitize_rel_path_blocks_leading_slash_and_traversal_in_index_generation() {
+        assert_eq!(sanitize_rel_path("/tmp/escaped"), "tmp/escaped");
+        assert_eq!(sanitize_rel_path("///../etc//passwd"), "etc/passwd");
+        assert_eq!(sanitize_rel_path("...///"), "unnamed");
     }
 }
