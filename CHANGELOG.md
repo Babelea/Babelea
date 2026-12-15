@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-15
+
 ### Security
 - **MCP path confinement (`src/serve.rs`)**: Refuse unbound `repo_dir` and `out_path` filesystem access in `babelea_neveremem_*` and `babelea_compact`, canonicalize non-existent paths via longest existing ancestor, and reject symlink targets in Neveremem writes and index verification.
 - **JSON-RPC / JSON parser hardening (`src/serve.rs`)**: Enforce nesting depth cap (`MAX_JSON_DEPTH = 128`), stdio line-length cap (`MAX_RPC_LINE_BYTES = 16 MiB`), UTF-16 surrogate pair validation, unescaped control-character rejection, trailing-token rejection, finite number checks, and $O(N)$ UTF-8 string parsing.
@@ -32,7 +34,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Prevent cyclic derivation provenance and upgrade `retract_derived` to well-founded grounding.
   - Prevent `FederatedMount` Mutex poisoning on worker panic, propagate fallback panics, and avoid unnecessary `merge_scratch` cloning.
   - Deduplicate `word_hashes` in `Index` and keep `Index` synced on duplicate `FactId` re-ingest.
-- **OSS Quality**: Add GitHub Actions CI, `CONTRIBUTING.md`, `SECURITY.md`, clean `clippy -D warnings`, clean `rustdoc -D warnings`, and updated docs.
+- **Additional Fixes & Performance (PRs #13, #14, #25, #30, #31, #32)**:
+  - Cache per-fact title token costs and prune dominated candidates in greedy `pack::pack` (PR #13).
+  - Preserve existing facts on tentative/negative Japanese endings during automatic supersession (PR #14).
+  - Scan Neveremem frontmatter closing `---` lines in source order across mixed LF/CRLF files (Issue #5 / PR #25).
+  - Reject non-hex signed `\uXXXX` escapes, enforce strict `u64`/decimal-string MCP `fact_id` validation, and seed `retract_derived` only with referenced base facts (PR #25).
+  - Fix macOS `MAP_PRIVATE` BsrcStore test and decouple `Bpack::open` O(1) validation from non-Unix `Backing::Owned` fallback for Windows CI parity (Issues #26, #27 / PRs #30, #31).
+- **OSS Quality & Supply Chain**: Add 3-OS GitHub Actions CI (Node 24 native actions), OpenSSF Scorecard workflow (Issue #29 / PR #32), `CONTRIBUTING.md`, `SECURITY.md`, clean `clippy -D warnings`, clean `rustdoc -D warnings`, and updated docs.
 
 ## [0.1.0] - 2026-04-01
 
