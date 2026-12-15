@@ -1915,3 +1915,91 @@ fn phase4_legacy_bmem_v2_upgrade_and_async_compaction_concurrent_turns() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn issue_33_exact_lexical_match_outranks_cross_script_phonetic_match_and_no_double_count() {
+    use babelea::overlay::OverlayEngine;
+    use babelea::reasoning::extract_phonetic_tokens;
+    use babelea::tokenizer::O200kTokenizer;
+
+    let tok = O200kTokenizer::new();
+    let mut store = Store::new();
+    let mut index = Index::new();
+
+    for i in 0..500usize {
+        ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            &format!("Background entry {i} covering routine deployment checklists and status logs."),
+            "docs",
+            20_100,
+        );
+    }
+    // Symmetric df=1: exact English match vs exact Katakana phonetic match vs suffix phonetic match
+    for stmt in [
+        "Stripe billing webhook handler verifies signatures before processing events.",
+        "カメラのストラップを新しいものに交換しました。",
+        "手首にリストラップを巻いてトレーニングした。",
+    ] {
+        ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            stmt,
+            "docs",
+            20_100,
+        );
+    }
+
+    let bp = temp_path("issue33_phonetic_dedup.bpack");
+    write_bpack(&bp, &store, &index, &tok, &BuildOptions::default()).unwrap();
+
+    let eng = OverlayEngine::open(&bp, None).unwrap();
+
+    // 1) Multi-word query: exact lexical match must rank #1 over Katakana phonetic match.
+    let (hits_multi, _) = eng.search(&tok, "Stripe billing webhook", &[], None, 10);
+    assert!(!hits_multi.is_empty());
+    let top_multi = tok.decode(&eng.hit_tokens(&hits_multi[0]));
+    assert!(
+        top_multi.contains("Stripe billing webhook"),
+        "expected exact English match at #1, got: {top_multi} (score={})",
+        hits_multi[0].score
+    );
+
+    // 2) Single-word query (symmetric df=1): exact lexical match must rank #1 over phonetic match.
+    let (hits_single, _) = eng.search(&tok, "Stripe", &[], None, 10);
+    assert!(!hits_single.is_empty());
+    let top_single = tok.decode(&eng.hit_tokens(&hits_single[0]));
+    assert!(
+        top_single.contains("Stripe billing webhook"),
+        "expected exact single-word match at #1, got: {top_single} (score={})",
+        hits_single[0].score
+    );
+
+    // 3) Verify no double-counting on phonetic search itself: single-word and multi-word score for
+    //    the same Katakana skeleton `strp` in ストラップ must be identical.
+    let pack = Bpack::open(&bp).unwrap();
+    let q_single = extract_phonetic_tokens("Stripe");
+    let q_multi = extract_phonetic_tokens("Stripe billing webhook");
+    let ph_single = pack.search_phonetic_cross_script(&q_single, None, None, 10);
+    let ph_multi = pack.search_phonetic_cross_script(&q_multi, None, None, 10);
+    let sc_single = ph_single
+        .iter()
+        .find(|h| tok.decode(&pack.fact_tokens(h.dense_id)).contains("ストラップ"))
+        .map(|h| h.score)
+        .unwrap();
+    let sc_multi = ph_multi
+        .iter()
+        .find(|h| tok.decode(&pack.fact_tokens(h.dense_id)).contains("ストラップ"))
+        .map(|h| h.score)
+        .unwrap();
+    assert!(
+        (sc_single - sc_multi).abs() < 1e-9,
+        "target skeleton must not be double-counted across overlapping query tokens: single={sc_single} vs multi={sc_multi}"
+    );
+
+    let _ = std::fs::remove_file(&bp);
+}

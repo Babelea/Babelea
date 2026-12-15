@@ -2514,7 +2514,7 @@ impl OverlayEngine {
                     let xhits =
                         crate::reasoning::count_cross_script_phonetic_hits(&q_phon, &f_phon);
                     if xhits > 0 {
-                        let add_sc = (xhits as f64) * base_idf * 2.2;
+                        let add_sc = (xhits as f64) * base_idf * 0.65;
                         merged
                             .entry(fact.id)
                             .and_modify(|e| {

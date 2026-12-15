@@ -571,9 +571,10 @@ impl PhoneticBpackIndex {
         if self.use_bpack_section {
             return pack.search_phonetic_cross_script(q_phon, facet_filter, tombstone, top_k);
         }
-        let mut scores: HashMap<u32, f64> = HashMap::new();
+        let mut best_skel_weight: HashMap<(bool, &str), (f64, &Vec<u32>)> = HashMap::new();
         for qt in q_phon {
-            let target_map = if qt.is_katakana {
+            let target_is_ascii = qt.is_katakana;
+            let target_map = if target_is_ascii {
                 &self.ascii_postings
             } else {
                 if self.katakana_postings.is_empty() {
@@ -585,20 +586,33 @@ impl PhoneticBpackIndex {
                 if phonetic_skeletons_match(&qt.skeleton, skel) {
                     let df = dense_ids.len().max(1) as f64;
                     let idf = ((self.num_docs + 1.0) / (df + 0.5)).log2().max(1.5);
-                    let exact_bonus = if skel == &qt.skeleton { 1.25 } else { 1.0 };
-                    for &dense_id in dense_ids {
-                        if tombstone.is_some_and(|t| t.is_dead(dense_id)) {
-                            continue;
-                        }
-                        if let Some(mask) = facet_filter {
-                            let fm = pack.fact_meta(dense_id).map(|m| m.facet_mask).unwrap_or(0);
-                            if (fm & mask) == 0 {
-                                continue;
+                    let exact_bonus = if skel == &qt.skeleton { 1.0 } else { 0.8 };
+                    let weight = idf * 0.65 * exact_bonus;
+                    best_skel_weight
+                        .entry((target_is_ascii, skel.as_str()))
+                        .and_modify(|(w, _)| {
+                            if weight > *w {
+                                *w = weight;
                             }
-                        }
-                        *scores.entry(dense_id).or_insert(0.0) += idf * 2.2 * exact_bonus;
+                        })
+                        .or_insert((weight, dense_ids));
+                }
+            }
+        }
+
+        let mut scores: HashMap<u32, f64> = HashMap::new();
+        for (_, (weight, dense_ids)) in best_skel_weight {
+            for &dense_id in dense_ids {
+                if tombstone.is_some_and(|t| t.is_dead(dense_id)) {
+                    continue;
+                }
+                if let Some(mask) = facet_filter {
+                    let fm = pack.fact_meta(dense_id).map(|m| m.facet_mask).unwrap_or(0);
+                    if (fm & mask) == 0 {
+                        continue;
                     }
                 }
+                *scores.entry(dense_id).or_insert(0.0) += weight;
             }
         }
 
