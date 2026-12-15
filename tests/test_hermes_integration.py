@@ -223,6 +223,53 @@ class HermesProviderEndToEndTests(unittest.TestCase):
         finally:
             mounted_prov.shutdown()
 
+    def test_issue_44_config_toggles_control_prefetch_and_recall_mounts(self) -> None:
+        import subprocess
+
+        td = Path(self.tmp.name)
+        bf = td / "toggle_knowledge.bfacts"
+        bp = td / "toggle_knowledge.bpack"
+        bf.write_text(
+            "knowledge\tg1\t0\t1\tZephyrProxy listens on port 7744 for internal health checks.\n",
+            encoding="utf-8",
+        )
+        subprocess.run(
+            [str(self.binary), "export", str(bf), str(bp)],
+            check=True,
+            capture_output=True,
+        )
+
+        home = td / "hermes_toggle_home"
+        home.mkdir(exist_ok=True)
+        (home / "babelea.json").write_text(
+            json.dumps(
+                {
+                    "binary_path": str(self.binary),
+                    "budget_tokens": 256,
+                    "mounts": [f"knowledge:docs={bp}"],
+                    "prefetch_mode": "session_turn",
+                    "stigmergy_max_waves": 1,
+                    "recall_mounts": False,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        prov = BabeleaMemoryProvider()
+        try:
+            prov.initialize("sess-toggle", hermes_home=str(home))
+            # prefetch_mode="session_turn" bypasses mounted stigmergy (primary store is empty).
+            pref = prov.prefetch("ZephyrProxy 7744", session_id="sess-toggle")
+            self.assertEqual(pref, "")
+            # recall_mounts=False restricts babelea_recall to primary store only.
+            rec = json.loads(
+                prov.handle_tool_call("babelea_recall", {"query": "ZephyrProxy 7744"})
+            )
+            self.assertTrue(rec["passthrough"])
+            self.assertEqual(rec["hits"], [])
+        finally:
+            prov.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()
