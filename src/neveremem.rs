@@ -820,8 +820,177 @@ pub fn apply_deterministic_decay(
     Ok((updated_count, archived_count))
 }
 
+fn repo_root_dir(repo_dir: &Path) -> &Path {
+    if repo_dir.file_name().and_then(|s| s.to_str()) == Some("entries") {
+        repo_dir.parent().unwrap_or(repo_dir)
+    } else {
+        repo_dir
+    }
+}
+
+fn is_babelea_owned_index_md(raw: &str) -> bool {
+    let norm = raw.replace("\r\n", "\n");
+    let Some(rest) = norm.strip_prefix("# INDEX\n") else {
+        return false;
+    };
+    for line in rest.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if !(t.starts_with("- `") && t.contains(") — ")) {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_babelea_owned_index_json(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if !(trimmed.starts_with('[') && trimmed.ends_with(']')) {
+        return false;
+    }
+    let inner = trimmed[1..trimmed.len() - 1].trim();
+    if inner.is_empty() {
+        return true;
+    }
+    for line in inner.lines() {
+        let row = line.trim().trim_end_matches(',');
+        if row.is_empty() {
+            continue;
+        }
+        let valid = row.starts_with("{\"id\":\"")
+            && row.contains("\",\"type\":\"")
+            && row.contains("\",\"subject\":\"")
+            && row.contains("\",\"salience\":")
+            && row.contains(",\"depth\":\"")
+            && row.contains("\",\"status\":\"")
+            && row.contains("\",\"pin\":")
+            && row.ends_with('}');
+        if !valid {
+            return false;
+        }
+    }
+    true
+}
+
+fn ensure_index_destinations_safe(root_dir: &Path) -> Result<(), String> {
+    if !root_dir.is_dir() {
+        return Ok(());
+    }
+    let rd = fs::read_dir(root_dir)
+        .map_err(|e| format!("cannot inspect repo dir {}: {e}", root_dir.display()))?;
+    for item in rd.flatten() {
+        let fname_os = item.file_name();
+        let fname = fname_os.to_string_lossy();
+        let p = item.path();
+        if fname.eq_ignore_ascii_case("index.md") {
+            if fname != "INDEX.md" || !p.is_file() {
+                return Err(format!(
+                    "refusing to overwrite non-Babelea index file {}",
+                    p.display()
+                ));
+            }
+            let raw = fs::read_to_string(&p)
+                .map_err(|e| format!("cannot read {}: {e}", p.display()))?;
+            if !is_babelea_owned_index_md(&raw) {
+                return Err(format!(
+                    "refusing to overwrite non-Babelea INDEX.md at {}",
+                    p.display()
+                ));
+            }
+        } else if fname.eq_ignore_ascii_case("index.json") {
+            if fname != "index.json" || !p.is_file() {
+                return Err(format!(
+                    "refusing to overwrite non-Babelea index file {}",
+                    p.display()
+                ));
+            }
+            let raw = fs::read_to_string(&p)
+                .map_err(|e| format!("cannot read {}: {e}", p.display()))?;
+            if !is_babelea_owned_index_json(&raw) {
+                return Err(format!(
+                    "refusing to overwrite non-Babelea index.json at {}",
+                    p.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn dir_contains_neveremem_entry(dir: &Path) -> bool {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return false;
+    };
+    for item in rd.flatten() {
+        let p = item.path();
+        if p.extension().and_then(|s| s.to_str()) == Some("md") {
+            if let Ok(raw) = fs::read_to_string(&p) {
+                if is_neveremem_entry_markdown(&raw) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn has_babelea_owned_index_pair(root_dir: &Path) -> bool {
+    if ensure_index_destinations_safe(root_dir).is_err() {
+        return false;
+    }
+    let Ok(rd) = fs::read_dir(root_dir) else {
+        return false;
+    };
+    let mut saw_md = false;
+    let mut saw_json = false;
+    for item in rd.flatten() {
+        let fname = item.file_name();
+        let s = fname.to_string_lossy();
+        if s == "INDEX.md" && item.path().is_file() {
+            saw_md = true;
+        } else if s == "index.json" && item.path().is_file() {
+            saw_json = true;
+        }
+    }
+    saw_md || saw_json
+}
+
+/// Safely refresh `INDEX.md` and `index.json` after `apply_deterministic_decay`:
+/// skips unrelated directories that merely happen to contain an empty `entries/` folder
+/// (leaving any foreign `INDEX.md`, `index.md`, or `index.json` untouched), while still
+/// refreshing genuine Babelea stores—including when the last active entry was just archived.
+pub fn refresh_repository_index_after_decay(
+    repo_dir: &Path,
+    updated_count: usize,
+    archived_count: usize,
+) -> Result<usize, String> {
+    if !is_initialized_memory_repo(repo_dir) {
+        return Ok(0);
+    }
+    let root = repo_root_dir(repo_dir);
+    let entries_dir = if root.join("entries").is_dir() {
+        root.join("entries")
+    } else {
+        repo_dir.to_path_buf()
+    };
+    let has_store_evidence = updated_count > 0
+        || archived_count > 0
+        || dir_contains_neveremem_entry(&entries_dir)
+        || dir_contains_neveremem_entry(&root.join("archive"))
+        || has_babelea_owned_index_pair(root);
+    if !has_store_evidence {
+        return Ok(0);
+    }
+    ensure_index_destinations_safe(root)?;
+    build_repository_index(root)
+}
+
 pub fn build_repository_index(repo_dir: &Path) -> Result<usize, String> {
-    let mut entries = load_memory_repo(repo_dir)?;
+    let root_dir = repo_root_dir(repo_dir);
+    ensure_index_destinations_safe(root_dir)?;
+    let mut entries = load_memory_repo(root_dir)?;
     entries.sort_by(|a, b| b.salience.cmp(&a.salience).then_with(|| a.id.cmp(&b.id)));
 
     let mut index_md = String::from("# INDEX\n\n");
@@ -864,12 +1033,12 @@ pub fn build_repository_index(repo_dir: &Path) -> Result<usize, String> {
         ));
     }
 
-    fs::write(repo_dir.join("INDEX.md"), &index_md).map_err(|e| e.to_string())?;
+    fs::write(root_dir.join("INDEX.md"), &index_md).map_err(|e| e.to_string())?;
     let index_json = format!("[\n{}\n]\n", json_rows.join(",\n"));
-    fs::write(repo_dir.join("index.json"), index_json).map_err(|e| e.to_string())?;
+    fs::write(root_dir.join("index.json"), index_json).map_err(|e| e.to_string())?;
 
     if !by_subject.is_empty() || !by_parent.is_empty() {
-        let sub_root = repo_dir.join("index");
+        let sub_root = root_dir.join("index");
         fs::create_dir_all(&sub_root).map_err(|e| e.to_string())?;
         for (subj, lines) in by_subject {
             let safe = sanitize_rel_path(&subj);
@@ -1742,5 +1911,69 @@ related: []
         assert_eq!(sanitize_rel_path("/tmp/escaped"), "tmp/escaped");
         assert_eq!(sanitize_rel_path("///../etc//passwd"), "etc/passwd");
         assert_eq!(sanitize_rel_path("...///"), "unnamed");
+    }
+
+    #[test]
+    fn issue3_empty_entries_dir_preserves_foreign_indexes_while_genuine_store_refreshes_last_archived_entry() {
+        let base = std::env::temp_dir().join(format!(
+            "babelea_issue3_neveremem_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+
+        // 1. Disposable directory with empty `entries/` + unrelated `INDEX.md` and `index.json`
+        let sample = base.join("sample");
+        fs::create_dir_all(sample.join("entries")).unwrap();
+        let orig_md = "# Project guide\n";
+        let orig_json = "{\"keep\":true}\n";
+        fs::write(sample.join("INDEX.md"), orig_md).unwrap();
+        fs::write(sample.join("index.json"), orig_json).unwrap();
+
+        let (upd, arch) = apply_deterministic_decay(&sample, "2026-02-01").unwrap();
+        assert_eq!((upd, arch), (0, 0));
+        let active = refresh_repository_index_after_decay(&sample, upd, arch).unwrap();
+        assert_eq!(active, 0);
+        assert_eq!(fs::read_to_string(sample.join("INDEX.md")).unwrap(), orig_md);
+        assert_eq!(fs::read_to_string(sample.join("index.json")).unwrap(), orig_json);
+        // Even direct build_repository_index must refuse to clobber foreign index files
+        assert!(build_repository_index(&sample).is_err());
+
+        // 1b. Lowercase `index.md` collision guard (case-insensitive filesystem safety)
+        let sample_ci = base.join("sample_ci");
+        fs::create_dir_all(sample_ci.join("entries")).unwrap();
+        fs::write(sample_ci.join("index.md"), "# Lowercase guide\n").unwrap();
+        let (u_ci, a_ci) = apply_deterministic_decay(&sample_ci, "2026-02-01").unwrap();
+        assert_eq!(refresh_repository_index_after_decay(&sample_ci, u_ci, a_ci).unwrap(), 0);
+        assert_eq!(
+            fs::read_to_string(sample_ci.join("index.md")).unwrap(),
+            "# Lowercase guide\n"
+        );
+        assert!(build_repository_index(&sample_ci).is_err());
+
+        // 2. Genuine store that archives its very last active entry MUST refresh its own indexes
+        let genuine = base.join("genuine");
+        let rep = ingest_raw_text_to_repo(
+            &genuine,
+            "昨日、テスト用の仮サーバーを一時起動した。",
+            &IngestOptions {
+                today_iso: "2026-01-01".to_string(),
+                salience_override: Some(1),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(rep.created_ids.len(), 1);
+        assert!(fs::read_to_string(genuine.join("INDEX.md")).unwrap().contains(&rep.created_ids[0]));
+        assert!(fs::read_to_string(genuine.join("index.json")).unwrap().contains(&rep.created_ids[0]));
+
+        // 45 days later, the sole salience=1 episode decays to 0 and is archived
+        let (g_upd, g_arch) = apply_deterministic_decay(&genuine, "2026-02-15").unwrap();
+        assert_eq!((g_upd, g_arch), (0, 1));
+        let g_active = refresh_repository_index_after_decay(&genuine, g_upd, g_arch).unwrap();
+        assert_eq!(g_active, 0);
+        assert_eq!(fs::read_to_string(genuine.join("INDEX.md")).unwrap(), "# INDEX\n\n");
+        assert_eq!(fs::read_to_string(genuine.join("index.json")).unwrap(), "[\n\n]\n");
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

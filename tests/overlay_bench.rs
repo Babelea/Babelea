@@ -989,3 +989,37 @@ fn mcp_rejects_out_of_bounds_compact_and_mem_repo_path_overrides() {
     let _ = std::fs::remove_file(&evil_target);
     let _ = std::fs::remove_dir_all(&mem_repo);
 }
+
+#[test]
+fn mcp_neveremem_decay_preserves_foreign_index_files_when_entries_dir_is_empty() {
+    let tok = O200kTokenizer::try_new().expect("o200k tokenizer");
+    let bpack_path = temp_path("mcp_issue3_bp", "bpack");
+    let sample_dir = temp_path("mcp_issue3_sample", "dir");
+    let _ = std::fs::remove_dir_all(&sample_dir);
+    std::fs::create_dir_all(sample_dir.join("entries")).unwrap();
+    let orig_md = "# Project guide\n";
+    let orig_json = "{\"keep\":true}\n";
+    std::fs::write(sample_dir.join("INDEX.md"), orig_md).unwrap();
+    std::fs::write(sample_dir.join("index.json"), orig_json).unwrap();
+
+    let mut engine = OverlayEngine::open_or_create_with_wal(&bpack_path, None, None, &tok).unwrap();
+    let req = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"babelea_neveremem_decay\",\"arguments\":{{\"repo_dir\":\"{}\",\"today\":\"2026-02-01\"}}}}}}\n",
+        sample_dir.display()
+    );
+    let mut out = Vec::new();
+    serve_stdio(&mut engine, &tok, Cursor::new(req.as_bytes()), &mut out).unwrap();
+    let out_str = String::from_utf8(out).unwrap();
+    let resp = parse_json(out_str.trim()).unwrap();
+    assert_ne!(
+        resp.get("result").and_then(|r| r.get("isError")).and_then(|v| v.as_bool()),
+        Some(true),
+        "unexpected error: {out_str}"
+    );
+    assert_eq!(std::fs::read_to_string(sample_dir.join("INDEX.md")).unwrap(), orig_md);
+    assert_eq!(std::fs::read_to_string(sample_dir.join("index.json")).unwrap(), orig_json);
+
+    let _ = std::fs::remove_file(&bpack_path);
+    let _ = std::fs::remove_file(format!("{}.lock", bpack_path.display()));
+    let _ = std::fs::remove_dir_all(&sample_dir);
+}

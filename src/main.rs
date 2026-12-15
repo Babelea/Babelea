@@ -25,7 +25,7 @@ use babelea::ingest::{ingest, ingest_raw_facts, RawFact};
 use babelea::ingest::Atomizer;
 use babelea::neveremem::{
     apply_deterministic_decay, build_repository_index, ingest_raw_text_to_repo,
-    inject_within_budget_with_tokenizer, is_initialized_memory_repo, load_memory_repo,
+    inject_within_budget_with_tokenizer, load_memory_repo, refresh_repository_index_after_decay,
     IngestOptions,
 };
 use babelea::normalize::canonical_iso_date;
@@ -1856,11 +1856,11 @@ fn main() {
                     eprintln!("mem-decay error: {e}");
                     std::process::exit(1);
                 });
-            let active = if is_initialized_memory_repo(repo_p) {
-                build_repository_index(repo_p).unwrap_or(0)
-            } else {
-                0
-            };
+            let active = refresh_repository_index_after_decay(repo_p, updated, archived)
+                .unwrap_or_else(|e| {
+                    eprintln!("mem-decay error: {e}");
+                    std::process::exit(1);
+                });
             println!(
                 "mem-decay complete: updated={updated} archived={archived} total_active={active}"
             );
