@@ -392,7 +392,18 @@ class BabeleaMemoryProvider(MemoryProvider):
             waves_val = 3
         self._stigmergy_max_waves = max(1, min(5, waves_val))
         raw_recall_mounts = cfg.get("recall_mounts")
-        self._recall_mounts = True if raw_recall_mounts is None else bool(raw_recall_mounts)
+        if raw_recall_mounts is None:
+            self._recall_mounts = True
+        elif isinstance(raw_recall_mounts, str):
+            self._recall_mounts = raw_recall_mounts.strip().lower() not in (
+                "0",
+                "false",
+                "no",
+                "off",
+                "",
+            )
+        else:
+            self._recall_mounts = bool(raw_recall_mounts)
 
         binary = resolve_babelea_binary(cfg.get("binary_path"), self._hermes_home)
         if not binary:
