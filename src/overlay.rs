@@ -3065,7 +3065,18 @@ impl OverlayEngine {
             || (self.mem_shards.len() == 1
                 && self.mem_shards[0].bmem_path.as_deref() == Some(default_bmem.as_path()));
 
-        if self.shards.len() <= 1 && single_default_bmem {
+        let has_non_default_tomb = self.shards.first().is_some_and(|sh| {
+            let differs_from_primary =
+                sh.tombstone_path.as_deref() != self.tombstone_path.as_deref();
+            let has_unbacked_dead =
+                sh.tombstone.dead_count() > 0 && self.tombstone_path.is_none();
+            (differs_from_primary
+                && (sh.tombstone.dead_count() > 0
+                    || sh.tombstone_path.as_deref().is_some_and(Path::exists)))
+                || has_unbacked_dead
+        });
+
+        if self.shards.len() <= 1 && single_default_bmem && !has_non_default_tomb {
             if mpath.exists() {
                 let _ = std::fs::remove_file(&mpath);
             }
@@ -3325,12 +3336,17 @@ impl OverlayEngine {
         anchor_path: &Path,
     ) -> io::Result<OverlayStats> {
         let anchor_changed = self.bpack_path.as_deref() != Some(anchor_path);
-        if anchor_changed {
+        let _new_anchor_lock = if anchor_changed {
             if let Some(parent) = anchor_path.parent() {
                 if !parent.as_os_str().is_empty() {
                     std::fs::create_dir_all(parent)?;
                 }
             }
+            Some(StoreLockGuard::acquire(Some(anchor_path))?)
+        } else {
+            None
+        };
+        if anchor_changed {
             let (opts, _) = self.unified_build_options();
             if self.shards.len() == 1 && self.shards[0].tombstone.dead_count() == 0 {
                 if let Some(ref src_bp) = self.shards[0].bpack_path {
@@ -3384,15 +3400,24 @@ impl OverlayEngine {
 
             let reopened = std::sync::Arc::new(Bpack::open(anchor_path)?);
             let nfacts = reopened.num_facts();
+            let clean_tomb = Tombstone::new(nfacts);
+            let new_tomb_path = if self.tombstone_path.is_some() {
+                let tp = anchor_path.with_extension("btomb");
+                clean_tomb.save_to_path(&tp)?;
+                Some(tp)
+            } else {
+                None
+            };
+            self.tombstone_path = new_tomb_path.clone();
             self.shards = vec![OverlayShard {
                 shard_id: 0,
                 level: 2,
                 bpack: reopened,
                 bpack_path: Some(anchor_path.to_path_buf()),
-                tombstone: Tombstone::new(nfacts),
-                tombstone_path: self.tombstone_path.clone(),
+                tombstone: clean_tomb,
+                tombstone_path: new_tomb_path.clone(),
                 last_bpack_sig: file_signature(anchor_path),
-                last_tomb_sig: self.tombstone_path.as_deref().and_then(file_signature),
+                last_tomb_sig: new_tomb_path.as_deref().and_then(file_signature),
                 phonetic_index: std::sync::OnceLock::new(),
             }];
             self.bpack_path = Some(anchor_path.to_path_buf());
@@ -5759,5 +5784,104 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
-}
 
+    #[test]
+    fn anchor_changed_creates_clean_tombstone_without_applying_stale_dense_ids() {
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_issue56_anchor_{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let base_path = make_temp_bpack(
+            &dir,
+            &[
+                "Alpha cobalt prism is deprecated.",
+                "Beta sapphire lighthouse remains active.",
+            ],
+        );
+        let old_tomb_path = dir.join("base.btomb");
+        let wal_path = dir.join("base.bwal");
+        let compact_path = dir.join("compacted.bpack");
+        let tok = O200kTokenizer::new();
+
+        let mut eng = OverlayEngine::open_with_wal(
+            &base_path,
+            Some(&old_tomb_path),
+            Some(&wal_path),
+            &tok,
+        )
+        .unwrap();
+
+        // Tombstone dense_id 0 ("Alpha cobalt prism") in base.btomb.
+        let alpha_id = eng.base().fact_meta_v2(0).unwrap().fact_id_hash;
+        assert!(eng.tombstone_fact(alpha_id).unwrap());
+        assert!(old_tomb_path.exists());
+
+        // Migrate to a new anchor path via auto-compact (anchor_changed = true).
+        eng.set_auto_compact(1, compact_path.clone());
+        eng.upsert_fact(
+            &tok,
+            "Gamma emerald observatory was added.",
+            "live",
+            None,
+            Vec::new(),
+            None,
+        )
+        .unwrap();
+        drop(eng);
+
+        // New anchor must have its own clean .btomb and must not apply old_tomb_path's dead dense_id 0.
+        let new_tomb_path = compact_path.with_extension("btomb");
+        assert!(new_tomb_path.exists());
+        assert_eq!(Tombstone::load_from_path(&new_tomb_path).unwrap().dead_count(), 0);
+
+        let reopened = OverlayEngine::open(&compact_path, None).unwrap();
+        let (alpha_hits, _) = reopened.search(&tok, "Alpha cobalt prism", &[], None, 4);
+        assert!(alpha_hits.is_empty(), "tombstoned alpha fact should be excluded from compacted base");
+        let (beta_hits, _) = reopened.search(&tok, "Beta sapphire lighthouse", &[], None, 4);
+        assert!(!beta_hits.is_empty(), "surviving beta fact must not be killed by stale dense_id 0 tombstone");
+        let (gamma_hits, _) = reopened.search(&tok, "Gamma emerald observatory", &[], None, 4);
+        assert!(!gamma_hits.is_empty(), "new gamma fact must be present");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn persist_manifest_preserves_non_default_s0_tombstone_preventing_zombie_resurrection() {
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_issue56_manifest_{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let base_path = make_temp_bpack(
+            &dir,
+            &[
+                "Zombie crimson relic must stay dead.",
+                "Living jade lantern stays visible.",
+            ],
+        );
+        let tok = O200kTokenizer::new();
+
+        // Open without an explicit primary tombstone_path (None).
+        let mut eng = OverlayEngine::open(&base_path, None).unwrap();
+        let zombie_id = eng.base().fact_meta_v2(0).unwrap().fact_id_hash;
+        assert!(eng.tombstone_fact(zombie_id).unwrap());
+
+        // Trigger persist_manifest_locked with shards.len() == 1 and empty mem_shards.
+        eng.flush_memory_shard(&tok).unwrap();
+        drop(eng);
+
+        assert!(
+            manifest_path_for(&base_path).exists(),
+            ".bmanifest must be preserved so .s0.btomb is loaded on reopen"
+        );
+
+        let reopened = OverlayEngine::open(&base_path, None).unwrap();
+        let (zombie_hits, _) = reopened.search(&tok, "Zombie crimson relic", &[], None, 4);
+        assert!(zombie_hits.is_empty(), "tombstoned fact must not resurrect after reopen");
+        let (living_hits, _) = reopened.search(&tok, "Living jade lantern", &[], None, 4);
+        assert!(!living_hits.is_empty(), "non-tombstoned fact must remain searchable");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
