@@ -175,6 +175,54 @@ class HermesProviderEndToEndTests(unittest.TestCase):
         self.assertEqual(out, "")
         self.assertIsNone(self.prov.recall_status())
 
+    def test_issue_34_babelea_recall_searches_mounted_bpacks(self) -> None:
+        import subprocess
+
+        td = Path(self.tmp.name)
+        bf = td / "knowledge.bfacts"
+        bp = td / "knowledge.bpack"
+        rows = [
+            "knowledge\tguide1\t0\t1\tAcmeProxy listens on port 9001 and exposes its readiness probe at /readyz.\n"
+        ]
+        for i in range(60):
+            rows.append(
+                f"knowledge\tfiller{i}\t0\t1\tGeneral note {i} about network latency and buffer sizing.\n"
+            )
+        bf.write_text("".join(rows), encoding="utf-8")
+        subprocess.run(
+            [str(self.binary), "export", str(bf), str(bp)],
+            check=True,
+            capture_output=True,
+        )
+
+        home = td / "hermes_mounts_home"
+        home.mkdir(exist_ok=True)
+        (home / "babelea.json").write_text(
+            json.dumps(
+                {
+                    "binary_path": str(self.binary),
+                    "budget_tokens": 256,
+                    "mounts": [f"knowledge:docs={bp}"],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        mounted_prov = BabeleaMemoryProvider()
+        try:
+            mounted_prov.initialize("sess-mounts", hermes_home=str(home))
+            rec = json.loads(
+                mounted_prov.handle_tool_call("babelea_recall", {"query": "AcmeProxy 9001"})
+            )
+            self.assertFalse(rec["passthrough"], f"expected mount hit, got: {rec}")
+            self.assertIn("9001", rec["intrinsic_premise"])
+            self.assertTrue(
+                any("9001" in str(h.get("text") or "") for h in rec["hits"]),
+                f"expected mounted hit in hits, got: {rec}",
+            )
+        finally:
+            mounted_prov.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

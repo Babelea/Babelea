@@ -826,24 +826,64 @@ class BabeleaMemoryProvider(MemoryProvider):
                     "budget_tokens": max(64, budget // 2),
                 },
             )
-            hits = reason.get("hits") if isinstance(reason.get("hits"), list) else []
+            hits: List[Dict[str, Any]] = [
+                h for h in (reason.get("hits") or []) if isinstance(h, dict)
+            ]
             fact_ids = [
                 str(h["fact_id"])
                 for h in hits
-                if isinstance(h, dict) and h.get("fact_id") is not None
+                if h.get("fact_id") is not None
             ]
-            return json.dumps(
-                {
-                    "passthrough": reason.get("passthrough", True),
-                    "epistemic_mode": reason.get("epistemic_mode", "silent"),
-                    "intrinsic_premise": reason.get("intrinsic_premise", ""),
-                    "best_synthesis": reason.get("best_synthesis"),
-                    "fact_ids": fact_ids,
-                    "hits": hits,
-                    "episodic_pack": ep.get("pack_text", ""),
-                },
-                ensure_ascii=False,
-            )
+            passthrough = bool(reason.get("passthrough", True))
+            epistemic_mode = str(reason.get("epistemic_mode") or "silent")
+            premise_parts: List[str] = []
+            base_prem = str(reason.get("intrinsic_premise") or "").strip()
+            if base_prem:
+                premise_parts.append(base_prem)
+
+            # When read-only peer `.bpack` packs are mounted, also search across mounted shards
+            # so `babelea_recall` stays consistent with `prefetch()`.
+            mounted_slots: List[str] = []
+            reason_used = 0 if passthrough else max(0, int(reason.get("total_tokens") or 0))
+            stig_budget = max(0, budget - reason_used)
+            if self._mounts and stig_budget > 0 and query:
+                stig = client.call_tool(
+                    "babelea_stigmergy",
+                    {"query": query, "budget_tokens": stig_budget, "max_waves": 3},
+                )
+                if not stig.get("passthrough", True):
+                    passthrough = False
+                    if epistemic_mode == "silent":
+                        epistemic_mode = "intrinsic"
+                    stig_prem = str(stig.get("intrinsic_premise") or "").strip()
+                    if stig_prem and stig_prem not in " ".join(premise_parts):
+                        premise_parts.append(stig_prem)
+                    existing_texts = {
+                        str(h.get("text") or "").strip() for h in hits
+                    }
+                    raw_slots = stig.get("slots")
+                    if isinstance(raw_slots, list):
+                        for slot in raw_slots:
+                            s_txt = str(slot).strip()
+                            if not s_txt:
+                                continue
+                            mounted_slots.append(s_txt)
+                            if s_txt not in existing_texts:
+                                hits.append({"source": "mount", "text": s_txt})
+                                existing_texts.add(s_txt)
+
+            out_payload: Dict[str, Any] = {
+                "passthrough": passthrough,
+                "epistemic_mode": epistemic_mode,
+                "intrinsic_premise": " ".join(premise_parts),
+                "best_synthesis": reason.get("best_synthesis"),
+                "fact_ids": fact_ids,
+                "hits": hits,
+                "episodic_pack": ep.get("pack_text", ""),
+            }
+            if mounted_slots:
+                out_payload["mounted_slots"] = mounted_slots
+            return json.dumps(out_payload, ensure_ascii=False)
 
         if tool_name == "babelea_forget":
             raw_fid = args.get("fact_id")
