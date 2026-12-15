@@ -782,13 +782,29 @@ impl FederatedMount {
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
 
-        let top1_scored: Vec<(f64, Vec<TokenId>)> = wave1_all
-            .iter()
-            .take(1)
-            .map(|fh| (fh.routed_score, fh.tokens.clone()))
-            .collect();
+        let top1_fh = &wave1_all[0];
+        let top1_live = self
+            .get(&top1_fh.mount_name)
+            .map(|m| m.engine.stats().total_live)
+            .unwrap_or(0);
+        let top1_gate_score = if top1_live <= 1 && top1_fh.hit.score <= 0.0 {
+            let dec = tokenizer.decode(&top1_fh.tokens);
+            let dec_low = dec.to_ascii_lowercase();
+            let u_hits = q_units
+                .iter()
+                .filter(|u| dec.contains(u.as_str()) || dec_low.contains(&u.to_ascii_lowercase()))
+                .count();
+            (u_hits as f64) * 0.8
+        } else {
+            top1_fh.hit.score
+        };
+        let top1_scored: Vec<(f64, Vec<TokenId>)> =
+            vec![(top1_gate_score, top1_fh.tokens.clone())];
         let top1_conf = crate::pack::assess_hit_confidence(tokenizer, query, &top1_scored);
-        if top1_conf.top_score < 1.5 || top1_conf.query_coverage < 0.20 {
+        if top1_conf.level == crate::pack::PackConfidence::Insufficient
+            || top1_conf.top_score < 1.5
+            || top1_conf.query_coverage < 0.20
+        {
             return (Vec::new(), 0, Vec::new(), Vec::new());
         }
         let top_w1 = wave1_all[0].routed_score;
@@ -917,6 +933,15 @@ impl FederatedMount {
                 .then_with(|| a.hit.fact_id.cmp(&b.hit.fact_id))
         });
         coalition.truncate(top_k);
+        let final_scored: Vec<(f64, Vec<TokenId>)> = coalition
+            .iter()
+            .take(8)
+            .map(|fh| (fh.routed_score, fh.tokens.clone()))
+            .collect();
+        let final_conf = crate::pack::assess_hit_confidence(tokenizer, query, &final_scored);
+        if final_conf.level == crate::pack::PackConfidence::Insufficient {
+            return (Vec::new(), waves_fired, Vec::new(), Vec::new());
+        }
         (coalition, waves_fired, activated_shards, blackboard)
     }
 
@@ -1161,4 +1186,112 @@ mod tests {
             stig.intrinsic_premise
         );
     }
+
+    #[test]
+    fn issue_82_stigmergic_wave1_blocks_attr_trap_u4_trap_and_weak_single_word_boost() {
+        let tok = O200kTokenizer::new();
+        let mut fed = FederatedMount::new();
+        fed.mount(
+            "catalog",
+            PackDomain::Knowledge,
+            make_engine(
+                &tok,
+                "catalog",
+                &[
+                    "青い折りたたみ傘の在庫は stock_umbrella_01 で管理されている。",
+                    "赤いレインコートは雨天用ギアである。",
+                    "黒いバックパックは防水仕様である。",
+                    "決済APIの担当者は高橋であり、handle_checkout を保守している。",
+                    "認証APIの担当者は佐藤である。",
+                    "通知APIの担当者は鈴木である。",
+                ],
+            ),
+        );
+        fed.mount(
+            "common_docs",
+            PackDomain::Knowledge,
+            make_engine(
+                &tok,
+                "common_docs",
+                &[
+                    "共通設定は cfg_loader_01 を呼び出す。",
+                    "共通設定のバックアップ手順。",
+                    "共通設定の履歴ログ。",
+                    "共通設定の監視アラート。",
+                    "独立ドキュメントのメモ。",
+                ],
+            ),
+        );
+        fed.mount(
+            "downstream",
+            PackDomain::Code,
+            make_engine(
+                &tok,
+                "downstream",
+                &[
+                    "stock_umbrella_01 connects to warehouse-east-03 with 42 units.",
+                    "fn handle_checkout calls charge_stripe_gateway.",
+                    "fn cfg_loader_01 loads default_timeout_ms from disk.",
+                ],
+            ),
+        );
+
+        // 1. Interrogative attribute trap (asks price without price evidence):
+        // must be blocked at Wave 1 without firing Wave 2-3.
+        let price_trap = fed.pack_stigmergic(
+            &tok,
+            "青い折りたたみ傘の値段はいくらですか？",
+            &[],
+            200,
+            12,
+            3,
+        );
+        assert!(price_trap.passthrough, "price attr_trap must passthrough");
+        assert_eq!(
+            price_trap.waves_fired, 0,
+            "price attr_trap must not fire waves, got: {:?}",
+            price_trap.activated_shards
+        );
+        assert!(price_trap.pack.hits.is_empty());
+
+        // 2. U4 possessive trap (asks 自宅住所 when only 担当者 is known):
+        // must be blocked at Wave 1 without firing Wave 2-3.
+        let poss_trap = fed.pack_stigmergic(
+            &tok,
+            "決済APIの担当者の自宅住所はどこですか？",
+            &[],
+            200,
+            12,
+            3,
+        );
+        assert!(poss_trap.passthrough, "U4 possessive trap must passthrough");
+        assert_eq!(
+            poss_trap.waves_fired, 0,
+            "U4 possessive trap must not fire waves, got: {:?}",
+            poss_trap.activated_shards
+        );
+        assert!(poss_trap.pack.hits.is_empty());
+
+        // 3. High-df single common 2-char word match ("設定", df=4/5 -> raw_sc < 1.5):
+        // previously u_hits * 2.5 boosted score >= 1.5 and bypassed Wave 1 gate.
+        let weak_single = fed.pack_stigmergic(
+            &tok,
+            "設定 ランチ 音楽",
+            &[],
+            200,
+            12,
+            3,
+        );
+        assert!(
+            weak_single.passthrough,
+            "weak single-word match with raw_sc < 1.5 must passthrough, got: {}",
+            weak_single.intrinsic_premise
+        );
+        assert_eq!(
+            weak_single.waves_fired, 0,
+            "weak single-word match must not fire waves"
+        );
+        assert!(weak_single.pack.hits.is_empty());
+    }
 }
+
