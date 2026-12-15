@@ -70,22 +70,37 @@ fn bsrc_store_invalid_utf8_returns_empty_safely() {
     assert_eq!(store.excerpt((0, 5)), Some("hello"));
     assert_eq!(store.excerpt((100, 110)), None);
 
-    // Simulate external corruption of the mapped payload into invalid UTF-8:
-    // on Unix mmap, as_str() must not invoke UB and must safely return "".
+    // Simulate external corruption of the mapped payload into invalid UTF-8.
     {
         use std::io::{Seek, SeekFrom, Write};
         let mut f = std::fs::OpenOptions::new().write(true).open(&p).unwrap();
         f.seek(SeekFrom::Start(24)).unwrap();
         f.write_all(&[0xFF, 0xFE, 0xFD, 0x80]).unwrap();
     }
-    #[cfg(unix)]
+    // On Linux, clean MAP_PRIVATE pages observe page-cache updates immediately,
+    // so as_str() must detect invalid UTF-8 without UB and return "".
+    #[cfg(target_os = "linux")]
     {
         assert_eq!(store.as_str(), "");
         assert_eq!(store.excerpt((0, 4)), None);
     }
+    // On non-Linux Unix (e.g. macOS/XNU), an already-faulted MAP_PRIVATE page
+    // may retain its private copy; either way, reading must remain safe (no UB).
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        let s = store.as_str();
+        assert!(s.is_empty() || s == "hello world", "unexpected text: {s:?}");
+        if s.is_empty() {
+            assert_eq!(store.excerpt((0, 4)), None);
+        }
+    }
     drop(store);
-    // Reopening the corrupted file must also fail cleanly on all platforms.
+    // Reopening the corrupted file must fail cleanly on all platforms.
     assert!(BsrcStore::open(&p).is_err());
+
+    // Also verify from_bytes rejects invalid UTF-8 deterministically on all platforms.
+    let corrupted = std::fs::read(&p).unwrap();
+    assert!(BsrcStore::from_bytes(corrupted).is_err());
 }
 
 #[test]
