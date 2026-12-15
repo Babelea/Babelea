@@ -455,11 +455,10 @@ pub fn parse_validity_clause(statement: &str) -> Option<ValidityClause> {
     } else if let Some(rest) = inner.strip_prefix("until ") {
         let (_, last) = parse_clause_date(rest)?;
         (None, Some(last))
-    } else if let Some(rest) = inner.strip_prefix("on ") {
+    } else {
+        let rest = inner.strip_prefix("on ")?;
         let (first, last) = parse_clause_date(rest)?;
         (Some(first), Some(last))
-    } else {
-        return None;
     };
     if valid_from.zip(valid_to).map(|(f, t)| f > t).unwrap_or(false) {
         return None;
@@ -587,6 +586,7 @@ pub fn ingest<A: Atomizer, T: Tokenizer>(
 /// the atomizer produces from the text. This is the production
 /// library's per-statement path — one statement per line, with the
 /// Japanese labels of its subject and value entities as aliases.
+#[allow(clippy::too_many_arguments)]
 pub fn ingest_with_aliases<A: Atomizer, T: Tokenizer>(
     store: &mut Store,
     index: &mut Index,
@@ -930,12 +930,13 @@ pub fn ingest_raw_facts<T: Tokenizer>(
         };
         // Index registration is per distinct fact: a statement that
         // collapses onto an already-stored fact id (exact duplicate,
-        // or the same fact arriving in a later patch) must not count
-        // twice in the index, or patch removal could never balance
-        // the books (see `remove_patch`).
-        if store.get(id).is_none() {
-            index.add(&fact);
+        // or the same fact arriving in a later patch) replaces the
+        // old index entry cleanly so metadata updates (title/aliases/
+        // word hashes) stay in sync with the store without double counting.
+        if let Some(existing) = store.get(id).cloned() {
+            index.remove(&existing);
         }
+        index.add(&fact);
         store.insert(fact);
         for old_id in &old_ids {
             store.apply_supersession(id, *old_id);

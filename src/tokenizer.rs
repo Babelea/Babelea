@@ -88,12 +88,7 @@ impl Tokenizer for O200kTokenizer {
     /// sequence fails UTF-8 validation, fall back to decoding token
     /// by token and skipping the ones that fail on their own.
     fn decode(&self, tokens: &[TokenId]) -> String {
-        self.bpe.decode(tokens.to_vec()).unwrap_or_else(|_| {
-            tokens
-                .iter()
-                .filter_map(|&t| self.bpe.decode(vec![t]).ok())
-                .collect()
-        })
+        decode_bpe_lossy(&self.bpe, tokens.to_vec())
     }
 
     /// `<|endoftext|>` (199999). Collision is structurally impossible:
@@ -104,6 +99,40 @@ impl Tokenizer for O200kTokenizer {
     /// tokenized blocks around it cannot create boundary merges either.
     fn delimiter(&self) -> TokenId {
         O200K_DELIMITER
+    }
+}
+
+fn decode_bpe_lossy(bpe: &tiktoken_rs::CoreBPE, ranks: Vec<tiktoken_rs::Rank>) -> String {
+    match bpe.decode(ranks.clone()) {
+        Ok(text) => text,
+        Err(err) => {
+            if err
+                .to_string()
+                .starts_with("Unable to decode into a valid UTF-8")
+            {
+                let mut raw = Vec::with_capacity(ranks.len() * 2);
+                for bytes in bpe._decode_native_and_split(ranks) {
+                    raw.extend_from_slice(&bytes);
+                }
+                return String::from_utf8_lossy(&raw).into_owned();
+            }
+            let mut raw = Vec::with_capacity(ranks.len() * 2);
+            for t in ranks {
+                match bpe.decode(vec![t]) {
+                    Ok(s) => raw.extend_from_slice(s.as_bytes()),
+                    Err(e)
+                        if e.to_string()
+                            .starts_with("Unable to decode into a valid UTF-8") =>
+                    {
+                        for bytes in bpe._decode_native_and_split(vec![t]) {
+                            raw.extend_from_slice(&bytes);
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
+            String::from_utf8_lossy(&raw).into_owned()
+        }
     }
 }
 
@@ -206,7 +235,9 @@ impl PluggableBpeTokenizer {
                 .parse()
                 .map_err(|_| format!("line {}: invalid rank '{rank_str}'", lineno + 1))?;
             if rank >= max_rank {
-                max_rank = rank + 1;
+                max_rank = rank
+                    .checked_add(1)
+                    .ok_or_else(|| format!("line {}: rank overflow ({rank})", lineno + 1))?;
             }
             encoder.insert(bytes, rank);
         }
@@ -257,9 +288,7 @@ impl Tokenizer for PluggableBpeTokenizer {
 
     fn decode(&self, tokens: &[TokenId]) -> String {
         let ranks: Vec<tiktoken_rs::Rank> = tokens.iter().map(|&t| t as tiktoken_rs::Rank).collect();
-        self.bpe
-            .decode(ranks)
-            .unwrap_or_else(|_| format!("<decode-error:{}>", tokens.len()))
+        decode_bpe_lossy(&self.bpe, ranks)
     }
 
     fn delimiter(&self) -> TokenId {
@@ -269,17 +298,37 @@ impl Tokenizer for PluggableBpeTokenizer {
 
 fn decode_base64(input: &str) -> Option<Vec<u8>> {
     let mut vals = Vec::with_capacity(input.len());
+    let mut pad_count = 0usize;
     for b in input.bytes() {
         match b {
-            b'A'..=b'Z' => vals.push(b - b'A'),
-            b'a'..=b'z' => vals.push(b - b'a' + 26),
-            b'0'..=b'9' => vals.push(b - b'0' + 52),
-            b'+' => vals.push(62),
-            b'/' => vals.push(63),
-            b'=' => break,
             b' ' | b'\t' | b'\r' | b'\n' => continue,
-            _ => return None,
+            b'=' => {
+                pad_count += 1;
+                if pad_count > 2 {
+                    return None;
+                }
+            }
+            _ => {
+                if pad_count > 0 {
+                    // Non-padding character after '=' is invalid Base64.
+                    return None;
+                }
+                match b {
+                    b'A'..=b'Z' => vals.push(b - b'A'),
+                    b'a'..=b'z' => vals.push(b - b'a' + 26),
+                    b'0'..=b'9' => vals.push(b - b'0' + 52),
+                    b'+' => vals.push(62),
+                    b'/' => vals.push(63),
+                    _ => return None,
+                }
+            }
         }
+    }
+    if vals.len() % 4 == 1 {
+        return None;
+    }
+    if pad_count > 0 && (vals.len() + pad_count) % 4 != 0 {
+        return None;
     }
     let mut out = Vec::with_capacity(vals.len() * 3 / 4);
     let mut i = 0;

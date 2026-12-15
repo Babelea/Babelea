@@ -65,7 +65,7 @@ pub(crate) fn valid_ymd(y: i64, m: u32, d: u32) -> Option<Day> {
 
 /// Shift a day by whole months, clamping the day of month
 /// (e.g. Mar 31 - 1 month = Feb 28/29). Draft rule for 先月/来月.
-fn shift_months(base: Day, months: i64) -> Day {
+pub(crate) fn shift_months(base: Day, months: i64) -> Day {
     let (y, m, d) = civil_from_days(base);
     let total = y * 12 + (m as i64 - 1) + months;
     let ny = total.div_euclid(12);
@@ -76,7 +76,7 @@ fn shift_months(base: Day, months: i64) -> Day {
 
 /// Shift a day by whole years, clamping Feb 29 to Feb 28. Draft rule
 /// for 去年/来年.
-fn shift_years(base: Day, years: i64) -> Day {
+pub(crate) fn shift_years(base: Day, years: i64) -> Day {
     let (y, m, d) = civil_from_days(base);
     let ny = y + years;
     let nd = d.min(days_in_month(ny, m));
@@ -140,46 +140,61 @@ fn starts_with_at(text: &str, pos: usize, pat: &str) -> bool {
 /// Returns (day, end) on success.
 fn match_absolute_at(text: &str, pos: usize) -> Option<(Day, usize)> {
     let bytes = text.as_bytes();
+    let prev_is_alnum = pos > 0 && bytes[pos - 1].is_ascii_alphanumeric();
 
     // Numeric forms: YYYY-MM-DD, YYYY/MM/DD, YYYY年M月D日.
-    if let Some((year, p1)) = parse_uint(text, pos) {
-        if (1000..=9999).contains(&year) {
-            for sep in ["-", "/"] {
-                if starts_with_at(text, p1, sep) {
-                    if let Some((month, p2)) = parse_uint(text, p1 + 1) {
-                        if starts_with_at(text, p2, sep) {
-                            if let Some((day, p3)) = parse_uint(text, p2 + 1) {
-                                if let Some(d) = valid_ymd(year, month as u32, day as u32) {
-                                    return Some((d, p3));
+    if !prev_is_alnum {
+        if let Some((year, p1)) = parse_uint(text, pos) {
+            if (1000..=9999).contains(&year) {
+                for sep in ["-", "/"] {
+                    if starts_with_at(text, p1, sep) {
+                        if let Some((month, p2)) = parse_uint(text, p1 + 1) {
+                            if starts_with_at(text, p2, sep) {
+                                if let Some((day, p3)) = parse_uint(text, p2 + 1) {
+                                    // Do not tear ISO-8601 timestamps like `2026-12-09T10:30:00Z`.
+                                    let is_iso_timestamp = matches!(
+                                        bytes.get(p3),
+                                        Some(b'T' | b't')
+                                    ) && bytes
+                                        .get(p3 + 1)
+                                        .is_some_and(|b| b.is_ascii_digit());
+                                    let trailing_digit = bytes
+                                        .get(p3)
+                                        .is_some_and(|b| b.is_ascii_digit());
+                                    if !is_iso_timestamp && !trailing_digit {
+                                        if let Some(d) = valid_ymd(year, month as u32, day as u32) {
+                                            return Some((d, p3));
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-            // YYYY年M月D日
-            if starts_with_at(text, p1, "年") {
-                if let Some((month, p2)) = parse_uint(text, p1 + "年".len()) {
-                    if starts_with_at(text, p2, "月") {
-                        if let Some((day, p3)) = parse_uint(text, p2 + "月".len()) {
-                            if starts_with_at(text, p3, "日") {
-                                if let Some(d) = valid_ymd(year, month as u32, day as u32) {
-                                    return Some((d, p3 + "日".len()));
+                // YYYY年M月D日
+                if starts_with_at(text, p1, "年") {
+                    if let Some((month, p2)) = parse_uint(text, p1 + "年".len()) {
+                        if starts_with_at(text, p2, "月") {
+                            if let Some((day, p3)) = parse_uint(text, p2 + "月".len()) {
+                                if starts_with_at(text, p3, "日") {
+                                    if let Some(d) = valid_ymd(year, month as u32, day as u32) {
+                                        return Some((d, p3 + "日".len()));
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-            // Canonical form produced by normalize: "YYYY, Mon D".
-            if starts_with_at(text, p1, ", ") {
-                let rest = &text[p1 + 2..];
-                if let Some(sp) = rest.find(' ') {
-                    if let Some(month) = month_from_name(&rest[..sp]) {
-                        let day_pos = p1 + 2 + sp + 1;
-                        if let Some((day, p2)) = parse_uint(text, day_pos) {
-                            if let Some(d) = valid_ymd(year, month, day as u32) {
-                                return Some((d, p2));
+                // Canonical form produced by normalize: "YYYY, Mon D".
+                if starts_with_at(text, p1, ", ") {
+                    let rest = &text[p1 + 2..];
+                    if let Some(sp) = rest.find(' ') {
+                        if let Some(month) = month_from_name(&rest[..sp]) {
+                            let day_pos = p1 + 2 + sp + 1;
+                            if let Some((day, p2)) = parse_uint(text, day_pos) {
+                                if let Some(d) = valid_ymd(year, month, day as u32) {
+                                    return Some((d, p2));
+                                }
                             }
                         }
                     }
@@ -190,7 +205,7 @@ fn match_absolute_at(text: &str, pos: usize) -> Option<(Day, usize)> {
 
     // English month-name forms: "Dec 9, 2026", "December 9 2026",
     // "9 Dec 2026". The month word must start at `pos`.
-    {
+    if !prev_is_alnum {
         let rest = &text[pos..];
         let word_end = rest
             .find(|c: char| !c.is_ascii_alphabetic())
@@ -283,26 +298,31 @@ fn match_relative_at(text: &str, pos: usize, base: Day) -> Option<(Day, usize)> 
     // N日前 / N日後 (half- or full-width digits already normalized to
     // ASCII by the caller when going through normalize; parse_uint only
     // accepts ASCII, which is the draft rule).
-    if let Some((n, p1)) = parse_uint(text, pos) {
-        if starts_with_at(text, p1, "日前") {
-            return Some((base - n, p1 + "日前".len()));
-        }
-        if starts_with_at(text, p1, "日後") {
-            return Some((base + n, p1 + "日後".len()));
+    if pos == 0 || !text.as_bytes()[pos - 1].is_ascii_digit() {
+        if let Some((n, p1)) = parse_uint(text, pos) {
+            if starts_with_at(text, p1, "日前") {
+                return Some((base - n, p1 + "日前".len()));
+            }
+            if starts_with_at(text, p1, "日後") {
+                return Some((base + n, p1 + "日後".len()));
+            }
         }
     }
-    // English fixed expressions, case-insensitive, word-bounded.
-    let rest = text[pos..].to_ascii_lowercase();
-    for (pat, delta) in [("today", 0i64), ("yesterday", -1), ("tomorrow", 1)] {
-        if rest.starts_with(pat) {
-            let after = pos + pat.len();
-            let boundary_ok = text[after..]
-                .chars()
-                .next()
-                .map(|c| !c.is_ascii_alphabetic())
-                .unwrap_or(true);
-            if boundary_ok {
-                return Some((base + delta, after));
+    // English fixed expressions, case-insensitive, word-bounded on BOTH sides.
+    let leading_ok = pos == 0 || !text.as_bytes()[pos - 1].is_ascii_alphabetic();
+    if leading_ok {
+        let rest = text[pos..].to_ascii_lowercase();
+        for (pat, delta) in [("today", 0i64), ("yesterday", -1), ("tomorrow", 1)] {
+            if rest.starts_with(pat) {
+                let after = pos + pat.len();
+                let boundary_ok = text[after..]
+                    .chars()
+                    .next()
+                    .map(|c| !c.is_ascii_alphabetic())
+                    .unwrap_or(true);
+                if boundary_ok {
+                    return Some((base + delta, after));
+                }
             }
         }
     }

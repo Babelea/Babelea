@@ -831,8 +831,10 @@ mod tests {
             },
         ];
 
-        let mut start = BpackTuningProfile::default();
-        start.u4_min_query_coverage = 0.0;
+        let start = BpackTuningProfile {
+            u4_min_query_coverage: 0.0,
+            ..BpackTuningProfile::default()
+        };
         let rep = tune_bpack_profile(&bpack, &tok, &cases, 128, start, 2);
         assert!(rep.final_score >= rep.initial_score);
         assert_eq!(rep.final_score, 1.0);
