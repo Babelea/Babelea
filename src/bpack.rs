@@ -419,7 +419,7 @@ const BTOMB_MAGIC: [u8; 8] = *b"BTOMB\x00\x01\x00";
 
 impl Tombstone {
     pub fn new(num_facts: u32) -> Self {
-        let words = ((num_facts as usize) + 63) / 64;
+        let words = (num_facts as usize).div_ceil(64);
         Self {
             num_facts,
             bits: vec![0u64; words],
@@ -480,7 +480,7 @@ impl Tombstone {
         for &w in &self.bits {
             out.extend_from_slice(&w.to_le_bytes());
         }
-        std::fs::write(path, out)
+        write_atomic_bytes(path, &out)
     }
 
     pub fn load_from_path(path: &Path) -> io::Result<Self> {
@@ -515,7 +515,7 @@ impl Tombstone {
 }
 
 /// Backing buffer for `Bpack`: read-only POSIX `mmap` on Unix, or owned bytes.
-enum Backing {
+pub(crate) enum Backing {
     #[cfg(unix)]
     Mmap {
         ptr: *mut u8,
@@ -531,7 +531,7 @@ unsafe impl Send for Backing {}
 unsafe impl Sync for Backing {}
 
 impl Backing {
-    fn as_slice(&self) -> &[u8] {
+    pub(crate) fn as_slice(&self) -> &[u8] {
         match self {
             #[cfg(unix)]
             Backing::Mmap { ptr, len } => {
@@ -557,37 +557,80 @@ impl Drop for Backing {
         if let Backing::Mmap { ptr, len } = self {
             if *len > 0 {
                 extern "C" {
-                    fn munmap(addr: *mut u8, length: usize) -> i32;
+                    fn munmap(addr: *mut core::ffi::c_void, length: usize) -> core::ffi::c_int;
                 }
                 // Safety: ptr/len came directly from mmap.
                 unsafe {
-                    let _ = munmap(*ptr, *len);
+                    let _ = munmap(*ptr as *mut core::ffi::c_void, *len);
                 }
             }
         }
     }
 }
 
-#[cfg(unix)]
-fn mmap_readonly(path: &Path) -> io::Result<Backing> {
-    use std::os::unix::io::AsRawFd;
-    const PROT_READ: i32 = 1;
-    const MAP_PRIVATE: i32 = 2;
-    extern "C" {
-        fn mmap(
-            addr: *mut u8,
-            length: usize,
-            prot: i32,
-            flags: i32,
-            fd: i32,
-            offset: i64,
-        ) -> *mut u8;
+/// Atomically write `bytes` to `path` via a unique same-directory temp file,
+/// `sync_all()`, and `rename`, preserving existing `mmap`ped inodes (avoiding
+/// `SIGBUS` / torn reads in concurrent readers).
+pub(crate) fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
     }
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = std::path::PathBuf::from(format!(
+        "{}.tmp.{}.{}",
+        path.display(),
+        std::process::id(),
+        seq
+    ));
+    let write_res = (|| -> io::Result<()> {
+        let mut f = File::create(&tmp_path)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Truncate a UTF-8 string to at most `max_bytes` bytes without splitting a scalar value.
+#[inline]
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &[u8] {
+    if s.len() <= max_bytes {
+        return s.as_bytes();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s.as_bytes()[..end]
+}
+
+#[cfg(unix)]
+pub(crate) fn mmap_readonly(path: &Path) -> io::Result<Backing> {
+    use core::ffi::{c_int, c_void};
+    use std::os::unix::io::AsRawFd;
+    const PROT_READ: c_int = 1;
+    const MAP_PRIVATE: c_int = 2;
 
     let file = File::open(path)?;
     let raw_len = file.metadata()?.len();
     let len = usize::try_from(raw_len).map_err(|_| {
-        io::Error::new(io::ErrorKind::InvalidData, ".bpack file too large for address space")
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            ".bpack file too large for address space",
+        )
     })?;
     if len == 0 {
         return Err(io::Error::new(
@@ -595,24 +638,116 @@ fn mmap_readonly(path: &Path) -> io::Result<Backing> {
             "empty .bpack file",
         ));
     }
-    // Safety: valid fd, PROT_READ | MAP_PRIVATE, offset 0.
-    let ptr =
-        unsafe { mmap(std::ptr::null_mut(), len, PROT_READ, MAP_PRIVATE, file.as_raw_fd(), 0) };
+
+    // Use the exact target ABI `off_t` width for `mmap` (avoiding 32-bit Unix
+    // `mmap` vs `mmap64` stack ABI mismatches).
+    #[cfg(all(
+        target_pointer_width = "32",
+        any(target_os = "linux", target_os = "android")
+    ))]
+    let ptr: *mut u8 = {
+        extern "C" {
+            fn mmap64(
+                addr: *mut c_void,
+                length: usize,
+                prot: c_int,
+                flags: c_int,
+                fd: c_int,
+                offset: i64,
+            ) -> *mut c_void;
+        }
+        unsafe {
+            mmap64(
+                std::ptr::null_mut(),
+                len,
+                PROT_READ,
+                MAP_PRIVATE,
+                file.as_raw_fd(),
+                0,
+            ) as *mut u8
+        }
+    };
+
+    #[cfg(all(
+        target_pointer_width = "32",
+        not(any(target_os = "linux", target_os = "android"))
+    ))]
+    let ptr: *mut u8 = {
+        extern "C" {
+            fn mmap(
+                addr: *mut c_void,
+                length: usize,
+                prot: c_int,
+                flags: c_int,
+                fd: c_int,
+                offset: isize,
+            ) -> *mut c_void;
+        }
+        unsafe {
+            mmap(
+                std::ptr::null_mut(),
+                len,
+                PROT_READ,
+                MAP_PRIVATE,
+                file.as_raw_fd(),
+                0,
+            ) as *mut u8
+        }
+    };
+
+    #[cfg(not(target_pointer_width = "32"))]
+    let ptr: *mut u8 = {
+        extern "C" {
+            fn mmap(
+                addr: *mut c_void,
+                length: usize,
+                prot: c_int,
+                flags: c_int,
+                fd: c_int,
+                offset: i64,
+            ) -> *mut c_void;
+        }
+        unsafe {
+            mmap(
+                std::ptr::null_mut(),
+                len,
+                PROT_READ,
+                MAP_PRIVATE,
+                file.as_raw_fd(),
+                0,
+            ) as *mut u8
+        }
+    };
+
     if ptr == (!0usize as *mut u8) {
         return Err(io::Error::last_os_error());
     }
-    // Advise random access (MADV_RANDOM = 1 on Linux/macOS) for Block-Max WAND jumps.
-    extern "C" {
-        fn madvise(addr: *mut u8, length: usize, advice: i32) -> i32;
+
+    // Advise random access (MADV_RANDOM = 1 on Linux/macOS/BSD) for Block-Max WAND jumps.
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        extern "C" {
+            fn madvise(addr: *mut c_void, length: usize, advice: c_int) -> c_int;
+        }
+        unsafe {
+            let _ = madvise(ptr as *mut c_void, len, 1);
+        }
     }
-    unsafe {
-        let _ = madvise(ptr, len, 1);
-    }
+
     Ok(Backing::Mmap { ptr, len })
 }
 
 #[cfg(not(unix))]
-fn mmap_readonly(path: &Path) -> io::Result<Backing> {
+pub(crate) fn mmap_readonly(path: &Path) -> io::Result<Backing> {
     Ok(Backing::Owned(std::fs::read(path)?))
 }
 
@@ -1035,7 +1170,7 @@ fn build_block_max_channel_v2(
         let surprisal = (n / df as f64).log2() as f32;
         let start_off = post_bytes.len() as u64;
         let mut global_max: f32 = 0.0;
-        let num_blocks = ((docs.len() + BLOCK_SIZE - 1) / BLOCK_SIZE) as u32;
+        let num_blocks = docs.len().div_ceil(BLOCK_SIZE) as u32;
 
         skip_buf.clear();
         skip_buf.reserve((num_blocks as usize) * 12);
@@ -1411,10 +1546,9 @@ fn compile_to_bytes_with_version<T: Tokenizer>(
 
         let (title_off, title_len) = if let Some(ref t) = f.source.title {
             let off = string_pool.len().min(u32::MAX as usize) as u32;
-            let bytes = t.as_bytes();
-            let len = bytes.len().min(u16::MAX as usize);
-            string_pool.extend_from_slice(&bytes[..len]);
-            (off, len as u16)
+            let bytes = truncate_utf8_bytes(t, u16::MAX as usize);
+            string_pool.extend_from_slice(bytes);
+            (off, bytes.len() as u16)
         } else {
             (0, 0)
         };
@@ -1615,6 +1749,9 @@ fn compile_to_bytes_with_version<T: Tokenizer>(
     // 6. Build RelationGraph CSR (sorted by src_entity_hash ascending for O(log E) range lookup).
     let mut rel_edges: Vec<CompactRelationEdge> = Vec::new();
     for (idx, f) in facts.iter().enumerate() {
+        if f.superseded_by.is_some() {
+            continue;
+        }
         if let Some(ref rel) = f.relation {
             let src_h = fnv1a(rel.subject.to_lowercase().as_bytes());
             let dst_h = fnv1a(rel.object.to_lowercase().as_bytes());
@@ -1652,11 +1789,10 @@ fn compile_to_bytes_with_version<T: Tokenizer>(
     let mut facet_table = Vec::new();
     facet_table.extend_from_slice(&(facet_table_entries.len() as u32).to_le_bytes());
     for (bit, name) in &facet_table_entries {
-        let nb = name.as_bytes();
-        let nlen = nb.len().min(u16::MAX as usize);
+        let nb = truncate_utf8_bytes(name, u16::MAX as usize);
         facet_table.push(*bit);
-        facet_table.extend_from_slice(&(nlen as u16).to_le_bytes());
-        facet_table.extend_from_slice(&nb[..nlen]);
+        facet_table.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+        facet_table.extend_from_slice(nb);
     }
 
     // 8. Assemble file with 64-byte section alignment.
@@ -1751,7 +1887,7 @@ fn compile_to_bytes_with_version<T: Tokenizer>(
     out
 }
 
-/// Write a compiled `.bpack` v2 file directly to disk.
+/// Write a compiled `.bpack` v2 file atomically to disk.
 pub fn write_bpack<T: Tokenizer>(
     path: &Path,
     store: &Store,
@@ -1760,12 +1896,11 @@ pub fn write_bpack<T: Tokenizer>(
     opts: &BuildOptions,
 ) -> io::Result<usize> {
     let bytes = compile_to_bytes(store, index, tokenizer, opts);
-    let mut f = File::create(path)?;
-    f.write_all(&bytes)?;
+    write_atomic_bytes(path, &bytes)?;
     Ok(bytes.len())
 }
 
-/// Write a legacy `.bpack` v1 file directly to disk (for backward-compatibility tests).
+/// Write a legacy `.bpack` v1 file atomically to disk (for backward-compatibility tests).
 pub fn write_bpack_v1<T: Tokenizer>(
     path: &Path,
     store: &Store,
@@ -1774,8 +1909,7 @@ pub fn write_bpack_v1<T: Tokenizer>(
     opts: &BuildOptions,
 ) -> io::Result<usize> {
     let bytes = compile_to_bytes_v1(store, index, tokenizer, opts);
-    let mut f = File::create(path)?;
-    f.write_all(&bytes)?;
+    write_atomic_bytes(path, &bytes)?;
     Ok(bytes.len())
 }
 
@@ -1851,7 +1985,7 @@ impl Bpack {
             let len = usize::try_from(raw_len).map_err(|_| {
                 io::Error::new(io::ErrorKind::InvalidData, format!("section {tag} length overflow"))
             })?;
-            if off.checked_add(len).map_or(true, |end| end > buf.len()) {
+            if off.checked_add(len).is_none_or(|end| end > buf.len()) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!("section {tag} out of bounds"),
@@ -1874,7 +2008,7 @@ impl Bpack {
                     let bit = sec[pos];
                     let nlen = read_u16_le(sec, pos + 1) as usize;
                     pos += 3;
-                    if pos.checked_add(nlen).map_or(true, |e| e > sec.len()) {
+                    if pos.checked_add(nlen).is_none_or(|e| e > sec.len()) {
                         break;
                     }
                     if let Ok(s) = std::str::from_utf8(&sec[pos..pos + nlen]) {
@@ -2020,7 +2154,7 @@ impl Bpack {
         let Some(kata_len) = usize::try_from(read_u64_le(sec, 0)).ok() else {
             return false;
         };
-        if kata_len < 4 || 16usize.checked_add(kata_len).map_or(true, |e| e > sec.len()) {
+        if kata_len < 4 || 16usize.checked_add(kata_len).is_none_or(|e| e > sec.len()) {
             return false;
         }
         read_u32_le(sec, 16) > 0
@@ -2312,7 +2446,7 @@ impl Bpack {
             return out;
         }
         let mut pos = abs_start;
-        while pos.checked_add(3).map_or(false, |e| e <= abs_end) {
+        while pos.checked_add(3).is_some_and(|e| e <= abs_end) {
             let kind = sec[pos];
             let seq_len = read_u16_le(sec, pos + 1) as usize;
             pos += 3;
@@ -2422,14 +2556,17 @@ impl Bpack {
             if k != key {
                 break;
             }
-            out.push(CompactRelationEdge {
-                src_entity_hash: k,
-                dst_entity_hash: read_u64_le(sec, off + 8),
-                fact_dense_id: read_u32_le(sec, off + 16),
-                rel_kind: sec[off + 20],
-                direction: sec[off + 21],
-                pad: 0,
-            });
+            let d = read_u32_le(sec, off + 16);
+            if self.fact_meta_v2(d).is_some_and(|m| !m.is_superseded()) {
+                out.push(CompactRelationEdge {
+                    src_entity_hash: k,
+                    dst_entity_hash: read_u64_le(sec, off + 8),
+                    fact_dense_id: d,
+                    rel_kind: sec[off + 20],
+                    direction: sec[off + 21],
+                    pad: 0,
+                });
+            }
             idx += 1;
         }
         out
@@ -2451,7 +2588,7 @@ impl Bpack {
         false
     }
 
-    /// Collects sorted unique non-dead, non-derived relation premise `dense_id`s within `max_hops`
+    /// Collects sorted unique non-dead, non-superseded, non-derived relation premise `dense_id`s within `max_hops`
     /// of `seed_hashes` across `TAG_RELATION_CSR` (localized relation closure without full-pack decode).
     pub fn collect_relation_neighborhood_dense_ids(
         &self,
@@ -2475,7 +2612,10 @@ impl Bpack {
             for eh in frontier {
                 for edge in self.relation_edges_by_hash(eh) {
                     let d = edge.fact_dense_id;
-                    if tombstone.is_some_and(|t| t.is_dead(d)) || self.is_fact_derived(d) {
+                    if tombstone.is_some_and(|t| t.is_dead(d))
+                        || self.is_fact_derived(d)
+                        || self.fact_meta_v2(d).is_none_or(|m| m.is_superseded())
+                    {
                         continue;
                     }
                     dense_ids.push(d);
@@ -2491,14 +2631,17 @@ impl Bpack {
         dense_ids
     }
 
-    /// Collects all surviving non-derived relation premise `dense_id`s referenced in `TAG_RELATION_CSR`.
+    /// Collects all surviving non-superseded, non-derived relation premise `dense_id`s referenced in `TAG_RELATION_CSR`.
     pub fn all_live_relation_premise_dense_ids(&self, tombstone: Option<&Tombstone>) -> Vec<u32> {
         let sec = self.section_slice(TAG_RELATION_CSR);
         let n = sec.len() / 24;
         let mut out = Vec::new();
         for idx in 0..n {
             let d = read_u32_le(sec, idx * 24 + 16);
-            if tombstone.is_some_and(|t| t.is_dead(d)) || self.is_fact_derived(d) {
+            if tombstone.is_some_and(|t| t.is_dead(d))
+                || self.is_fact_derived(d)
+                || self.fact_meta_v2(d).is_none_or(|m| m.is_superseded())
+            {
                 continue;
             }
             out.push(d);
@@ -2794,7 +2937,8 @@ impl Bpack {
             return (Vec::new(), stats);
         }
 
-        let mut heap: BinaryHeap<HeapHit> = BinaryHeap::with_capacity(top_k + 1);
+        let mut heap: BinaryHeap<HeapHit> =
+            BinaryHeap::with_capacity(top_k.min(self.header.num_facts as usize).saturating_add(1));
         let mut theta: f64 = 0.0;
 
         loop {
@@ -2871,11 +3015,11 @@ impl Bpack {
                     }
                 }
 
-                let dead = tombstone.map_or(false, |t| t.is_dead(pivot_doc));
+                let dead = tombstone.is_some_and(|t| t.is_dead(pivot_doc));
                 if !dead {
                     if let Some(meta) = self.fact_meta_v2(pivot_doc) {
                         let facet_ok = facet_filter
-                            .map_or(true, |mask| (meta.facet_mask & mask) != 0);
+                            .is_none_or(|mask| (meta.facet_mask & mask) != 0);
                         if !meta.is_superseded() && facet_ok {
                             stats.docs_scored += 1;
                             let final_score = base_score * kind_weight(meta.kind());
@@ -3189,6 +3333,7 @@ impl<'a> BlockCursor<'a> {
             return;
         }
         self.block_docs.clear();
+        self.in_block_pos = 0;
         if self.separated_skip {
             let Some((p_start, p_end)) = self.v2_payload_bounds(self.block_idx) else {
                 self.exhausted = true;
@@ -3209,14 +3354,22 @@ impl<'a> BlockCursor<'a> {
                 let Some(delta) = read_varint(payload, &mut pos) else {
                     break;
                 };
-                let doc = if i == 0 { delta } else { prev + delta };
+                let doc = if i == 0 {
+                    delta
+                } else {
+                    let Some(next_doc) = prev.checked_add(delta) else {
+                        self.exhausted = true;
+                        break;
+                    };
+                    next_doc
+                };
                 self.block_docs.push(doc);
                 prev = doc;
                 i += 1;
             }
         } else {
             let off = self.block_offset;
-            if off + 12 > self.data.len() {
+            if off.checked_add(12).is_none_or(|e| e > self.data.len()) {
                 self.exhausted = true;
                 return;
             }
@@ -3235,13 +3388,22 @@ impl<'a> BlockCursor<'a> {
             let mut prev = 0u32;
             for i in 0..count {
                 if let Some(delta) = read_varint(payload, &mut pos) {
-                    let doc = if i == 0 { delta } else { prev + delta };
+                    let doc = if i == 0 {
+                        delta
+                    } else {
+                        let Some(next_doc) = prev.checked_add(delta) else {
+                            self.exhausted = true;
+                            break;
+                        };
+                        next_doc
+                    };
                     self.block_docs.push(doc);
                     prev = doc;
+                } else {
+                    break;
                 }
             }
         }
-        self.in_block_pos = 0;
         self.decoded_block_idx = Some(self.block_idx);
         if self.block_docs.is_empty() {
             self.exhausted = true;
@@ -3334,6 +3496,10 @@ impl<'a> BlockCursor<'a> {
             stats.blocks_decoded += 1;
             self.decode_current_block();
         }
+        if self.exhausted || self.in_block_pos >= self.block_docs.len() {
+            self.exhausted = true;
+            return;
+        }
         let slice = &self.block_docs[self.in_block_pos..];
         match slice.binary_search(&target_doc) {
             Ok(rel) => self.in_block_pos += rel,
@@ -3358,6 +3524,7 @@ struct FactMergeHead {
     shard_idx: usize,
     dense_id: u32,
     meta: FactMetaV2,
+    is_live: bool,
 }
 
 impl PartialEq for FactMergeHead {
@@ -3383,25 +3550,20 @@ impl Ord for FactMergeHead {
     }
 }
 
-fn next_live_shard_fact(
+fn next_shard_fact(
     pack: &Bpack,
     tomb: Option<&Tombstone>,
     mut start_dense: u32,
-) -> Option<(u32, FactMetaV2)> {
+) -> Option<(u32, FactMetaV2, bool)> {
     let n = pack.num_facts();
     while start_dense < n {
         let d = start_dense;
         start_dense += 1;
-        if tomb.is_some_and(|t| t.is_dead(d)) {
-            continue;
-        }
         let Some(meta) = pack.fact_meta_v2(d) else {
             continue;
         };
-        if meta.is_superseded() {
-            continue;
-        }
-        return Some((d, meta));
+        let is_live = !tomb.is_some_and(|t| t.is_dead(d)) && !meta.is_superseded();
+        return Some((d, meta, is_live));
     }
     None
 }
@@ -3518,7 +3680,7 @@ impl<'a> ShardDictIter<'a> {
         } else {
             let mut off = 0usize;
             for _ in 0..num_blocks {
-                if off.checked_add(12).map_or(true, |e| e > data.len()) {
+                if off.checked_add(12).is_none_or(|e| e > data.len()) {
                     break;
                 }
                 let count = read_u16_le(data, off + 8) as usize;
@@ -3608,7 +3770,7 @@ fn merge_posting_channel_streaming(
         let surprisal = (n / df as f64).log2() as f32;
         let start_off = post_bytes.len() as u64;
         let mut global_max: f32 = 0.0;
-        let num_blocks = ((merged_docs.len() + BLOCK_SIZE - 1) / BLOCK_SIZE) as u32;
+        let num_blocks = merged_docs.len().div_ceil(BLOCK_SIZE) as u32;
 
         skip_buf.clear();
         skip_buf.reserve((num_blocks as usize) * 12);
@@ -3695,9 +3857,11 @@ fn remap_phonetic_subtable_into(
     }
 }
 
+type V1DecodeFn<'a> = &'a dyn Fn(&[TokenId]) -> String;
+
 fn merge_bpacks_core(
     inputs: &[(&Bpack, Option<&Tombstone>)],
-    v1_decode_fn: Option<&dyn Fn(&[TokenId]) -> String>,
+    v1_decode_fn: Option<V1DecodeFn<'_>>,
     opts: &BuildOptions,
 ) -> io::Result<Vec<u8>> {
     if inputs.is_empty() {
@@ -3707,40 +3871,67 @@ fn merge_bpacks_core(
         ));
     }
 
-    let mut tokenizer_hash = inputs[0].0.header().tokenizer_hash;
+    let mut non_empty_tok_hash: Option<u64> = None;
     for &(pack, _) in inputs {
         if pack.num_facts() > 0 {
-            if tokenizer_hash == 0 {
-                tokenizer_hash = pack.header().tokenizer_hash;
-            } else if pack.header().tokenizer_hash != tokenizer_hash {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "cannot merge .bpack shards compiled with different tokenizers",
-                ));
+            let h = pack.header().tokenizer_hash;
+            match non_empty_tok_hash {
+                None => non_empty_tok_hash = Some(h),
+                Some(prev) if prev != h => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "cannot merge .bpack shards compiled with different tokenizers",
+                    ));
+                }
+                _ => {}
             }
         }
     }
+    let tokenizer_hash = non_empty_tok_hash.unwrap_or_else(|| inputs[0].0.header().tokenizer_hash);
 
     // 1. Build unified FacetTable & per-shard O(1) `(new_source_pack_id, new_facet_mask)` lookup.
+    // Explicit `opts.pack_facets` bits are honored; auto-assigned packs receive deterministic
+    // non-colliding `(idx % 64)` bits across the merged sorted pack list rather than reusing
+    // each shard's local `bit = 0`.
     let mut pack_to_bit: HashMap<String, u8> = opts.pack_facets.clone();
     let mut all_pack_names: Vec<String> = opts.pack_facets.keys().cloned().collect();
     for &(pack, _) in inputs {
-        for &(bit, ref name) in pack.facet_names() {
-            pack_to_bit.entry(name.clone()).or_insert(bit);
+        for &(_bit, ref name) in pack.facet_names() {
             all_pack_names.push(name.clone());
         }
     }
     all_pack_names.sort();
     all_pack_names.dedup();
 
+    let mut used_bits: u64 = 0;
+    for &b in pack_to_bit.values() {
+        used_bits |= 1u64 << (b & 63);
+    }
+    let mut next_free_bit = 0usize;
+
     let mut pack_to_new_id: HashMap<String, u32> = HashMap::with_capacity(all_pack_names.len());
     let mut facet_table_entries: Vec<(u8, String)> = Vec::with_capacity(all_pack_names.len());
     for (idx, name) in all_pack_names.iter().enumerate() {
-        let bit = pack_to_bit
-            .get(name)
-            .copied()
-            .unwrap_or((idx % 64) as u8);
-        pack_to_bit.insert(name.clone(), bit);
+        let bit = if let Some(&explicit) = pack_to_bit.get(name) {
+            explicit
+        } else {
+            let mut assigned = (next_free_bit % 64) as u8;
+            if used_bits != u64::MAX {
+                for _ in 0..64 {
+                    let cand = (next_free_bit % 64) as u8;
+                    next_free_bit += 1;
+                    if (used_bits & (1u64 << cand)) == 0 {
+                        assigned = cand;
+                        used_bits |= 1u64 << cand;
+                        break;
+                    }
+                }
+            } else {
+                next_free_bit += 1;
+            }
+            pack_to_bit.insert(name.clone(), assigned);
+            assigned
+        };
         pack_to_new_id.insert(name.clone(), idx as u32);
         facet_table_entries.push((bit, name.clone()));
     }
@@ -3779,18 +3970,21 @@ fn merge_bpacks_core(
     }
 
     // 3. Pass 1: K-way merge over sorted `FactMeta` streams (0 BPE decodes on .bpack v2 shards).
+    // Include tombstoned/superseded entries in the heap so a newer shard's tombstone or
+    // supersession properly shadows older shards with the same `fact_id_hash`.
     let mut remap: Vec<Vec<u32>> = inputs
         .iter()
         .map(|(p, _)| vec![u32::MAX; p.num_facts() as usize])
         .collect();
     let mut heap: BinaryHeap<FactMergeHead> = BinaryHeap::with_capacity(inputs.len());
     for (s, &(pack, tomb)) in inputs.iter().enumerate() {
-        if let Some((d, meta)) = next_live_shard_fact(pack, tomb, 0) {
+        if let Some((d, meta, is_live)) = next_shard_fact(pack, tomb, 0) {
             heap.push(FactMergeHead {
                 fact_id_hash: meta.fact_id_hash,
                 shard_idx: s,
                 dense_id: d,
                 meta,
+                is_live,
             });
         }
     }
@@ -3808,14 +4002,15 @@ fn merge_bpacks_core(
     let mut next_new_dense: u32 = 0;
 
     while let Some(winner) = heap.pop() {
-        if let Some((nd, nmeta)) =
-            next_live_shard_fact(inputs[winner.shard_idx].0, inputs[winner.shard_idx].1, winner.dense_id + 1)
+        if let Some((nd, nmeta, nlive)) =
+            next_shard_fact(inputs[winner.shard_idx].0, inputs[winner.shard_idx].1, winner.dense_id + 1)
         {
             heap.push(FactMergeHead {
                 fact_id_hash: nmeta.fact_id_hash,
                 shard_idx: winner.shard_idx,
                 dense_id: nd,
                 meta: nmeta,
+                is_live: nlive,
             });
         }
         // Discard older shard duplicates with the exact same `fact_id_hash`.
@@ -3824,16 +4019,22 @@ fn merge_bpacks_core(
                 break;
             }
             heap.pop();
-            if let Some((nd, nmeta)) =
-                next_live_shard_fact(inputs[dup.shard_idx].0, inputs[dup.shard_idx].1, dup.dense_id + 1)
+            if let Some((nd, nmeta, nlive)) =
+                next_shard_fact(inputs[dup.shard_idx].0, inputs[dup.shard_idx].1, dup.dense_id + 1)
             {
                 heap.push(FactMergeHead {
                     fact_id_hash: nmeta.fact_id_hash,
                     shard_idx: dup.shard_idx,
                     dense_id: nd,
                     meta: nmeta,
+                    is_live: nlive,
                 });
             }
+        }
+        // If the newest version of this `fact_id_hash` is tombstoned or superseded, drop it
+        // (and all shadowed older copies already popped above).
+        if !winner.is_live {
+            continue;
         }
 
         let new_dense_id = next_new_dense;
@@ -3849,27 +4050,51 @@ fn merge_bpacks_core(
         // Direct binary copy of TokenArena slice (zero BPE decode).
         let block_off64 = token_word_offset.min(U48_MAX);
         let count = wm.block_len as usize;
+        let mut written_tokens = 0u64;
         if count > 0 {
             let src_arena = src_pack.raw_token_arena_slice();
             let src_off = usize::try_from(wm.block_offset()).unwrap_or(usize::MAX);
             if src_pack.is_u24_arena() && use_u24 {
-                if let Some(b_start) = src_off.checked_mul(3) {
-                    if let Some(b_end) = count.checked_mul(3).and_then(|n| b_start.checked_add(n)) {
-                        if b_end <= src_arena.len() {
-                            token_arena.extend_from_slice(&src_arena[b_start..b_end]);
-                        }
+                let b_start = src_off.checked_mul(3);
+                let b_end = b_start.and_then(|bs| count.checked_mul(3).and_then(|n| bs.checked_add(n)));
+                if let (Some(bs), Some(be)) = (b_start, b_end) {
+                    if be <= src_arena.len() {
+                        token_arena.extend_from_slice(&src_arena[bs..be]);
+                        written_tokens = count as u64;
+                    } else {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "corrupted u24 TokenArena slice in input .bpack",
+                        ));
                     }
+                } else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "u24 TokenArena offset overflow in input .bpack",
+                    ));
                 }
             } else if !src_pack.is_u24_arena() && !use_u24 {
-                if let Some(b_start) = src_off.checked_mul(4) {
-                    if let Some(b_end) = count.checked_mul(4).and_then(|n| b_start.checked_add(n)) {
-                        if b_end <= src_arena.len() {
-                            token_arena.extend_from_slice(&src_arena[b_start..b_end]);
-                        }
+                let b_start = src_off.checked_mul(4);
+                let b_end = b_start.and_then(|bs| count.checked_mul(4).and_then(|n| bs.checked_add(n)));
+                if let (Some(bs), Some(be)) = (b_start, b_end) {
+                    if be <= src_arena.len() {
+                        token_arena.extend_from_slice(&src_arena[bs..be]);
+                        written_tokens = count as u64;
+                    } else {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "corrupted u32 TokenArena slice in input .bpack",
+                        ));
                     }
+                } else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "u32 TokenArena offset overflow in input .bpack",
+                    ));
                 }
             } else {
                 src_pack.fact_tokens_into(winner.dense_id, &mut tok_scratch);
+                written_tokens = tok_scratch.len() as u64;
                 if use_u24 {
                     for &tok in &tok_scratch {
                         let le = tok.to_le_bytes();
@@ -3884,7 +4109,7 @@ fn merge_bpacks_core(
                 }
             }
         }
-        token_word_offset = token_word_offset.saturating_add(wm.block_len as u64);
+        token_word_offset = token_word_offset.saturating_add(written_tokens);
 
         // Direct binary copy of StringPool title bytes.
         let raw_title = src_pack.raw_title_bytes(&wm);
@@ -3910,12 +4135,13 @@ fn merge_bpacks_core(
             .copied()
             .unwrap_or((0, wm.facet_mask));
 
-        // Preserve 40-bit content Bloom directly on v2 shards; upgrade v1 shards cleanly.
+        // Preserve 40-bit content Bloom directly on v2 shards; upgrade v1 shards cleanly
+        // (including entity/predicate alias token sequences so Bloom stays zero-false-negative).
         let content_bloom40 = if src_pack.has_content_bloom() {
             wm.content_bloom40()
         } else if let Some(dec) = v1_decode_fn {
             src_pack.fact_tokens_into(winner.dense_id, &mut tok_scratch);
-            if tok_scratch.is_empty() {
+            let mut bloom = if tok_scratch.is_empty() {
                 0
             } else {
                 let decoded = dec(&tok_scratch);
@@ -3927,7 +4153,14 @@ fn merge_bpacks_core(
                     }
                 }
                 crate::reasoning::compute_fact_content_bloom40(&decoded)
+            };
+            for (_, seq) in src_pack.fact_alias_token_seqs(winner.dense_id) {
+                if !seq.is_empty() {
+                    let alias_txt = dec(&seq);
+                    bloom |= crate::reasoning::compute_fact_content_bloom40(&alias_txt);
+                }
             }
+            bloom
         } else {
             (1u64 << 40) - 1
         };
@@ -3938,7 +4171,7 @@ fn merge_bpacks_core(
             facet_mask: new_facet_mask,
             block_off_lo: (block_off64 & 0xffff_ffff) as u32,
             block_off_hi: ((block_off64 >> 32) & 0xffff) as u16,
-            block_len: wm.block_len,
+            block_len: written_tokens.min(u16::MAX as u64) as u16,
             kind_flags: wm.kind_flags & !FLAG_SUPERSEDED,
             title_len,
             source_pack_id: new_source_pack_id,
@@ -4087,11 +4320,10 @@ fn merge_bpacks_core(
     let mut facet_table = Vec::new();
     facet_table.extend_from_slice(&(facet_table_entries.len() as u32).to_le_bytes());
     for (bit, name) in &facet_table_entries {
-        let nb = name.as_bytes();
-        let nlen = nb.len().min(u16::MAX as usize);
+        let nb = truncate_utf8_bytes(name, u16::MAX as usize);
         facet_table.push(*bit);
-        facet_table.extend_from_slice(&(nlen as u16).to_le_bytes());
-        facet_table.extend_from_slice(&nb[..nlen]);
+        facet_table.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+        facet_table.extend_from_slice(nb);
     }
 
     let sections_data: Vec<(u32, Vec<u8>)> = vec![
@@ -4175,15 +4407,14 @@ pub fn merge_bpacks_to_bytes(
     merge_bpacks_core(inputs, None, opts)
 }
 
-/// Zero-retokenize K-way binary merge of `inputs` written directly to `out_path` (no `Tokenizer` required).
+/// Zero-retokenize K-way binary merge of `inputs` written atomically to `out_path` (no `Tokenizer` required).
 pub fn merge_bpacks(
     inputs: &[(&Bpack, Option<&Tombstone>)],
     out_path: &Path,
     opts: &BuildOptions,
 ) -> io::Result<usize> {
     let bytes = merge_bpacks_core(inputs, None, opts)?;
-    let mut f = File::create(out_path)?;
-    f.write_all(&bytes)?;
+    write_atomic_bytes(out_path, &bytes)?;
     Ok(bytes.len())
 }
 
@@ -4204,7 +4435,7 @@ pub fn merge_bpacks_to_bytes_with_tokenizer<T: Tokenizer>(
     }
 }
 
-/// Zero-retokenize K-way binary merge written directly to `out_path` (`.bpack` v2 shards incur
+/// Zero-retokenize K-way binary merge written atomically to `out_path` (`.bpack` v2 shards incur
 /// zero `tokenizer.decode` calls).
 pub fn merge_bpacks_with_tokenizer<T: Tokenizer>(
     inputs: &[(&Bpack, Option<&Tombstone>)],
@@ -4213,8 +4444,7 @@ pub fn merge_bpacks_with_tokenizer<T: Tokenizer>(
     opts: &BuildOptions,
 ) -> io::Result<usize> {
     let bytes = merge_bpacks_to_bytes_with_tokenizer(inputs, tokenizer, opts)?;
-    let mut f = File::create(out_path)?;
-    f.write_all(&bytes)?;
+    write_atomic_bytes(out_path, &bytes)?;
     Ok(bytes.len())
 }
 
@@ -4356,7 +4586,8 @@ pub fn search_multi_shard_block_max_wand(
         }
     }
 
-    let mut heap: BinaryHeap<MultiHeapHit> = BinaryHeap::with_capacity(top_k + 1);
+    let mut heap: BinaryHeap<MultiHeapHit> =
+        BinaryHeap::with_capacity(top_k.min(global_doc_count as usize).saturating_add(1));
     let mut theta: f64 = 0.0;
     let mut seen_fact_ids: std::collections::HashSet<FactId> = std::collections::HashSet::new();
 
@@ -4490,11 +4721,11 @@ pub fn search_multi_shard_block_max_wand(
                     }
                 }
 
-                let dead = tombstone.map_or(false, |t| t.is_dead(pivot_doc));
+                let dead = tombstone.is_some_and(|t| t.is_dead(pivot_doc));
                 if !dead {
                     if let Some(meta) = pack.fact_meta_v2(pivot_doc) {
                         let facet_ok = facet_filter
-                            .map_or(true, |mask| (meta.facet_mask & mask) != 0);
+                            .is_none_or(|mask| (meta.facet_mask & mask) != 0);
                         if !meta.is_superseded()
                             && facet_ok
                             && seen_fact_ids.insert(meta.fact_id_hash)
@@ -4627,25 +4858,27 @@ pub fn merge_bpacks_partitioned_with_tokenizer<T: Tokenizer>(
     // then slice into `<= cap` partition tombstones and emit each partition via `merge_bpacks_to_bytes_with_tokenizer`.
     let mut heap: BinaryHeap<FactMergeHead> = BinaryHeap::with_capacity(inputs.len());
     for (s, &(pack, tomb)) in inputs.iter().enumerate() {
-        if let Some((d, meta)) = next_live_shard_fact(pack, tomb, 0) {
+        if let Some((d, meta, is_live)) = next_shard_fact(pack, tomb, 0) {
             heap.push(FactMergeHead {
                 fact_id_hash: meta.fact_id_hash,
                 shard_idx: s,
                 dense_id: d,
                 meta,
+                is_live,
             });
         }
     }
     let mut winners: Vec<(usize, u32)> = Vec::new();
     while let Some(w) = heap.pop() {
-        if let Some((nd, nm)) =
-            next_live_shard_fact(inputs[w.shard_idx].0, inputs[w.shard_idx].1, w.dense_id + 1)
+        if let Some((nd, nm, nlive)) =
+            next_shard_fact(inputs[w.shard_idx].0, inputs[w.shard_idx].1, w.dense_id + 1)
         {
             heap.push(FactMergeHead {
                 fact_id_hash: nm.fact_id_hash,
                 shard_idx: w.shard_idx,
                 dense_id: nd,
                 meta: nm,
+                is_live: nlive,
             });
         }
         while let Some(dup) = heap.peek().copied() {
@@ -4653,7 +4886,7 @@ pub fn merge_bpacks_partitioned_with_tokenizer<T: Tokenizer>(
                 break;
             }
             heap.pop();
-            if let Some((nd, nm)) = next_live_shard_fact(
+            if let Some((nd, nm, nlive)) = next_shard_fact(
                 inputs[dup.shard_idx].0,
                 inputs[dup.shard_idx].1,
                 dup.dense_id + 1,
@@ -4663,8 +4896,12 @@ pub fn merge_bpacks_partitioned_with_tokenizer<T: Tokenizer>(
                     shard_idx: dup.shard_idx,
                     dense_id: nd,
                     meta: nm,
+                    is_live: nlive,
                 });
             }
+        }
+        if !w.is_live {
+            continue;
         }
         winners.push((w.shard_idx, w.dense_id));
     }
@@ -4720,7 +4957,7 @@ pub struct BsrcStore {
 }
 
 impl BsrcStore {
-    /// Write UTF-8 verbatim source text to a `.bsrc` file with FNV-1a checksum.
+    /// Atomically write UTF-8 verbatim source text to a `.bsrc` file with FNV-1a checksum.
     pub fn write(path: &Path, source_text: &str) -> io::Result<usize> {
         let bytes = source_text.as_bytes();
         let checksum = fnv1a(bytes);
@@ -4729,7 +4966,7 @@ impl BsrcStore {
         buf.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
         buf.extend_from_slice(&checksum.to_le_bytes());
         buf.extend_from_slice(bytes);
-        std::fs::write(path, &buf)?;
+        write_atomic_bytes(path, &buf)?;
         Ok(buf.len())
     }
 
@@ -4787,11 +5024,16 @@ impl BsrcStore {
         Ok(Self { backing, text_len })
     }
 
-    /// Borrow the entire verbatim source text with zero copies.
+    /// Borrow the entire verbatim source text safely (returns `""` if externally corrupted).
     pub fn as_str(&self) -> &str {
-        let payload = &self.backing.as_slice()[BSRC_HEADER_LEN..BSRC_HEADER_LEN + self.text_len];
-        // Validated as UTF-8 on open.
-        unsafe { std::str::from_utf8_unchecked(payload) }
+        let slice = self.backing.as_slice();
+        let Some(end) = BSRC_HEADER_LEN.checked_add(self.text_len) else {
+            return "";
+        };
+        let Some(payload) = slice.get(BSRC_HEADER_LEN..end) else {
+            return "";
+        };
+        std::str::from_utf8(payload).unwrap_or("")
     }
 
     /// Slice a bounds- and char-boundary-checked verbatim excerpt.

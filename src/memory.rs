@@ -217,6 +217,15 @@ impl MemoryIndex {
         day: Day,
         text: &str,
     ) -> usize {
+        if !turn_id.is_empty() {
+            if let Some(existing_indices) = self.session_turns.get(&session_id) {
+                for &existing_idx in existing_indices {
+                    if self.turns[existing_idx].turn_id == turn_id {
+                        return existing_idx;
+                    }
+                }
+            }
+        }
         let norm = normalize_text(text, day);
         let has_temp = has_temporal_cue(&norm);
 
@@ -237,7 +246,7 @@ impl MemoryIndex {
 
         // Index session calendar year and month so temporal queries can match
         // turns from that timeframe without bloating the packed token block.
-        let (year, month, _dom) = civil_from_days(day as i64);
+        let (year, month, _dom) = civil_from_days(day);
         stems.push(year.to_string());
         let mn = month_name(month as u8);
         if !mn.is_empty() {
@@ -501,11 +510,10 @@ impl MemoryIndex {
                         let tf = *self.turns[ti].stem_tf.get(st).unwrap_or(&0) as f64;
                         let dl = self.turns[ti].stem_len;
                         let mut fsc = bm25_term_score(tf, dl, avgdl, idf, k1, b);
-                        if single_named_speaker {
-                            if self.turns[ti].speaker_stem.as_ref().map(|x| target_speakers.contains(x)).unwrap_or(false) {
+                        if single_named_speaker
+                            && self.turns[ti].speaker_stem.as_ref().map(|x| target_speakers.contains(x)).unwrap_or(false) {
                                 fsc *= 1.35;
                             }
-                        }
                         (ti, fsc)
                     })
                     .collect();
@@ -897,7 +905,7 @@ impl MemoryIndex {
             }
             // Relative date-window match (e.g., "10 days ago", "two weeks ago", "last week").
             if let Some((min_d, max_d, is_narrow)) = date_window {
-                let d = self.turns[ti].day as i64;
+                let d = self.turns[ti].day;
                 if d >= min_d && d <= max_d {
                     let boost = if is_narrow {
                         cfg.date_window_weight * 1.4
@@ -1100,7 +1108,7 @@ impl MemoryIndex {
 /// Parses relative date windows from a query given `qday` (days since Unix epoch).
 /// Returns `(min_day, max_day, is_narrow)`.
 fn parse_relative_date_window(query: &str, qday: Day) -> Option<(i64, i64, bool)> {
-    let qd = qday as i64;
+    let qd = qday;
     let low = query.to_ascii_lowercase();
     let words: Vec<&str> = low
         .split(|c: char| !c.is_alphanumeric())
@@ -1109,7 +1117,7 @@ fn parse_relative_date_window(query: &str, qday: Day) -> Option<(i64, i64, bool)
 
     let parse_num = |w: &str| -> Option<i64> {
         if let Ok(n) = w.parse::<i64>() {
-            return Some(n);
+            return Some(n.clamp(0, 100_000));
         }
         match w {
             "a" | "an" | "one" => Some(1),
@@ -1122,7 +1130,6 @@ fn parse_relative_date_window(query: &str, qday: Day) -> Option<(i64, i64, bool)
             "eight" => Some(8),
             "nine" => Some(9),
             "ten" => Some(10),
-            "two-week" => Some(2),
             _ => None,
         }
     };
@@ -1139,16 +1146,20 @@ fn parse_relative_date_window(query: &str, qday: Day) -> Option<(i64, i64, bool)
             if let Some(n) = parse_num(num_w) {
                 match unit {
                     "day" | "days" => {
-                        let target = qd - n;
-                        return Some((target - 2, target + 2, true));
+                        let target = qd.saturating_sub(n);
+                        return Some((target.saturating_sub(2), target.saturating_add(2), true));
                     }
                     "week" | "weeks" => {
-                        let target = qd - n * 7;
-                        return Some((target - 4, target + 4, true));
+                        let target = qd.saturating_sub(n.saturating_mul(7));
+                        return Some((target.saturating_sub(4), target.saturating_add(4), true));
                     }
                     "month" | "months" => {
-                        let target = qd - n * 30;
-                        return Some((target - 10, target + 10, false));
+                        let target = qd.saturating_sub(n.saturating_mul(30));
+                        return Some((target.saturating_sub(10), target.saturating_add(10), false));
+                    }
+                    "year" | "years" => {
+                        let target = qd.saturating_sub(n.saturating_mul(365));
+                        return Some((target.saturating_sub(30), target.saturating_add(30), false));
                     }
                     _ => {}
                 }
@@ -1156,51 +1167,63 @@ fn parse_relative_date_window(query: &str, qday: Day) -> Option<(i64, i64, bool)
         }
     }
 
-    if low.contains("yesterday") {
-        return Some((qd - 2, qd, true));
+    if low.contains("yesterday") || query.contains("昨日") {
+        return Some((qd.saturating_sub(2), qd, true));
     }
     if low.contains("past two weeks") || low.contains("last two weeks") {
-        return Some((qd - 16, qd, false));
+        return Some((qd.saturating_sub(16), qd, false));
     }
-    if low.contains("last week") || low.contains("past week") {
-        return Some((qd - 10, qd, false));
+    if low.contains("last week") || low.contains("past week") || query.contains("先週") {
+        return Some((qd.saturating_sub(10), qd, false));
     }
-    if low.contains("past month") || low.contains("last month") {
-        return Some((qd - 35, qd, false));
+    if low.contains("past month") || low.contains("last month") || query.contains("先月") {
+        return Some((qd.saturating_sub(35), qd, false));
     }
     if low.contains("past few months") {
-        return Some((qd - 110, qd, false));
+        return Some((qd.saturating_sub(110), qd, false));
+    }
+    if low.contains("this year") || query.contains("今年") {
+        return Some((qd.saturating_sub(366), qd, false));
+    }
+    if low.contains("last year") || query.contains("去年") || query.contains("昨年") {
+        return Some((qd.saturating_sub(730), qd.saturating_sub(1), false));
     }
     None
+}
+
+fn is_valid_speaker_prefix(prefix: &str) -> bool {
+    !prefix.is_empty()
+        && prefix.chars().count() <= 24
+        && prefix
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '-' || c == ' ')
+        && prefix.split_whitespace().count() <= 2
 }
 
 fn split_speaker(text: &str) -> (Option<String>, &str) {
     if let Some(rest) = text.strip_prefix('[') {
         if let Some(end) = rest.find(']') {
-            if end > 0 && end <= 24 {
-                let prefix = rest[..end].trim();
-                if !prefix.is_empty()
-                    && prefix
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == ' ')
-                    && prefix.split_whitespace().count() <= 2
-                {
-                    return (Some(prefix.to_ascii_lowercase()), rest[end + 1..].trim());
-                }
+            let prefix = rest[..end].trim();
+            if is_valid_speaker_prefix(prefix) {
+                return (Some(prefix.to_lowercase()), rest[end + 1..].trim());
             }
         }
     }
-    if let Some(pos) = text.find(':') {
-        if pos > 0 && pos <= 24 {
-            let prefix = text[..pos].trim();
-            if !prefix.is_empty()
-                && prefix
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == ' ')
-                && prefix.split_whitespace().count() <= 2
-            {
-                return (Some(prefix.to_ascii_lowercase()), text[pos + 1..].trim());
+    for (byte_idx, ch) in text.char_indices() {
+        if ch == ':' || ch == '：' {
+            if byte_idx > 0 {
+                let prefix = text[..byte_idx].trim();
+                if is_valid_speaker_prefix(prefix) {
+                    return (
+                        Some(prefix.to_lowercase()),
+                        text[byte_idx + ch.len_utf8()..].trim(),
+                    );
+                }
             }
+            break;
+        }
+        if byte_idx > 96 {
+            break;
         }
     }
     (None, text)
@@ -1395,99 +1418,6 @@ const TURN_FLAG_USER: u16 = 1 << 13;
 const TURN_FLAG_ASSISTANT: u16 = 1 << 14;
 const TURN_TID_LEN_MASK: u16 = 0x0FFF;
 
-enum MemBacking {
-    Owned(Vec<u8>),
-    #[cfg(unix)]
-    Mmap {
-        ptr: *mut u8,
-        len: usize,
-    },
-}
-
-#[cfg(unix)]
-unsafe impl Send for MemBacking {}
-#[cfg(unix)]
-unsafe impl Sync for MemBacking {}
-
-impl MemBacking {
-    #[inline]
-    fn as_slice(&self) -> &[u8] {
-        match self {
-            MemBacking::Owned(v) => v.as_slice(),
-            #[cfg(unix)]
-            MemBacking::Mmap { ptr, len } => unsafe { std::slice::from_raw_parts(*ptr, *len) },
-        }
-    }
-}
-
-impl Drop for MemBacking {
-    fn drop(&mut self) {
-        #[cfg(unix)]
-        if let MemBacking::Mmap { ptr, len } = *self {
-            extern "C" {
-                fn munmap(addr: *mut u8, length: usize) -> i32;
-            }
-            if !ptr.is_null() && len > 0 {
-                unsafe {
-                    let _ = munmap(ptr, len);
-                }
-            }
-        }
-    }
-}
-
-#[cfg(unix)]
-fn mmap_bmem_readonly(path: &std::path::Path) -> std::io::Result<MemBacking> {
-    use std::os::unix::io::AsRawFd;
-    const PROT_READ: i32 = 1;
-    const MAP_PRIVATE: i32 = 2;
-    const MADV_RANDOM: i32 = 1;
-    extern "C" {
-        fn mmap(
-            addr: *mut u8,
-            length: usize,
-            prot: i32,
-            flags: i32,
-            fd: i32,
-            offset: i64,
-        ) -> *mut u8;
-        fn madvise(addr: *mut u8, length: usize, advice: i32) -> i32;
-    }
-
-    let file = std::fs::File::open(path)?;
-    let len = usize::try_from(file.metadata()?.len()).map_err(|_| {
-        std::io::Error::new(std::io::ErrorKind::InvalidData, ".bmem file too large for address space")
-    })?;
-    if len == 0 {
-        return Ok(MemBacking::Owned(Vec::new()));
-    }
-    let raw = unsafe {
-        mmap(
-            std::ptr::null_mut(),
-            len,
-            PROT_READ,
-            MAP_PRIVATE,
-            file.as_raw_fd(),
-            0,
-        )
-    };
-    if raw as isize == -1 || raw.is_null() {
-        return Err(std::io::Error::last_os_error());
-    }
-    unsafe {
-        let _ = madvise(raw, len, MADV_RANDOM);
-    }
-    Ok(MemBacking::Mmap {
-        ptr: raw,
-        len,
-    })
-}
-
-#[cfg(not(unix))]
-fn mmap_bmem_readonly(path: &std::path::Path) -> std::io::Result<MemBacking> {
-    Ok(MemBacking::Owned(std::fs::read(path)?))
-}
-
 fn bmem_fnv1a(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for &b in bytes {
@@ -1582,15 +1512,19 @@ fn put_str(out: &mut Vec<u8>, s: &str) {
 }
 
 fn get_str<'a>(buf: &'a [u8], pos: &mut usize) -> std::io::Result<&'a str> {
-    let len = usize::try_from(get_varint(buf, pos)?).map_err(|_| {
-        std::io::Error::new(std::io::ErrorKind::InvalidData, "overflow in .bmem string length")
-    })?;
-    let Some(end) = pos.checked_add(len) else {
-        return Err(std::io::Error::new(
+    let raw_len = get_varint(buf, pos)?;
+    let len = usize::try_from(raw_len).map_err(|_| {
+        std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            "overflow in .bmem string end",
-        ));
-    };
+            "string length overflow in .bmem",
+        )
+    })?;
+    let end = pos.checked_add(len).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "string offset overflow in .bmem",
+        )
+    })?;
     if end > buf.len() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -1599,8 +1533,9 @@ fn get_str<'a>(buf: &'a [u8], pos: &mut usize) -> std::io::Result<&'a str> {
     }
     let slice = &buf[*pos..end];
     *pos = end;
-    std::str::from_utf8(slice)
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid UTF-8 in .bmem"))
+    std::str::from_utf8(slice).map_err(|_| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid UTF-8 in .bmem")
+    })
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1968,21 +1903,21 @@ impl MemoryIndex {
         )
     }
 
-    /// Save this `MemoryIndex` to a `.bmem` v3 file on disk.
+    /// Atomically save this `MemoryIndex` to a `.bmem` v3 file on disk.
     pub fn save_to_path(&self, path: &std::path::Path) -> std::io::Result<usize> {
         let bytes = self.to_bytes();
-        std::fs::write(path, &bytes)?;
+        crate::bpack::write_atomic_bytes(path, &bytes)?;
         Ok(bytes.len())
     }
 
-    /// Save this `MemoryIndex` with pre-encoded BPE tokens to a `.bmem` v3 file on disk.
+    /// Atomically save this `MemoryIndex` with pre-encoded BPE tokens to a `.bmem` v3 file on disk.
     pub fn save_to_path_with_tokenizer<T: Tokenizer>(
         &self,
         path: &std::path::Path,
         tokenizer: &T,
     ) -> std::io::Result<usize> {
         let bytes = self.to_bytes_with_tokenizer(tokenizer);
-        std::fs::write(path, &bytes)?;
+        crate::bpack::write_atomic_bytes(path, &bytes)?;
         Ok(bytes.len())
     }
 
@@ -2005,7 +1940,7 @@ impl MemoryIndex {
             }
             for (k, exps) in mapped.lexicon_entries() {
                 let refs: Vec<&str> = exps.iter().map(String::as_str).collect();
-                idx.add_alias(&k, &refs);
+                idx.add_alias(k, &refs);
             }
             return Ok(idx);
         }
@@ -2026,10 +1961,12 @@ impl MemoryIndex {
         }
 
         let mut pos = 0usize;
-        let num_turns = get_varint(payload, &mut pos)? as usize;
+        let num_turns = usize::try_from(get_varint(payload, &mut pos)?).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "turn count overflow in .bmem")
+        })?;
         let mut idx = MemoryIndex::new();
         for _ in 0..num_turns {
-            if pos + 8 > payload.len() {
+            if pos.checked_add(8).is_none_or(|e| e > payload.len()) {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
                     "truncated turn day in .bmem",
@@ -2051,20 +1988,42 @@ impl MemoryIndex {
             idx.add_turn(tokenizer, &session_id, &turn_id, day, &norm_text);
         }
 
-        let num_stems = get_varint(payload, &mut pos)? as usize;
+        // Skip postings section (rebuilt identically by add_turn) and read lexicon
+        let num_stems = usize::try_from(get_varint(payload, &mut pos)?).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "stem count overflow in .bmem")
+        })?;
         for _ in 0..num_stems {
             let _stem = get_str(payload, &mut pos)?;
-            let count = get_varint(payload, &mut pos)? as usize;
+            let count = usize::try_from(get_varint(payload, &mut pos)?).map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "posting count overflow in .bmem",
+                )
+            })?;
             for _ in 0..count {
                 let _delta = get_varint(payload, &mut pos)?;
                 let _tf = get_varint(payload, &mut pos)?;
             }
         }
-        let num_aliases = get_varint(payload, &mut pos)? as usize;
+        let num_aliases = usize::try_from(get_varint(payload, &mut pos)?).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "alias count overflow in .bmem")
+        })?;
         for _ in 0..num_aliases {
             let k = get_str(payload, &mut pos)?;
-            let n_exp = get_varint(payload, &mut pos)? as usize;
-            let mut exps = Vec::with_capacity(n_exp);
+            let n_exp = usize::try_from(get_varint(payload, &mut pos)?).map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "alias expansion count overflow in .bmem",
+                )
+            })?;
+            let remaining = payload.len().saturating_sub(pos);
+            if n_exp > remaining {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "truncated alias expansion list in .bmem",
+                ));
+            }
+            let mut exps = Vec::with_capacity(n_exp.min(256));
             for _ in 0..n_exp {
                 exps.push(get_str(payload, &mut pos)?);
             }
@@ -2086,7 +2045,7 @@ impl MemoryIndex {
 /// Zero-copy `mmap`-backed conversational memory shard (`.bmem` v3 with $O(1)$ open & 64-Kbit
 /// Shard Bloom, plus transparent `.bmem` v2 read compatibility).
 pub struct MappedMemoryPack {
-    backing: MemBacking,
+    backing: crate::bpack::Backing,
     version: u16,
     flags: u32,
     num_turns: usize,
@@ -2099,21 +2058,22 @@ pub struct MappedMemoryPack {
     // Legacy v2 fields (empty on v3, so v3 open does zero O(N) turn scanning!)
     v2_stem_dir_offset: usize,
     v2_turn_offsets: Vec<usize>,
+    v2_turn_stem_lens: Vec<f64>,
 }
 
 impl MappedMemoryPack {
     /// Open a `.bmem` v3 (or legacy v2) file via zero-copy OS `mmap` (`MADV_RANDOM`).
     /// On `.bmem` v3, validates the 64-byte header + directory FNV-1a in $O(1)$ without touching payload pages.
     pub fn open(path: &std::path::Path) -> std::io::Result<Self> {
-        let backing = mmap_bmem_readonly(path)?;
+        let backing = crate::bpack::mmap_readonly(path)?;
         Self::from_backing(backing)
     }
 
     pub fn from_bytes(bytes: Vec<u8>) -> std::io::Result<Self> {
-        Self::from_backing(MemBacking::Owned(bytes))
+        Self::from_backing(crate::bpack::Backing::Owned(bytes))
     }
 
-    fn from_backing(backing: MemBacking) -> std::io::Result<Self> {
+    fn from_backing(backing: crate::bpack::Backing) -> std::io::Result<Self> {
         let slice = backing.as_slice();
         if slice.len() >= 8 && slice[..8] == BMEM_V3_MAGIC {
             return Self::from_backing_v3(backing);
@@ -2127,7 +2087,7 @@ impl MappedMemoryPack {
         ))
     }
 
-    fn from_backing_v3(backing: MemBacking) -> std::io::Result<Self> {
+    fn from_backing_v3(backing: crate::bpack::Backing) -> std::io::Result<Self> {
         let slice = backing.as_slice();
         if slice.len() < BMEM_V3_DIR_END {
             return Err(std::io::Error::new(
@@ -2161,10 +2121,10 @@ impl MappedMemoryPack {
             let dbase = BMEM_V3_HEADER_LEN + i * 16;
             let raw_off = u64::from_le_bytes(slice[dbase..dbase + 8].try_into().unwrap());
             let raw_len = u64::from_le_bytes(slice[dbase + 8..dbase + 16].try_into().unwrap());
-            let off = usize::try_from(raw_off).ok().ok_or_else(|| {
+            let off = usize::try_from(raw_off).map_err(|_| {
                 std::io::Error::new(std::io::ErrorKind::InvalidData, "overflow in .bmem v3 section offset")
             })?;
-            let len = usize::try_from(raw_len).ok().ok_or_else(|| {
+            let len = usize::try_from(raw_len).map_err(|_| {
                 std::io::Error::new(std::io::ErrorKind::InvalidData, "overflow in .bmem v3 section length")
             })?;
             let end = off.checked_add(len).ok_or_else(|| {
@@ -2206,15 +2166,21 @@ impl MappedMemoryPack {
             let aux = &slice[aoff..aoff + alen];
             if !aux.is_empty() {
                 let mut pos = 0usize;
-                let n_sp = (get_varint(aux, &mut pos)? as usize).min(4096);
+                let n_sp = usize::try_from(get_varint(aux, &mut pos)?)
+                    .unwrap_or(usize::MAX)
+                    .min(4096);
                 for _ in 0..n_sp {
                     speaker_stems_cache.push(get_str(aux, &mut pos)?.to_string());
                 }
                 if pos < aux.len() {
-                    let n_al = (get_varint(aux, &mut pos)? as usize).min(4096);
+                    let n_al = usize::try_from(get_varint(aux, &mut pos)?)
+                        .unwrap_or(usize::MAX)
+                        .min(4096);
                     for _ in 0..n_al {
                         let k = get_str(aux, &mut pos)?.to_string();
-                        let ne = (get_varint(aux, &mut pos)? as usize).min(256);
+                        let ne = usize::try_from(get_varint(aux, &mut pos)?)
+                            .unwrap_or(usize::MAX)
+                            .min(256);
                         let mut exps = Vec::with_capacity(ne);
                         for _ in 0..ne {
                             exps.push(get_str(aux, &mut pos)?.to_string());
@@ -2244,12 +2210,14 @@ impl MappedMemoryPack {
             lexicon_cache,
             v2_stem_dir_offset: 0,
             v2_turn_offsets: Vec::new(),
+            v2_turn_stem_lens: Vec::new(),
         })
     }
 
-    fn from_backing_v2(backing: MemBacking) -> std::io::Result<Self> {
+    fn from_backing_v2(backing: crate::bpack::Backing) -> std::io::Result<Self> {
         let mut v2_turn_offsets = Vec::new();
-        let (num_turns, num_stems, stem_dir_offset) = {
+        let mut v2_turn_stem_lens = Vec::new();
+        let (num_turns, num_stems, stem_dir_offset, total_stem_len) = {
             let bytes = backing.as_slice();
             if bytes.len() < BMEM_V2_HEADER_LEN || bytes[..8] != BMEM_V2_MAGIC {
                 return Err(std::io::Error::new(
@@ -2280,8 +2248,18 @@ impl MappedMemoryPack {
 
             let n_hint = num_turns.min(bytes.len() / 12);
             v2_turn_offsets.reserve(n_hint);
+            v2_turn_stem_lens.reserve(n_hint);
+            let mut total_dl = 0.0f64;
             let mut pos = BMEM_V2_HEADER_LEN;
-            let n = get_varint(bytes, &mut pos)? as usize;
+            let n = usize::try_from(get_varint(bytes, &mut pos)?).map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "turn count overflow in .bmem")
+            })?;
+            if n != num_turns {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "mismatched turn count in .bmem header and payload",
+                ));
+            }
             for _ in 0..n {
                 let Some(after_day) = pos.checked_add(8) else {
                     return Err(std::io::Error::new(
@@ -2299,7 +2277,11 @@ impl MappedMemoryPack {
                 pos = after_day;
                 let _ = get_str(bytes, &mut pos)?;
                 let _ = get_str(bytes, &mut pos)?;
-                let _ = get_str(bytes, &mut pos)?;
+                let norm_text = get_str(bytes, &mut pos)?;
+                let (_, body) = split_speaker(norm_text);
+                let dl = (content_stems(body).len() + 2).max(1) as f64;
+                v2_turn_stem_lens.push(dl);
+                total_dl += dl;
                 let _ = get_varint(bytes, &mut pos)?;
                 if pos >= bytes.len() {
                     return Err(std::io::Error::new(
@@ -2309,7 +2291,7 @@ impl MappedMemoryPack {
                 }
                 pos += 1;
             }
-            (num_turns, num_stems, stem_dir_offset)
+            (num_turns, num_stems, stem_dir_offset, total_dl)
         };
 
         Ok(Self {
@@ -2319,12 +2301,13 @@ impl MappedMemoryPack {
             num_turns,
             num_stems,
             num_sessions: num_turns,
-            total_stem_len: (num_turns as f64) * 12.0,
+            total_stem_len,
             sections: [(0, 0); BMEM_V3_NUM_SECTIONS],
             speaker_stems_cache: Vec::new(),
             lexicon_cache: Vec::new(),
             v2_stem_dir_offset: stem_dir_offset,
             v2_turn_offsets,
+            v2_turn_stem_lens,
         })
     }
 
@@ -2540,7 +2523,7 @@ impl MappedMemoryPack {
             let dir_pos = mid
                 .checked_mul(8)
                 .and_then(|m| self.v2_stem_dir_offset.checked_add(m))?;
-            if dir_pos.checked_add(8).map_or(true, |e| e > bytes.len()) {
+            if dir_pos.checked_add(8).is_none_or(|e| e > bytes.len()) {
                 return None;
             }
             let raw_rel = u64::from_le_bytes(bytes[dir_pos..dir_pos + 8].try_into().ok()?);
@@ -2561,7 +2544,10 @@ impl MappedMemoryPack {
         let Some((post, mut pos)) = self.lookup_stem_postings_slice(stem) else {
             return 0;
         };
-        get_varint(post, &mut pos).map_or(0, |v| v as usize)
+        get_varint(post, &mut pos)
+            .ok()
+            .and_then(|v| usize::try_from(v).ok())
+            .unwrap_or(0)
     }
 
     fn visit_stem_postings(&self, stem: &str, mut f: impl FnMut(usize, usize)) -> usize {
@@ -2571,7 +2557,9 @@ impl MappedMemoryPack {
         let Ok(df_u64) = get_varint(post, &mut pos) else {
             return 0;
         };
-        let df = df_u64 as usize;
+        let Ok(df) = usize::try_from(df_u64) else {
+            return 0;
+        };
         let mut doc = 0usize;
         for _ in 0..df {
             let Ok(delta) = get_varint(post, &mut pos) else {
@@ -2580,10 +2568,17 @@ impl MappedMemoryPack {
             let Ok(tf) = get_varint(post, &mut pos) else {
                 break;
             };
-            doc = doc.saturating_add(delta as usize);
-            if doc < self.num_turns {
-                f(doc, tf as usize);
+            let Ok(delta_u) = usize::try_from(delta) else {
+                break;
+            };
+            let Some(next_doc) = doc.checked_add(delta_u) else {
+                break;
+            };
+            doc = next_doc;
+            if doc >= self.num_turns {
+                break;
             }
+            f(doc, tf as usize);
         }
         df
     }
@@ -2688,7 +2683,9 @@ impl MappedMemoryPack {
                 let Ok(df_u64) = get_varint(sub, &mut pos) else {
                     break;
                 };
-                let df = df_u64 as usize;
+                let Ok(df) = usize::try_from(df_u64) else {
+                    break;
+                };
                 let matched = crate::reasoning::phonetic_skeletons_match(&qt.skeleton, skel);
                 let is_exact = matched && skel == qt.skeleton;
                 let mut doc = 0usize;
@@ -2696,8 +2693,17 @@ impl MappedMemoryPack {
                     let Ok(delta) = get_varint(sub, &mut pos) else {
                         break;
                     };
-                    doc = doc.saturating_add(delta as usize);
-                    if matched && doc < self.num_turns {
+                    let Ok(delta_u) = usize::try_from(delta) else {
+                        break;
+                    };
+                    let Some(next_doc) = doc.checked_add(delta_u) else {
+                        break;
+                    };
+                    doc = next_doc;
+                    if doc >= self.num_turns {
+                        break;
+                    }
+                    if matched {
                         on_hit(doc, df, is_exact);
                     }
                 }
@@ -2727,13 +2733,19 @@ impl MappedMemoryPack {
             self.visit_stem_postings(q_stem, |doc, tf| {
                 let dl = self
                     .turn_meta_v3(doc)
-                    .map_or(avgdl, |m| m.stem_len());
+                    .map(|m| m.stem_len())
+                    .or_else(|| self.v2_turn_stem_lens.get(doc).copied())
+                    .unwrap_or(avgdl);
                 let s = bm25_term_score(tf as f64, dl, avgdl, idf, 1.2, 0.5);
                 *scores.entry(doc).or_insert(0.0) += s;
             });
         }
         let mut ranked: Vec<(usize, f64)> = scores.into_iter().collect();
-        ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        ranked.sort_by(|a, b| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.0.cmp(&b.0))
+        });
         ranked.truncate(top_k);
         ranked
     }
@@ -3052,7 +3064,11 @@ pub fn merge_bmem_shards<T: Tokenizer>(
         let Ok(alen) = usize::try_from(u64::from_le_bytes(psec[8..16].try_into().unwrap())) else {
             continue;
         };
-        if 16usize.checked_add(klen).and_then(|e| e.checked_add(alen)).map_or(true, |e| e > psec.len()) {
+        if 16usize
+            .checked_add(klen)
+            .and_then(|e| e.checked_add(alen))
+            .is_none_or(|e| e > psec.len())
+        {
             continue;
         }
         let remap = &turn_remaps[s_idx];
@@ -3377,9 +3393,11 @@ pub fn retrieve_and_pack_multi_shard<T: Tokenizer>(
                 .get(tref.turn_idx as usize)
                 .map_or(avgdl, |t| t.stem_len)
         } else {
-            shards[tref.shard_ord as usize]
-                .turn_meta_v3(tref.turn_idx as usize)
-                .map_or(avgdl, |m| m.stem_len())
+            let sh = shards[tref.shard_ord as usize];
+            sh.turn_meta_v3(tref.turn_idx as usize)
+                .map(|m| m.stem_len())
+                .or_else(|| sh.v2_turn_stem_lens.get(tref.turn_idx as usize).copied())
+                .unwrap_or(avgdl)
         }
     };
     let is_target_speaker_turn = |tref: MultiTurnRef| -> bool {
