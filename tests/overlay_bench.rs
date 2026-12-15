@@ -684,6 +684,12 @@ fn preexisting_memory_l1_l2_l3_and_stigmergy_mcp_end_to_end() {
         Some("silent"),
         "s3: {s3:?}"
     );
+    assert_eq!(s3.get("passthrough").and_then(|v| v.as_bool()), Some(true));
+    assert_eq!(
+        s3.get("premise_text").and_then(|v| v.as_str()),
+        Some(""),
+        "unmatched query must emit empty premise_text for clean normal LLM passthrough: {s3:?}"
+    );
     assert_eq!(s3.get("fleeting_tail_text").and_then(|v| v.as_str()), Some(""));
     assert!(
         s3.get("resident_prefix_text")
@@ -747,4 +753,135 @@ fn preexisting_memory_l1_l2_l3_and_stigmergy_mcp_end_to_end() {
     let _ = std::fs::remove_file(&p_ops);
     let _ = std::fs::remove_file(&p_code);
     let _ = std::fs::remove_file(&p_inc);
+}
+
+#[test]
+fn unmatched_queries_passthrough_cleanly_without_particle_noise_or_refusal() {
+    use babelea::federated::PackDomain;
+    use babelea::reasoning::attach_memory_or_passthrough;
+
+    let tok = O200kTokenizer::try_new().expect("o200k tokenizer");
+    let mut store = Store::new();
+    let mut index = Index::new();
+    ingest_raw_facts(
+        &mut store,
+        &mut index,
+        &tok,
+        &[
+            raw("新幹線の往復料金は28,000円である。"),
+            raw("監査ログの保存期間は90日間である。"),
+            raw("k8s-batch-east はノードプール pool-g5 に属している。"),
+            raw("高橋の内線番号は4512番である。"),
+            raw("本番環境は東京リージョン ap-northeast-1 で稼働している。"),
+            raw("The API gateway enforces a rate limit of 500 requests per minute."),
+        ],
+        "ops",
+        20000,
+    );
+    let p_ops = temp_path("passthrough_ops", "bpack");
+    write_bpack(&p_ops, &store, &index, &tok, &BuildOptions::default()).unwrap();
+
+    let mut store_code = Store::new();
+    let mut index_code = Index::new();
+    ingest_raw_facts(
+        &mut store_code,
+        &mut index_code,
+        &tok,
+        &[raw("fn verify_jwt enforces RS256 signature check.")],
+        "code",
+        20000,
+    );
+    let p_code = temp_path("passthrough_code", "bpack");
+    write_bpack(&p_code, &store_code, &index_code, &tok, &BuildOptions::default()).unwrap();
+
+    let mut engine = OverlayEngine::open(&p_ops, None).unwrap();
+    engine.add_peer_mount(
+        "code_ast",
+        PackDomain::Code,
+        OverlayEngine::open(&p_code, None).unwrap(),
+    );
+
+    // Promote an ops fact into session "u_html" resident KV prefix first (2 domain hits),
+    // then switch to unrelated HTML coding prompts containing particles "の", "を", "。"
+    // and Katakana "ログイン" / "コード" (which must NOT collide with "ログ" or "ノードプール").
+    let input = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"babelea_session_turn","arguments":{"session_id":"u_html","query":"本番環境はどのリージョンですか？"}}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"babelea_session_turn","arguments":{"session_id":"u_html","query":"本番環境のリージョンを教えて"}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"babelea_query","arguments":{"query":"HTMLのログイン画面のコードを書いてください。"}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"babelea_reason","arguments":{"query":"HTMLのログイン画面のコードを書いてください。"}}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"babelea_session_turn","arguments":{"session_id":"u_html","query":"HTMLのログイン画面のコードを書いてください。"}}}"#,
+        r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"babelea_stigmergy","arguments":{"query":"HTMLのログイン画面のコードを書いてください。"}}}"#,
+        r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"babelea_reason","arguments":{"query":"Write an HTML login page in dark mode."}}}"#,
+        r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"babelea_session_turn","arguments":{"session_id":"u_html","query":"本番環境はどこで稼働していますか？"}}}"#,
+    ]
+    .join("\n")
+        + "\n";
+
+    let mut out = Vec::new();
+    serve_stdio(&mut engine, &tok, Cursor::new(input.as_bytes()), &mut out).unwrap();
+    let out_str = String::from_utf8(out).unwrap();
+    let lines: Vec<&str> = out_str.lines().collect();
+    assert_eq!(lines.len(), 8, "output:\n{out_str}");
+
+    let sc = |idx: usize| -> babelea::serve::JsonVal {
+        parse_json(lines[idx])
+            .unwrap()
+            .get("result")
+            .and_then(|r| r.get("structuredContent"))
+            .unwrap()
+            .clone()
+    };
+
+    // Call 3: babelea_query -> passthrough=true, pack_text="", total_tokens=0 (zero particle noise!)
+    let q_res = sc(2);
+    assert_eq!(q_res.get("passthrough").and_then(|v| v.as_bool()), Some(true), "q_res: {q_res:?}");
+    assert_eq!(q_res.get("pack_text").and_then(|v| v.as_str()), Some(""));
+    assert_eq!(q_res.get("total_tokens").and_then(|v| v.as_u64()), Some(0));
+
+    // Call 4: babelea_reason -> passthrough=true, abstain=false, pack_text="", intrinsic_premise=""
+    let r_res = sc(3);
+    assert_eq!(r_res.get("passthrough").and_then(|v| v.as_bool()), Some(true), "r_res: {r_res:?}");
+    assert_eq!(r_res.get("abstain").and_then(|v| v.as_bool()), Some(false), "r_res: {r_res:?}");
+    assert_eq!(r_res.get("pack_text").and_then(|v| v.as_str()), Some(""));
+    assert_eq!(r_res.get("intrinsic_premise").and_then(|v| v.as_str()), Some(""));
+    assert_eq!(r_res.get("epistemic_mode").and_then(|v| v.as_str()), Some("silent"));
+
+    // Call 5: mid-session babelea_session_turn -> passthrough=true, premise_text="" (zero ops leak!),
+    // while resident_prefix_text remains preserved internally for Call 8!
+    let st_res = sc(4);
+    assert_eq!(st_res.get("passthrough").and_then(|v| v.as_bool()), Some(true), "st_res: {st_res:?}");
+    assert_eq!(st_res.get("epistemic_mode").and_then(|v| v.as_str()), Some("silent"));
+    assert_eq!(st_res.get("premise_text").and_then(|v| v.as_str()), Some(""));
+    assert_eq!(
+        attach_memory_or_passthrough(
+            "HTMLのログイン画面のコードを書いてください。",
+            st_res.get("premise_text").and_then(|v| v.as_str()).unwrap()
+        ),
+        "HTMLのログイン画面のコードを書いてください。"
+    );
+
+    // Call 6: babelea_stigmergy -> passthrough=true, waves_fired=0, intrinsic_premise=""
+    let sg_res = sc(5);
+    assert_eq!(sg_res.get("passthrough").and_then(|v| v.as_bool()), Some(true), "sg_res: {sg_res:?}");
+    assert_eq!(sg_res.get("waves_fired").and_then(|v| v.as_u64()), Some(0));
+    assert_eq!(sg_res.get("intrinsic_premise").and_then(|v| v.as_str()), Some(""));
+
+    // Call 7: English unmatched prompt -> passthrough=true, abstain=false, pack_text=""
+    let en_res = sc(6);
+    assert_eq!(en_res.get("passthrough").and_then(|v| v.as_bool()), Some(true), "en_res: {en_res:?}");
+    assert_eq!(en_res.get("abstain").and_then(|v| v.as_bool()), Some(false));
+    assert_eq!(en_res.get("pack_text").and_then(|v| v.as_str()), Some(""));
+
+    // Call 8: Returning to ops domain reuses the preserved resident KV prefix seamlessly!
+    let back_res = sc(7);
+    assert_eq!(back_res.get("passthrough").and_then(|v| v.as_bool()), Some(false), "back_res: {back_res:?}");
+    assert_eq!(back_res.get("prefix_reused").and_then(|v| v.as_bool()), Some(true));
+    assert!(back_res
+        .get("premise_text")
+        .and_then(|v| v.as_str())
+        .unwrap()
+        .contains("東京リージョン"));
+
+    let _ = std::fs::remove_file(&p_ops);
+    let _ = std::fs::remove_file(&p_code);
 }

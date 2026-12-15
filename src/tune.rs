@@ -179,6 +179,7 @@ pub fn pack_bpack_with_profile<T: Tokenizer>(
         matched_q: Vec<usize>,
     }
 
+    let q_matcher = crate::reasoning::QueryContentMatcher::new(query);
     let mut cands: Vec<Cand> = Vec::with_capacity(hits.len());
     let mut local_df = vec![0usize; q_stems.len()];
     for h in &hits {
@@ -200,6 +201,9 @@ pub fn pack_bpack_with_profile<T: Tokenizer>(
             continue;
         }
         let decoded = tokenizer.decode(&toks);
+        if !q_matcher.matches_fact(&decoded) {
+            continue;
+        }
         let mut matched_q: Vec<usize> = Vec::new();
         if !stem_to_qi.is_empty() {
             let mut seen_qi = HashSet::new();

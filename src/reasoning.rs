@@ -391,7 +391,12 @@ pub fn english_to_consonant_skeleton(word: &str) -> String {
             b'g' => {
                 let prev = if i > 0 { bytes[i - 1] } else { 0 };
                 let nxt = if i + 1 < n { bytes[i + 1] } else { 0 };
-                if prev == b'n' && (i + 1 == n || !is_vowel(nxt)) {
+                let hard_gi = nxt == b'i'
+                    && (w.starts_with("login")
+                        || w.starts_with("plugin")
+                        || w == "git"
+                        || w.starts_with("github"));
+                if (prev == b'n' && (i + 1 == n || !is_vowel(nxt))) || hard_gi {
                     raw.push('g');
                 } else if matches!(nxt, b'e' | b'i' | b'y') {
                     raw.push('j');
@@ -710,6 +715,311 @@ pub fn fact_lhs_mentions_entity(fact_text: &str, bridge_entity: &str) -> bool {
             .contains(&bridge_entity.to_ascii_lowercase())
 }
 
+/// Pre-parsed content-grounding matcher for eliminating BPE particle/punctuation-only false hits
+/// (such as Japanese `"の"`, `"は"`, `"。"` or English `"the"`, `"is"`, `"."`) so unrelated queries
+/// cleanly return zero hits (`passthrough = true`) and allow normal default LLM behavior.
+#[derive(Clone, Debug)]
+pub struct QueryContentMatcher {
+    ascii_stems: HashSet<String>,
+    structured_ids: Vec<String>,
+    katakana_words: Vec<String>,
+    kanji_compounds: HashSet<String>,
+    kanji_heads: HashSet<char>,
+    phonetics: Vec<PhoneticToken>,
+}
+
+fn is_generic_single_kanji(c: char) -> bool {
+    matches!(
+        c,
+        '一' | '二' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '十' | '百' | '千' | '万'
+            | '何' | '誰' | '私' | '僕' | '俺' | '今' | '日' | '月' | '年' | '時' | '分' | '秒'
+            | '回' | '番' | '件' | '個' | '人' | '円' | '前' | '後' | '中' | '上' | '下' | '内'
+            | '外' | '間' | '方' | '用' | '化' | '的' | '性' | '者' | '書' | '見' | '言' | '出'
+            | '入' | '行' | '来'
+    )
+}
+
+fn is_interrogative_kanji_compound(s: &str) -> bool {
+    matches!(
+        s,
+        "何秒" | "何回" | "何円" | "何日" | "何時" | "何分" | "何件" | "何人" | "何個" | "何年" | "何月"
+    )
+}
+
+fn extract_ascii_content_stems(text: &str) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i].is_ascii_alphanumeric() {
+            let st = i;
+            while i < chars.len() && chars[i].is_ascii_alphanumeric() {
+                i += 1;
+            }
+            let tok: String = chars[st..i].iter().collect();
+            let low = tok.to_ascii_lowercase();
+            let all_digits = low.chars().all(|c| c.is_ascii_digit());
+            if all_digits {
+                if low.len() >= 2 {
+                    out.insert(low);
+                }
+                continue;
+            }
+            if low.len() >= 2 && !is_stopword(&low) && !crate::retrieve::is_function_word(&low) {
+                out.insert(crate::text_norm::light_stem(&low));
+                out.insert(low);
+            }
+            let parts = crate::text_norm::split_camel_case(&tok);
+            if parts.len() > 1 {
+                for p in parts {
+                    let plow = p.to_ascii_lowercase();
+                    if plow.len() >= 3
+                        && !is_stopword(&plow)
+                        && !crate::retrieve::is_function_word(&plow)
+                    {
+                        out.insert(crate::text_norm::light_stem(&plow));
+                    }
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn extract_katakana_words(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if is_katakana(chars[i]) {
+            let st = i;
+            while i < chars.len() && is_katakana(chars[i]) {
+                i += 1;
+            }
+            if i - st >= 2 {
+                let w: String = chars[st..i].iter().collect();
+                if !out.contains(&w) {
+                    out.push(w);
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn katakana_words_match(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let ac = a.chars().count();
+    let bc = b.chars().count();
+    let (short, sc, long, lc) = if ac <= bc {
+        (a, ac, b, bc)
+    } else {
+        (b, bc, a, ac)
+    };
+    sc >= 3 && lc >= sc + 2 && (long.starts_with(short) || long.ends_with(short))
+}
+
+fn extract_kanji_units(text: &str) -> (HashSet<String>, HashSet<char>) {
+    let mut compounds = HashSet::new();
+    let mut heads = HashSet::new();
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if is_kanji(chars[i]) {
+            let st = i;
+            while i < chars.len() && is_kanji(chars[i]) {
+                i += 1;
+            }
+            let run = &chars[st..i];
+            let full: String = run.iter().collect();
+            if is_interrogative_kanji_compound(&full) {
+                continue;
+            }
+            if run.len() >= 2 {
+                compounds.insert(full);
+                for w in run.windows(2) {
+                    let bi: String = w.iter().collect();
+                    if !is_interrogative_kanji_compound(&bi) {
+                        compounds.insert(bi);
+                    }
+                }
+            }
+            for &ch in run {
+                if !is_generic_single_kanji(ch) {
+                    heads.insert(ch);
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    (compounds, heads)
+}
+
+impl QueryContentMatcher {
+    pub fn new(query: &str) -> Self {
+        let ascii_stems = extract_ascii_content_stems(query);
+        let structured_ids: Vec<String> = crate::repack::extract_anchor_identifiers(query)
+            .into_iter()
+            .map(|s| s.to_ascii_lowercase())
+            .filter(|s| s.len() >= 3)
+            .collect();
+        let katakana_words = extract_katakana_words(query);
+        let (kanji_compounds, kanji_heads) = extract_kanji_units(query);
+        let phonetics = extract_phonetic_tokens(query);
+        Self {
+            ascii_stems,
+            structured_ids,
+            katakana_words,
+            kanji_compounds,
+            kanji_heads,
+            phonetics,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ascii_stems.is_empty()
+            && self.structured_ids.is_empty()
+            && self.katakana_words.is_empty()
+            && self.kanji_compounds.is_empty()
+            && self.kanji_heads.is_empty()
+            && self.phonetics.is_empty()
+    }
+
+    pub fn matches_fact(&self, fact_text: &str) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        if !self.structured_ids.is_empty() {
+            let low = fact_text.to_ascii_lowercase();
+            if self.structured_ids.iter().any(|id| low.contains(id.as_str())) {
+                return true;
+            }
+        }
+        if !self.ascii_stems.is_empty() {
+            let f_ascii = extract_ascii_content_stems(fact_text);
+            if self.ascii_stems.iter().any(|s| f_ascii.contains(s)) {
+                return true;
+            }
+        }
+        if !self.katakana_words.is_empty() {
+            let f_kata = extract_katakana_words(fact_text);
+            if self
+                .katakana_words
+                .iter()
+                .any(|qk| f_kata.iter().any(|fk| katakana_words_match(qk, fk)))
+            {
+                return true;
+            }
+        }
+        if !self.kanji_compounds.is_empty() || !self.kanji_heads.is_empty() {
+            let (f_comp, f_heads) = extract_kanji_units(fact_text);
+            if self.kanji_compounds.iter().any(|c| f_comp.contains(c))
+                || self.kanji_heads.iter().any(|h| f_heads.contains(h))
+            {
+                return true;
+            }
+        }
+        if !self.phonetics.is_empty() {
+            let f_phons = extract_phonetic_tokens(fact_text);
+            if count_cross_script_phonetic_hits(&self.phonetics, &f_phons) > 0 {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Returns `true` iff `fact_text` shares at least one substantive content stem, structured
+/// identifier, Katakana word, Kanji compound/head noun, or cross-script phonetic skeleton with
+/// `query` (never matching on particles, stopwords, or punctuation alone).
+pub fn fact_has_content_match(query: &str, fact_text: &str) -> bool {
+    QueryContentMatcher::new(query).matches_fact(fact_text)
+}
+
+/// Returns the indices of `slots` connected to `query` directly (Hop 1) or via 2nd/3rd-hop bridge
+/// entities. Returns an empty `Vec` when zero Hop-1 facts match `query` so unrelated prompts
+/// cleanly pass through with zero noise.
+pub fn filter_grounded_slot_indices(query: &str, slots: &[String]) -> Vec<usize> {
+    let matcher = QueryContentMatcher::new(query);
+    if matcher.is_empty() || slots.is_empty() {
+        return Vec::new();
+    }
+    let q_low = query.to_ascii_lowercase();
+    let mut keep = vec![false; slots.len()];
+    let mut bridges: Vec<String> = Vec::new();
+    let mut any_hop1 = false;
+
+    for (idx, sl) in slots.iter().enumerate() {
+        if matcher.matches_fact(sl) {
+            keep[idx] = true;
+            any_hop1 = true;
+            for b in extract_rhs_bridge_entities(sl, query) {
+                if !bridges.iter().any(|x| x.eq_ignore_ascii_case(&b)) {
+                    bridges.push(b);
+                }
+            }
+            for id in crate::repack::extract_anchor_identifiers(sl) {
+                if id.len() >= 3 && !bridges.iter().any(|x| x.eq_ignore_ascii_case(&id)) {
+                    bridges.push(id);
+                }
+            }
+        }
+    }
+    if !any_hop1 {
+        return Vec::new();
+    }
+
+    for _hop in 0..2 {
+        let mut next_bridges = Vec::new();
+        for (idx, sl) in slots.iter().enumerate() {
+            if keep[idx] {
+                continue;
+            }
+            let sl_low = sl.to_ascii_lowercase();
+            let hit_b = bridges.iter().any(|b| {
+                fact_lhs_mentions_entity(sl, b)
+                    || (b.len() >= 4 && sl_low.contains(&b.to_ascii_lowercase()))
+            });
+            if hit_b {
+                keep[idx] = true;
+                for nb in extract_rhs_bridge_entities(sl, query) {
+                    if !q_low.contains(&nb.to_ascii_lowercase())
+                        && !bridges.iter().any(|x| x.eq_ignore_ascii_case(&nb))
+                        && !next_bridges.iter().any(|x: &String| x.eq_ignore_ascii_case(&nb))
+                    {
+                        next_bridges.push(nb);
+                    }
+                }
+            }
+        }
+        if next_bridges.is_empty() {
+            break;
+        }
+        bridges.extend(next_bridges);
+    }
+
+    (0..slots.len()).filter(|&i| keep[i]).collect()
+}
+
+/// Attaches `premise_text` as pre-existing memory before `user_prompt` when non-empty, or returns
+/// `user_prompt` 100% unmodified when Babelea has no match (`premise_text` is empty) so the LLM
+/// operates with its normal default behavior.
+pub fn attach_memory_or_passthrough(user_prompt: &str, premise_text: &str) -> String {
+    let trimmed = premise_text.trim();
+    if trimmed.is_empty() {
+        user_prompt.to_string()
+    } else {
+        format!("{trimmed}\n\n{user_prompt}")
+    }
+}
+
 /// Executes Block-Max WAND + cross-script Katakana↔ASCII phonetic lookup + optional
 /// 2–3 hop directional (`RHS -> LHS`) entity-bridge expansion directly over an `mmap` [`Bpack`].
 #[allow(clippy::too_many_arguments)]
@@ -744,7 +1054,11 @@ pub fn search_bpack_extended<T: Tokenizer>(
                 }
             }
         }
-        let mut list: Vec<BpackHit> = by_dense.into_values().collect();
+        let q_matcher = QueryContentMatcher::new(q);
+        let mut list: Vec<BpackHit> = by_dense
+            .into_values()
+            .filter(|h| q_matcher.matches_fact(&tokenizer.decode(&pack.fact_tokens(h.dense_id))))
+            .collect();
         list.sort_by(|a, b| {
             b.score
                 .partial_cmp(&a.score)
@@ -2024,82 +2338,12 @@ pub fn join_premise_sentences(sentences: &[String]) -> String {
 }
 
 fn filter_query_connected_slots(query: &str, slots: &[String]) -> Vec<String> {
-    let q_units = extract_content_units(query);
-    let q_phons = extract_phonetic_tokens(query);
-    let q_keys = crate::repack::extract_keys(query);
-    let q_low = query.to_ascii_lowercase();
-
-    let mut hop1_indices = Vec::new();
-    let mut bridges = Vec::new();
-
-    for (idx, sl) in slots.iter().enumerate() {
-        let sl_low = sl.to_ascii_lowercase();
-        let sl_phons = extract_phonetic_tokens(sl);
-        let direct_hit = q_units
-            .iter()
-            .any(|u| sl.contains(u.as_str()) || sl_low.contains(&u.to_ascii_lowercase()))
-            || (!q_phons.is_empty() && count_cross_script_phonetic_hits(&q_phons, &sl_phons) > 0)
-            || q_keys.iter().any(|k| k.len() >= 3 && sl_low.contains(&k.to_ascii_lowercase()));
-        if direct_hit {
-            hop1_indices.push(idx);
-            for b in extract_rhs_bridge_entities(sl, query) {
-                if !bridges.iter().any(|x: &String| x.eq_ignore_ascii_case(&b)) {
-                    bridges.push(b);
-                }
-            }
-        }
-    }
-
-    if hop1_indices.is_empty() {
-        return slots
-            .iter()
-            .take(4)
-            .map(|s| clean_premise_sentence(s))
-            .filter(|s| !s.is_empty())
-            .collect();
-    }
-
-    // Expand 2nd & 3rd hop bridge-connected slots among packed candidates
-    let mut keep: Vec<bool> = vec![false; slots.len()];
-    for &i in &hop1_indices {
-        keep[i] = true;
-    }
-    for _hop in 0..2 {
-        let mut next_bridges = Vec::new();
-        for (idx, sl) in slots.iter().enumerate() {
-            if keep[idx] {
-                continue;
-            }
-            let sl_low = sl.to_ascii_lowercase();
-            let hit_b = bridges.iter().any(|b| {
-                fact_lhs_mentions_entity(sl, b)
-                    || (b.len() >= 4 && sl_low.contains(&b.to_ascii_lowercase()))
-            });
-            if hit_b {
-                keep[idx] = true;
-                for nb in extract_rhs_bridge_entities(sl, query) {
-                    if !q_low.contains(&nb.to_ascii_lowercase())
-                        && !bridges.iter().any(|x| x.eq_ignore_ascii_case(&nb))
-                        && !next_bridges.iter().any(|x: &String| x.eq_ignore_ascii_case(&nb))
-                    {
-                        next_bridges.push(nb);
-                    }
-                }
-            }
-        }
-        if next_bridges.is_empty() {
-            break;
-        }
-        bridges.extend(next_bridges);
-    }
-
+    let grounded = filter_grounded_slot_indices(query, slots);
     let mut cleaned = Vec::new();
-    for (idx, sl) in slots.iter().enumerate() {
-        if keep[idx] {
-            let c = clean_premise_sentence(sl);
-            if !c.is_empty() && !cleaned.contains(&c) {
-                cleaned.push(c);
-            }
+    for idx in grounded {
+        let c = clean_premise_sentence(&slots[idx]);
+        if !c.is_empty() && !cleaned.contains(&c) {
+            cleaned.push(c);
         }
     }
     cleaned

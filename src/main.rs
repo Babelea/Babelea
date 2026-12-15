@@ -368,13 +368,19 @@ fn query_pack<T: Tokenizer>(
     println!("pack_tokens: {} (budget {})", packed_tokens.len(), budget);
     if reason {
         let slots = split_pack_tokens_into_slots(tok, &packed_tokens);
-        let r = reason_over_pack(query, &slots);
-        println!("reasoning_abstain: {}", r.abstain);
-        if let Some(ar) = r.abstain_reason {
-            println!("abstain_reason: {ar}");
-        }
-        if let Some(syn) = r.best_synthesis {
-            println!("synthesized: {syn}");
+        if slots.is_empty() {
+            println!("passthrough: true");
+            println!("reasoning_abstain: false");
+        } else {
+            let r = reason_over_pack(query, &slots);
+            println!("passthrough: false");
+            println!("reasoning_abstain: {}", r.abstain);
+            if let Some(ar) = r.abstain_reason {
+                println!("abstain_reason: {ar}");
+            }
+            if let Some(syn) = r.best_synthesis {
+                println!("synthesized: {syn}");
+            }
         }
     }
     if show_pack {
@@ -468,6 +474,7 @@ fn format_pipe_jsonl_record(
     final_text: &str,
     token_len: usize,
     hits_len: usize,
+    passthrough: bool,
     confidence: &str,
     coverage: f64,
     latency_us: u128,
@@ -475,9 +482,10 @@ fn format_pipe_jsonl_record(
     reasoning: Option<&PackReasoningResult>,
 ) -> String {
     let mut rec = format!(
-        "{{\"id\":{},\"query\":{},\"pack\":{},\"tokens\":{},\"hits\":{},\"confidence\":{},\"coverage\":{:.3},\"latency_us\":{}",
+        "{{\"id\":{},\"query\":{},\"passthrough\":{},\"pack\":{},\"tokens\":{},\"hits\":{},\"confidence\":{},\"coverage\":{:.3},\"latency_us\":{}",
         json_escape(id_str),
         json_escape(query),
+        passthrough,
         json_escape(final_text),
         token_len,
         hits_len,
@@ -496,14 +504,22 @@ fn format_pipe_jsonl_record(
         rec.push(']');
     }
     if let Some(r) = reasoning {
-        let eff_abstain = r.abstain || confidence == "insufficient";
+        let eff_abstain = if passthrough {
+            false
+        } else {
+            r.abstain || confidence == "insufficient"
+        };
         rec.push_str(&format!(",\"abstain\":{eff_abstain}"));
-        match r.abstain_reason {
-            Some(ar) => rec.push_str(&format!(",\"abstain_reason\":{}", json_escape(ar))),
-            None if confidence == "insufficient" => {
-                rec.push_str(",\"abstain_reason\":\"insufficient_pack_confidence\"");
+        if !eff_abstain {
+            rec.push_str(",\"abstain_reason\":null");
+        } else {
+            match r.abstain_reason {
+                Some(ar) => rec.push_str(&format!(",\"abstain_reason\":{}", json_escape(ar))),
+                None if confidence == "insufficient" => {
+                    rec.push_str(",\"abstain_reason\":\"insufficient_pack_confidence\"");
+                }
+                None => rec.push_str(",\"abstain_reason\":null"),
             }
-            None => rec.push_str(",\"abstain_reason\":null"),
         }
         match &r.best_synthesis {
             Some(syn) if !eff_abstain => {
@@ -724,12 +740,14 @@ fn pipe_pack<T: Tokenizer>(
             None
         };
 
+        let passthrough = !eff_gated && packed_tokens.is_empty();
         let rec = format_pipe_jsonl_record(
             &id_str,
             &query,
             &eff_final_text,
             packed_tokens.len(),
             hits_len,
+            passthrough,
             conf_str,
             coverage,
             latency_us,
@@ -1540,6 +1558,7 @@ mod tests {
             "Blue umbrella in stand.",
             6,
             1,
+            false,
             "grounded",
             0.75,
             42,

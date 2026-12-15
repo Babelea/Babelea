@@ -15,7 +15,7 @@
   <img src="https://img.shields.io/badge/Neural%20Weights-0-0ea5e9.svg" alt="Zero Neural Weights" />
   <img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-8b5cf6.svg" alt="MCP JSON-RPC 2.0" />
   <img src="https://img.shields.io/badge/Tokenizer-o200k__base%20%2B%20Pluggable%20BPE-f59e0b.svg" alt="Tokenizer: o200k_base + Pluggable BPE" />
-  <img src="https://img.shields.io/badge/Tests-170%20Passing-16a34a.svg" alt="Tests: 170 Passing" />
+  <img src="https://img.shields.io/badge/Tests-171%20Passing-16a34a.svg" alt="Tests: 171 Passing" />
 </p>
 
 ---
@@ -33,7 +33,7 @@ At query time, Babelea selects and packs atomic facts (and conversational memory
 - **Zero-Copy `.bpack` Binary Format + 2-Layer LSM Overlay (`bpack`, `overlay`)**
   - `mmap`-backed (`madvise(MADV_RANDOM)`) immutable `.bpack` base with Block-Max WAND pruning, facet-mask isolation, verbatim span lookup, `.btomb` tombstones, crash-safe `.bwal` write-ahead log, cross-layer auto-supersession, and automatic compaction.
 - **Intrinsic Pre-Existing Cognitive State (`L1` Epistemic Premise + `L2` Monotonic Resident KV + `L3` Sub-Conscious Delta Repack)**
-  - Unlabeled world-state premise rendering (`render_intrinsic_premise`: zero `[CURRENT]`/`<|endoftext|>` meta-tags, `0`-token silence on unrelated queries, and natural `KnownUnknownBoundary` separation on `U4` missing-attribute traps), append-only monotonic `SessionPacker` / `OverlayEngine::session_turn` preserving 100% LLM KV-cache prefixes across topic switches, and tool-free mid-thought / keystroke stream delta recall (`preconscious_delta_repack`).
+  - Unlabeled world-state premise rendering (`render_intrinsic_premise` & `attach_memory_or_passthrough`: zero `[CURRENT]`/`<|endoftext|>` meta-tags, content-grounded `passthrough: true` / `0`-token silence with zero particle noise or refusal sentinels whenever Babelea has no match so the LLM behaves 100% normally, and natural `KnownUnknownBoundary` separation on entity-matched `U4` missing-attribute traps), append-only monotonic `SessionPacker` / `OverlayEngine::session_turn` preserving 100% LLM KV-cache prefixes across topic switches, and tool-free mid-thought / keystroke stream delta recall (`preconscious_delta_repack`).
 - **Zero-Dictionary Cross-Script Phonetic & Multi-Hop Symbolic Reasoning (`reasoning`)**
   - Pure phonological Katakana ↔ ASCII Metaphone Consonant-Skeleton bridge (`キャッシュ ↔ cache`, `データベース ↔ database`, `レートリミット ↔ rate limit`, zero domain dictionary), 2–3 hop directional `RHS(S_1) -> LHS(S_2) [-> LHS(S_3)]` entity-chain expansion & synthesis, chained possessive target-attribute `U4` abstention gate, deterministic chronological/date-span/sum/count micro-operators, coordinated `AとB` / `A and B` multi-clause pairing, and dimension-generic unsupervised All-but-the-Top (`k = 2`) Whitened `SpanMaxSim`.
 - **Unified Semantic + Episodic Memory (`memory`, `overlay::hybrid_pack`)**

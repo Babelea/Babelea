@@ -56,6 +56,7 @@ pub struct ShardWaveActivation {
 /// Multi-wave cross-shard associative recall result produced by [`FederatedMount::pack_stigmergic`].
 #[derive(Clone, Debug)]
 pub struct StigmergicFederatedPack {
+    pub passthrough: bool,
     pub pack: FederatedPack,
     pub waves_fired: usize,
     pub activated_shards: Vec<ShardWaveActivation>,
@@ -923,8 +924,10 @@ impl FederatedMount {
 
         let text = tokenizer.decode(&out_tokens);
         let total_tokens = out_tokens.len();
+        let passthrough = total_tokens == 0;
         let intrinsic_premise = crate::reasoning::join_premise_sentences(&premise_sents);
         StigmergicFederatedPack {
+            passthrough,
             pack: FederatedPack {
                 hits: selected,
                 tokens: out_tokens,

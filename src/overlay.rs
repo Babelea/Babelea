@@ -120,6 +120,7 @@ impl Default for OverlaySessionState {
 #[derive(Clone, Debug)]
 pub struct OverlaySessionTurnResult {
     pub session_id: String,
+    pub passthrough: bool,
     pub premise: crate::reasoning::IntrinsicPremise,
     pub resident_prefix_tokens: Vec<TokenId>,
     pub resident_prefix_text: String,
@@ -147,6 +148,7 @@ pub struct PreconsciousDeltaResult {
 /// Output of multi-wave Stigmergic Blackboard recall over [`OverlayEngine`] + optional peer shards.
 #[derive(Clone, Debug)]
 pub struct OverlayStigmergyResult {
+    pub passthrough: bool,
     pub waves_fired: usize,
     pub activated_shards: Vec<(String, usize, f64)>,
     pub blackboard_symbols: Vec<String>,
@@ -1016,7 +1018,11 @@ impl OverlayEngine {
             }
         }
 
-        let mut results: Vec<OverlayHit> = merged.into_values().collect();
+        let q_matcher = crate::reasoning::QueryContentMatcher::new(query_text);
+        let mut results: Vec<OverlayHit> = merged
+            .into_values()
+            .filter(|h| h.anchor_matched || q_matcher.matches_fact(&self.hit_text(tokenizer, h)))
+            .collect();
         results.sort_by(|a, b| {
             b.score
                 .partial_cmp(&a.score)
@@ -1816,16 +1822,32 @@ impl OverlayEngine {
         for h in &tail_packed.hits {
             eval_scored.push((h.score, self.hit_tokens(h)));
         }
-        let conf = crate::pack::assess_hit_confidence(tokenizer, query, &eval_scored);
-        let mut all_slots = resident_sents.clone();
-        for ts in crate::serialize::split_pack_tokens_into_slots(tokenizer, &tail_packed.tokens) {
-            if !all_slots.contains(&ts) {
-                all_slots.push(ts);
+        let any_resident_match = resident_sents
+            .iter()
+            .any(|s| crate::reasoning::fact_has_content_match(query, s));
+        let (reasoning, turn_premise) = if raw_hits.is_empty() && !any_resident_match {
+            (
+                crate::reasoning::reason_over_pack(query, &[]),
+                crate::reasoning::IntrinsicPremise {
+                    mode: crate::reasoning::EpistemicMode::Silent,
+                    premise_text: String::new(),
+                    known_facts: Vec::new(),
+                    unknown_boundary: None,
+                },
+            )
+        } else {
+            let conf = crate::pack::assess_hit_confidence(tokenizer, query, &eval_scored);
+            let mut all_slots = resident_sents.clone();
+            for ts in crate::serialize::split_pack_tokens_into_slots(tokenizer, &tail_packed.tokens)
+            {
+                if !all_slots.contains(&ts) {
+                    all_slots.push(ts);
+                }
             }
-        }
-        let reasoning = crate::reasoning::reason_over_pack(query, &all_slots);
-        let turn_premise =
-            crate::reasoning::render_intrinsic_premise(query, &all_slots, &conf, &reasoning);
+            let r = crate::reasoning::reason_over_pack(query, &all_slots);
+            let tp = crate::reasoning::render_intrinsic_premise(query, &all_slots, &conf, &r);
+            (r, tp)
+        };
 
         let (fleeting_tail_tokens, fleeting_tail_text) = match turn_premise.mode {
             crate::reasoning::EpistemicMode::Silent => (Vec::new(), String::new()),
@@ -1911,7 +1933,12 @@ impl OverlayEngine {
             }
         }
 
-        let full_premise_text = if resident_prefix_text.is_empty() {
+        let passthrough = turn_premise.mode == crate::reasoning::EpistemicMode::Silent;
+        let full_premise_text = if passthrough {
+            // Unmatched query: emit empty premise_text for clean normal LLM passthrough while
+            // keeping resident_prefix_tokens intact in session state for future domain turns.
+            String::new()
+        } else if resident_prefix_text.is_empty() {
             fleeting_tail_text.clone()
         } else if fleeting_tail_text.is_empty() {
             resident_prefix_text.clone()
@@ -1935,6 +1962,7 @@ impl OverlayEngine {
 
         OverlaySessionTurnResult {
             session_id: session_id.to_string(),
+            passthrough,
             premise: final_premise,
             resident_prefix_tokens,
             resident_prefix_text,
@@ -2163,6 +2191,7 @@ impl OverlayEngine {
         let t0 = Instant::now();
         if query.trim().is_empty() || budget_tokens == 0 || top_k == 0 {
             return OverlayStigmergyResult {
+                passthrough: true,
                 waves_fired: 0,
                 activated_shards: Vec::new(),
                 blackboard_symbols: Vec::new(),
@@ -2230,6 +2259,7 @@ impl OverlayEngine {
         let wave1 = search_all_shards(query, anchors, top_k.max(16));
         if wave1.is_empty() {
             return OverlayStigmergyResult {
+                passthrough: true,
                 waves_fired: 0,
                 activated_shards: Vec::new(),
                 blackboard_symbols: Vec::new(),
@@ -2349,8 +2379,10 @@ impl OverlayEngine {
             }
         }
 
+        let passthrough = slots.is_empty();
         let intrinsic_premise = crate::reasoning::join_premise_sentences(&slots);
         OverlayStigmergyResult {
+            passthrough,
             waves_fired,
             activated_shards,
             blackboard_symbols: blackboard,

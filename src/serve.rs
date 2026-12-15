@@ -693,7 +693,12 @@ fn dispatch_tool<T: Tokenizer>(
             let reason_abstain = reasoning_opt.as_ref().is_some_and(|r| r.abstain);
             let is_gated =
                 gate && (conf.level == PackConfidence::Insufficient || reason_abstain);
-            let final_pack_text = if is_gated {
+            let passthrough = !gate
+                && (packed.total_tokens == 0
+                    || (anchors.is_empty() && conf.query_coverage == 0.0));
+            let final_pack_text = if passthrough {
+                String::new()
+            } else if is_gated {
                 INSUFFICIENT_EVIDENCE_SENTINEL.to_string()
             } else if gate {
                 gate_pack_text(&conf, &packed.text)
@@ -701,28 +706,36 @@ fn dispatch_tool<T: Tokenizer>(
                 packed.text.clone()
             };
 
-            let hits_json: Vec<JsonVal> = packed
-                .hits
-                .iter()
-                .map(|h| {
-                    let src = match h.source {
-                        OverlaySource::Base { .. } => "base",
-                        OverlaySource::Delta => "delta",
-                    };
-                    obj(vec![
-                        ("fact_id", JsonVal::UInt(h.fact_id)),
-                        ("source", JsonVal::Str(src.to_string())),
-                        ("score", JsonVal::Num((h.score * 1000.0).round() / 1000.0)),
-                        ("text", JsonVal::Str(engine.hit_text(tokenizer, h))),
-                    ])
-                })
-                .collect();
+            let hits_json: Vec<JsonVal> = if passthrough {
+                Vec::new()
+            } else {
+                packed
+                    .hits
+                    .iter()
+                    .map(|h| {
+                        let src = match h.source {
+                            OverlaySource::Base { .. } => "base",
+                            OverlaySource::Delta => "delta",
+                        };
+                        obj(vec![
+                            ("fact_id", JsonVal::UInt(h.fact_id)),
+                            ("source", JsonVal::Str(src.to_string())),
+                            ("score", JsonVal::Num((h.score * 1000.0).round() / 1000.0)),
+                            ("text", JsonVal::Str(engine.hit_text(tokenizer, h))),
+                        ])
+                    })
+                    .collect()
+            };
 
+            let out_tokens = if passthrough { 0 } else { packed.total_tokens };
+            let out_base_hits = if passthrough { 0 } else { packed.base_hits };
+            let out_delta_hits = if passthrough { 0 } else { packed.delta_hits };
             let mut fields = vec![
+                ("passthrough", JsonVal::Bool(passthrough)),
                 ("pack_text", JsonVal::Str(final_pack_text)),
-                ("total_tokens", JsonVal::Num(packed.total_tokens as f64)),
-                ("base_hits", JsonVal::Num(packed.base_hits as f64)),
-                ("delta_hits", JsonVal::Num(packed.delta_hits as f64)),
+                ("total_tokens", JsonVal::Num(out_tokens as f64)),
+                ("base_hits", JsonVal::Num(out_base_hits as f64)),
+                ("delta_hits", JsonVal::Num(out_delta_hits as f64)),
                 ("dedup", JsonVal::Bool(dedup)),
                 ("confidence", JsonVal::Str(conf.level.as_str().to_string())),
                 (
@@ -738,7 +751,7 @@ fn dispatch_tool<T: Tokenizer>(
                 ("hits", JsonVal::Arr(hits_json)),
             ];
             if emit_slots {
-                let slot_vals: Vec<JsonVal> = if is_gated {
+                let slot_vals: Vec<JsonVal> = if is_gated || passthrough {
                     Vec::new()
                 } else {
                     raw_slots.into_iter().map(JsonVal::Str).collect()
@@ -746,16 +759,24 @@ fn dispatch_tool<T: Tokenizer>(
                 fields.push(("slots", JsonVal::Arr(slot_vals)));
             }
             if let Some(r) = reasoning_opt {
-                let eff_abstain = r.abstain || conf.level == PackConfidence::Insufficient;
+                let eff_abstain = if passthrough {
+                    false
+                } else {
+                    r.abstain || conf.level == PackConfidence::Insufficient
+                };
                 fields.push(("abstain", JsonVal::Bool(eff_abstain)));
                 fields.push((
                     "abstain_reason",
-                    match r.abstain_reason {
-                        Some(msg) => JsonVal::Str(msg.to_string()),
-                        None if conf.level == PackConfidence::Insufficient => {
-                            JsonVal::Str("insufficient_pack_confidence".to_string())
+                    if !eff_abstain {
+                        JsonVal::Null
+                    } else {
+                        match r.abstain_reason {
+                            Some(msg) => JsonVal::Str(msg.to_string()),
+                            None if conf.level == PackConfidence::Insufficient => {
+                                JsonVal::Str("insufficient_pack_confidence".to_string())
+                            }
+                            None => JsonVal::Null,
                         }
-                        None => JsonVal::Null,
                     },
                 ));
                 fields.push((
@@ -794,6 +815,7 @@ fn dispatch_tool<T: Tokenizer>(
                 .get("dedup_threshold")
                 .and_then(JsonVal::as_f64)
                 .unwrap_or(DEFAULT_DEDUP_THRESHOLD);
+            let gate = args.get("gate").and_then(JsonVal::as_bool).unwrap_or(false);
 
             let (hits, stats) = if multihop {
                 engine.search_multihop(tokenizer, query, &anchors, facet_mask, top_k)
@@ -816,15 +838,30 @@ fn dispatch_tool<T: Tokenizer>(
             let slots = split_pack_tokens_into_slots(tokenizer, &packed.tokens);
             let r = reason_over_pack(query, &slots);
             let premise = render_intrinsic_premise(query, &slots, &conf, &r);
-            let abstain = r.abstain || conf.level == PackConfidence::Insufficient;
-            let abstain_reason = match r.abstain_reason {
-                Some(msg) => JsonVal::Str(msg.to_string()),
-                None if conf.level == PackConfidence::Insufficient => {
-                    JsonVal::Str("insufficient_pack_confidence".to_string())
-                }
-                None => JsonVal::Null,
+            // When zero facts in Babelea match the query (and strict `gate: true` was not requested),
+            // cleanly pass through (`passthrough: true`, `abstain: false`, `pack_text: ""`) so the
+            // LLM responds normally with zero refusal sentinel; entity-matched U4 attribute traps
+            // (`!slots.is_empty() && r.abstain`) continue to abstain with `[EVIDENCE: INSUFFICIENT]`.
+            let passthrough = premise.mode == crate::reasoning::EpistemicMode::Silent && !gate;
+            let abstain = if passthrough {
+                false
+            } else {
+                r.abstain || conf.level == PackConfidence::Insufficient
             };
-            let pack_text = if abstain {
+            let abstain_reason = if !abstain {
+                JsonVal::Null
+            } else {
+                match r.abstain_reason {
+                    Some(msg) => JsonVal::Str(msg.to_string()),
+                    None if conf.level == PackConfidence::Insufficient => {
+                        JsonVal::Str("insufficient_pack_confidence".to_string())
+                    }
+                    None => JsonVal::Null,
+                }
+            };
+            let pack_text = if passthrough {
+                String::new()
+            } else if abstain {
                 INSUFFICIENT_EVIDENCE_SENTINEL.to_string()
             } else {
                 packed.text
@@ -871,15 +908,17 @@ fn dispatch_tool<T: Tokenizer>(
                 ]),
                 None => JsonVal::Null,
             };
-            let out_slots: Vec<JsonVal> = if abstain {
+            let out_slots: Vec<JsonVal> = if abstain || passthrough {
                 Vec::new()
             } else {
                 slots.into_iter().map(JsonVal::Str).collect()
             };
+            let reason_tokens = if passthrough { 0 } else { packed.total_tokens };
 
             Ok(obj(vec![
+                ("passthrough", JsonVal::Bool(passthrough)),
                 ("pack_text", JsonVal::Str(pack_text)),
-                ("total_tokens", JsonVal::Num(packed.total_tokens as f64)),
+                ("total_tokens", JsonVal::Num(reason_tokens as f64)),
                 ("confidence", JsonVal::Str(conf.level.as_str().to_string())),
                 (
                     "query_coverage",
@@ -959,6 +998,7 @@ fn dispatch_tool<T: Tokenizer>(
             let packed = engine.repack(tokenizer, &req, budget, facet_mask, top_k);
 
             Ok(obj(vec![
+                ("passthrough", JsonVal::Bool(packed.gated_empty)),
                 ("pack_text", JsonVal::Str(packed.text)),
                 ("total_tokens", JsonVal::Num(packed.total_tokens as f64)),
                 ("gated_empty", JsonVal::Bool(packed.gated_empty)),
@@ -1297,6 +1337,7 @@ fn dispatch_tool<T: Tokenizer>(
                 engine.session_turn(tokenizer, session_id, query, budget, resident_ratio, top_k);
             Ok(obj(vec![
                 ("session_id", JsonVal::Str(res.session_id)),
+                ("passthrough", JsonVal::Bool(res.passthrough)),
                 (
                     "epistemic_mode",
                     JsonVal::Str(res.premise.mode.as_str().to_string()),
@@ -1374,6 +1415,7 @@ fn dispatch_tool<T: Tokenizer>(
             );
             Ok(obj(vec![
                 ("session_id", JsonVal::Str(res.session_id)),
+                ("passthrough", JsonVal::Bool(!res.triggered)),
                 ("triggered", JsonVal::Bool(res.triggered)),
                 (
                     "novel_triggers",
@@ -1421,6 +1463,7 @@ fn dispatch_tool<T: Tokenizer>(
                 })
                 .collect();
             Ok(obj(vec![
+                ("passthrough", JsonVal::Bool(res.passthrough)),
                 ("waves_fired", JsonVal::UInt(res.waves_fired as u64)),
                 ("activated_shards", JsonVal::Arr(shards_json)),
                 (
