@@ -200,7 +200,7 @@ fn mcp_jsonrpc_serve_stdio_end_to_end() {
         .and_then(|r| r.get("tools"))
         .and_then(|t| t.as_arr())
         .unwrap();
-    assert_eq!(tools.len(), 12);
+    assert_eq!(tools.len(), 13);
 
     let r3 = parse_json(lines[2]).unwrap();
     let q_text = r3
@@ -412,6 +412,156 @@ fn mcp_dedup_query_and_neveremem_ingest_inject_decay_end_to_end() {
         .and_then(|v| v.as_u64())
         .unwrap();
     assert!(upd5 >= 1);
+
+    let _ = std::fs::remove_file(&bpack_path);
+    let _ = std::fs::remove_dir_all(&mem_repo);
+}
+
+#[test]
+fn v050_cross_script_phonetics_3hop_possessive_u4_and_mcp_reason_end_to_end() {
+    let tok = O200kTokenizer::try_new().expect("o200k tokenizer");
+    let mut store = Store::new();
+    let mut index = Index::new();
+    ingest_raw_facts(
+        &mut store,
+        &mut index,
+        &tok,
+        &[
+            // Cross-script English facts queried in Japanese Katakana (zero dictionary)
+            raw("User profile cache expires in 300 seconds."),
+            raw("The API gateway enforces a rate limit of 500 requests per minute."),
+            // 3-hop chain where Hop 2 shares zero tokens with the query + distractor
+            raw("バッチ処理ワーカーはクラスタ k8s-batch-east で動いている。"),
+            raw("k8s-batch-east はノードプール pool-g5 に属している。"),
+            raw("pool-g5 のGPU構成は NVIDIA A10G である。"),
+            raw("pool-c6 の構成は CPU 専用である。"),
+            // Chained possessive missing-attribute trap
+            raw("決済APIの担当者は高橋である。"),
+            raw("高橋の内線番号は4512番である。"),
+            // Symbolic date & sum facts
+            raw("2026-12-03にv0.2.0をデプロイした。"),
+            raw("2026-12-13にv0.4.0をデプロイした。"),
+            raw("2026-12-08にv0.3.0をデプロイした。"),
+            raw("新幹線の往復料金は28000円である。"),
+            raw("宿泊費は14000円である。"),
+            raw("現地交通費は3000円である。"),
+            // Distractors
+            raw("社内ポータルは東京リージョンで稼働している。"),
+            raw("監査ログの保存期間は90日間である。"),
+        ],
+        "ops",
+        20000,
+    );
+
+    let bpack_path = temp_path("mcp_v050", "bpack");
+    write_bpack(&bpack_path, &store, &index, &tok, &BuildOptions::default()).unwrap();
+    let mem_repo = temp_path("mcp_v050_nv", "dir");
+    let _ = std::fs::remove_dir_all(&mem_repo);
+
+    let mut engine = OverlayEngine::open(&bpack_path, None).unwrap();
+    engine.set_mem_repo(mem_repo.clone());
+    engine
+        .append_memory_turn(
+            &tok,
+            "s1",
+            "t1",
+            20000,
+            "Ops: Primary database replicas run in Frankfurt.",
+        )
+        .unwrap();
+
+    let input = [
+        // 1. Cross-script Katakana -> English .bpack lookup (cache <-> キャッシュ)
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"babelea_reason","arguments":{"query":"キャッシュの有効期間は何秒ですか？"}}}"#,
+        // 2. Cross-script 2-word compound (rate limit <-> レートリミット)
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"babelea_query","arguments":{"query":"レートリミットは毎分何回ですか？","gate":true}}}"#,
+        // 3. 3-hop chain retrieval + synthesis across .bpack (バッチ処理ワーカー -> k8s-batch-east -> pool-g5 -> NVIDIA A10G)
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"babelea_reason","arguments":{"query":"バッチ処理ワーカーのGPU構成は何ですか？"}}}"#,
+        // 4. Chained possessive missing-attribute U4 gate (高橋 found, 内線番号 found, 自宅住所 missing -> abstain!)
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"babelea_reason","arguments":{"query":"決済APIの担当者の自宅住所はどこですか？"}}}"#,
+        // 5. Symbolic chronological latest deploy
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"babelea_reason","arguments":{"query":"一番最近のデプロイはいつですか？"}}}"#,
+        // 6. Symbolic numeric unit-aligned sum
+        r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"babelea_reason","arguments":{"query":"出張旅費の料金の合計はいくらですか？"}}}"#,
+        // 7. Cross-script MemoryIndex episodic turn lookup (データベース <-> database)
+        r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"babelea_memory_pack","arguments":{"query":"データベースはどこですか？","budget_tokens":64}}}"#,
+        // 8. Cross-script Neveremem ingest + inject (ステージング <-> Staging)
+        r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"babelea_neveremem_ingest","arguments":{"text":"Staging cluster runs in Oregon us-west-2.","today":"2026-12-14"}}}"#,
+        r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"babelea_neveremem_inject","arguments":{"query":"ステージング環境はどこですか？","budget_tokens":64}}}"#,
+    ]
+    .join("
+")
+        + "
+";
+
+    let mut out = Vec::new();
+    serve_stdio(&mut engine, &tok, Cursor::new(input.as_bytes()), &mut out).unwrap();
+    let out_str = String::from_utf8(out).unwrap();
+    let lines: Vec<&str> = out_str.lines().collect();
+    assert_eq!(lines.len(), 9, "output:
+{out_str}");
+
+    let sc = |idx: usize| -> babelea::serve::JsonVal {
+        parse_json(lines[idx])
+            .unwrap()
+            .get("result")
+            .and_then(|r| r.get("structuredContent"))
+            .unwrap()
+            .clone()
+    };
+
+    // 1. Cross-script cache hit
+    let s1 = sc(0);
+    assert_eq!(s1.get("abstain").and_then(|v| v.as_bool()), Some(false), "s1: {s1:?}");
+    assert!(s1.get("pack_text").and_then(|v| v.as_str()).unwrap().contains("300 seconds"));
+    assert!(s1.get("cross_script_phonetic_hits").and_then(|v| v.as_u64()).unwrap() >= 1);
+
+    // 2. Cross-script rate limit compound hit passes U4 gate
+    let s2 = sc(1);
+    assert_eq!(s2.get("gated").and_then(|v| v.as_bool()), Some(false), "s2: {s2:?}");
+    assert!(s2.get("pack_text").and_then(|v| v.as_str()).unwrap().contains("500 requests"));
+
+    // 3. 3-hop chain expansion & synthesis
+    let s3 = sc(2);
+    assert_eq!(s3.get("abstain").and_then(|v| v.as_bool()), Some(false), "s3: {s3:?}");
+    let syn3 = s3.get("best_synthesis").and_then(|v| v.as_str()).unwrap();
+    assert!(syn3.contains("NVIDIA A10G"), "expected 3-hop NVIDIA A10G synthesis, got: {syn3}");
+
+    // 4. Possessive target U4 abstention
+    let s4 = sc(3);
+    assert_eq!(s4.get("abstain").and_then(|v| v.as_bool()), Some(true), "s4: {s4:?}");
+    assert_eq!(
+        s4.get("abstain_reason").and_then(|v| v.as_str()),
+        Some("missing_possessive_target_attribute")
+    );
+    assert_eq!(
+        s4.get("pack_text").and_then(|v| v.as_str()),
+        Some("[EVIDENCE: INSUFFICIENT]")
+    );
+
+    // 5. Symbolic latest date
+    let s5 = sc(4);
+    let syn5 = s5.get("best_synthesis").and_then(|v| v.as_str()).unwrap();
+    assert!(syn5.contains("2026-12-13"), "expected 2026-12-13, got: {syn5}");
+
+    // 6. Symbolic sum (28000 + 14000 + 3000 = 45000円)
+    let s6 = sc(5);
+    let syn6 = s6.get("best_synthesis").and_then(|v| v.as_str()).unwrap();
+    assert!(syn6.contains("45000円"), "expected 45000円, got: {syn6}");
+
+    // 7. Cross-script MemoryIndex
+    let s7 = sc(6);
+    assert!(
+        s7.get("pack_text").and_then(|v| v.as_str()).unwrap().contains("Frankfurt"),
+        "s7: {s7:?}"
+    );
+
+    // 8-9. Cross-script Neveremem
+    let s9 = sc(8);
+    assert!(
+        s9.get("pack_text").and_then(|v| v.as_str()).unwrap().contains("Oregon"),
+        "s9: {s9:?}"
+    );
 
     let _ = std::fs::remove_file(&bpack_path);
     let _ = std::fs::remove_dir_all(&mem_repo);

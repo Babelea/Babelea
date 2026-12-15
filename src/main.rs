@@ -4,9 +4,9 @@
 //! - `babelea run <file> <query> [--budget N] [--show-pack]`
 //! - `babelea export <input.bfacts|input.txt> <out.bpack> [--pack NAME]`
 //! - `babelea inspect <file.bpack>`
-//! - `babelea query-pack <file.bpack> <query> [--top-k N] [--budget N] [--facet NAME] [--tombstone FILE] [--dedup] [--profile FILE] [--show-pack]`
+//! - `babelea query-pack <file.bpack> <query> [--top-k N] [--budget N] [--facet NAME] [--tombstone FILE] [--dedup] [--multihop] [--reason] [--profile FILE] [--show-pack]`
 //! - `babelea serve <file.bpack> [--tombstone FILE] [--wal FILE] [--auto-compact N] [--mem-repo DIR]`
-//! - `babelea pipe <file.bpack> [--budget N] [--top-k N] [--bsrc FILE] [--gate] [--dedup] [--emit-slots] [--profile FILE]`
+//! - `babelea pipe <file.bpack> [--budget N] [--top-k N] [--bsrc FILE] [--gate] [--dedup] [--multihop] [--reason] [--emit-slots] [--profile FILE]`
 //! - `babelea sync <dir> <file.bpack> [--manifest FILE]`
 //! - `babelea tune <file.bpack> --queries <bench.jsonl> [--budget N] [--rounds R] [-o|--out tuning.json]`
 //! - `babelea bench [<file.bpack>...] [--synthetic N] [--queries FILE] [--iters N] [--budget N] [--top-k N] [--profile FILE]`
@@ -27,7 +27,13 @@ use babelea::neveremem::{
 };
 use babelea::normalize::canonical_iso_date;
 use babelea::overlay::OverlayEngine;
-use babelea::pack::{assess_hit_confidence, gate_pack_text, pack, PackConfig};
+use babelea::pack::{
+    assess_hit_confidence, gate_pack_text, pack, PackConfig, INSUFFICIENT_EVIDENCE_SENTINEL,
+};
+use babelea::reasoning::{
+    extract_phonetic_tokens, reason_over_pack, search_bpack_extended, PackReasoningResult,
+    PhoneticBpackIndex,
+};
 use babelea::retrieve::candidates_for_query;
 use babelea::serialize::{serialize, split_pack_tokens_into_slots};
 use babelea::serve::{parse_json, serve_stdio};
@@ -269,6 +275,8 @@ fn query_pack<T: Tokenizer>(
     facet: Option<&str>,
     tomb_path: Option<&str>,
     dedup: bool,
+    multihop: bool,
+    reason: bool,
     profile_path: Option<&str>,
     show_pack: bool,
     note: &str,
@@ -322,9 +330,22 @@ fn query_pack<T: Tokenizer>(
         let slot_cnt = split_pack_tokens_into_slots(tok, &out.tokens).len();
         (out.hit_count, slot_cnt, out.tokens, None)
     } else {
-        let q_tokens = tok.encode_text(query);
-        let (hits, stats) =
-            pack.search_block_max_wand(&q_tokens, facet_filter, tomb.as_ref(), top_k);
+        let need_phon = !extract_phonetic_tokens(query).is_empty() || multihop || reason;
+        let phon_idx = if need_phon {
+            Some(PhoneticBpackIndex::build(&pack, tok))
+        } else {
+            None
+        };
+        let (hits, stats) = search_bpack_extended(
+            &pack,
+            tok,
+            phon_idx.as_ref(),
+            query,
+            facet_filter,
+            tomb.as_ref(),
+            top_k,
+            multihop || reason,
+        );
         let (selected, packed_tokens) = if dedup {
             pack_hits_with_dedup(&pack, tok, &hits, budget)
         } else {
@@ -345,6 +366,17 @@ fn query_pack<T: Tokenizer>(
     }
     println!("hits: {}, packed: {}", hits_len, packed_count);
     println!("pack_tokens: {} (budget {})", packed_tokens.len(), budget);
+    if reason {
+        let slots = split_pack_tokens_into_slots(tok, &packed_tokens);
+        let r = reason_over_pack(query, &slots);
+        println!("reasoning_abstain: {}", r.abstain);
+        if let Some(ar) = r.abstain_reason {
+            println!("abstain_reason: {ar}");
+        }
+        if let Some(syn) = r.best_synthesis {
+            println!("synthesized: {syn}");
+        }
+    }
     if show_pack {
         println!("pack text:");
         println!("{}", tok.decode(&packed_tokens));
@@ -401,6 +433,7 @@ fn json_escape(s: &str) -> String {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn format_pipe_jsonl_record(
     id_str: &str,
     query: &str,
@@ -411,6 +444,7 @@ fn format_pipe_jsonl_record(
     coverage: f64,
     latency_us: u128,
     slots: Option<&[String]>,
+    reasoning: Option<&PackReasoningResult>,
 ) -> String {
     let mut rec = format!(
         "{{\"id\":{},\"query\":{},\"pack\":{},\"tokens\":{},\"hits\":{},\"confidence\":{},\"coverage\":{:.3},\"latency_us\":{}",
@@ -433,6 +467,23 @@ fn format_pipe_jsonl_record(
         }
         rec.push(']');
     }
+    if let Some(r) = reasoning {
+        let eff_abstain = r.abstain || confidence == "insufficient";
+        rec.push_str(&format!(",\"abstain\":{eff_abstain}"));
+        match r.abstain_reason {
+            Some(ar) => rec.push_str(&format!(",\"abstain_reason\":{}", json_escape(ar))),
+            None if confidence == "insufficient" => {
+                rec.push_str(",\"abstain_reason\":\"insufficient_pack_confidence\"");
+            }
+            None => rec.push_str(",\"abstain_reason\":null"),
+        }
+        match &r.best_synthesis {
+            Some(syn) if !eff_abstain => {
+                rec.push_str(&format!(",\"synthesized\":{}", json_escape(syn)));
+            }
+            _ => rec.push_str(",\"synthesized\":null"),
+        }
+    }
     rec.push('}');
     rec
 }
@@ -448,6 +499,8 @@ fn pipe_pack<T: Tokenizer>(
     bsrc_path: Option<&str>,
     gate_insufficient: bool,
     dedup: bool,
+    default_multihop: bool,
+    default_reason: bool,
     emit_slots: bool,
     profile_path: Option<&str>,
 ) {
@@ -468,6 +521,7 @@ fn pipe_pack<T: Tokenizer>(
             std::process::exit(1);
         })
     });
+    let phon_idx = PhoneticBpackIndex::build(&pack, tok);
 
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
@@ -479,50 +533,63 @@ fn pipe_pack<T: Tokenizer>(
         if trimmed.is_empty() {
             continue;
         }
-        let (id_str, query, budget, top_k, facet_name) = if trimmed.starts_with('{') {
-            match parse_json(trimmed) {
-                Ok(v) => {
-                    let id = v
-                        .get("id")
-                        .and_then(|x| {
-                            x.as_str()
-                                .map(str::to_string)
-                                .or_else(|| x.as_u64().map(|n| n.to_string()))
-                        })
-                        .unwrap_or_else(|| line_idx.to_string());
-                    let q = v
-                        .get("query")
-                        .and_then(|x| x.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    let b = v
-                        .get("budget")
-                        .and_then(|x| x.as_usize())
-                        .unwrap_or(default_budget);
-                    let k = v
-                        .get("top_k")
-                        .and_then(|x| x.as_usize())
-                        .unwrap_or(default_top_k);
-                    let f = v.get("facet").and_then(|x| x.as_str()).map(str::to_string);
-                    (id, q, b, k, f)
+        let (id_str, query, budget, top_k, facet_name, line_multihop, line_reason) =
+            if trimmed.starts_with('{') {
+                match parse_json(trimmed) {
+                    Ok(v) => {
+                        let id = v
+                            .get("id")
+                            .and_then(|x| {
+                                x.as_str()
+                                    .map(str::to_string)
+                                    .or_else(|| x.as_u64().map(|n| n.to_string()))
+                            })
+                            .unwrap_or_else(|| line_idx.to_string());
+                        let q = v
+                            .get("query")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let b = v
+                            .get("budget")
+                            .and_then(|x| x.as_usize())
+                            .unwrap_or(default_budget);
+                        let k = v
+                            .get("top_k")
+                            .and_then(|x| x.as_usize())
+                            .unwrap_or(default_top_k);
+                        let f = v.get("facet").and_then(|x| x.as_str()).map(str::to_string);
+                        let r = v
+                            .get("reason")
+                            .and_then(|x| x.as_bool())
+                            .unwrap_or(default_reason);
+                        let mh = v
+                            .get("multihop")
+                            .and_then(|x| x.as_bool())
+                            .unwrap_or(default_multihop || r);
+                        (id, q, b, k, f, mh, r)
+                    }
+                    Err(_) => (
+                        line_idx.to_string(),
+                        trimmed.to_string(),
+                        default_budget,
+                        default_top_k,
+                        None,
+                        default_multihop || default_reason,
+                        default_reason,
+                    ),
                 }
-                Err(_) => (
+            } else {
+                (
                     line_idx.to_string(),
                     trimmed.to_string(),
                     default_budget,
                     default_top_k,
                     None,
-                ),
-            }
-        } else {
-            (
-                line_idx.to_string(),
-                trimmed.to_string(),
-                default_budget,
-                default_top_k,
-                None,
-            )
-        };
+                    default_multihop || default_reason,
+                    default_reason,
+                )
+            };
 
         let t0 = Instant::now();
         let facet_mask = facet_name
@@ -557,9 +624,16 @@ fn pipe_pack<T: Tokenizer>(
                     gate_insufficient && res.gated,
                 )
             } else {
-                let q_tokens = tok.encode_text(&query);
-                let (hits, _stats) =
-                    pack.search_block_max_wand(&q_tokens, facet_mask, None, top_k);
+                let (hits, _stats) = search_bpack_extended(
+                    &pack,
+                    tok,
+                    Some(&phon_idx),
+                    &query,
+                    facet_mask,
+                    None,
+                    top_k,
+                    line_multihop,
+                );
 
                 let packed_tokens = if bsrc.is_some() {
                     pack.pack_with_verbatim_promotion(tok, &hits, budget, bsrc.as_ref(), 1)
@@ -595,11 +669,28 @@ fn pipe_pack<T: Tokenizer>(
             };
         let latency_us = t0.elapsed().as_micros();
 
+        let raw_slots = if emit_slots || line_reason {
+            split_pack_tokens_into_slots(tok, &packed_tokens)
+        } else {
+            Vec::new()
+        };
+        let reasoning_opt = if line_reason {
+            Some(reason_over_pack(&query, &raw_slots))
+        } else {
+            None
+        };
+        let eff_gated = gated
+            || (gate_insufficient && reasoning_opt.as_ref().is_some_and(|r| r.abstain));
+        let eff_final_text = if eff_gated {
+            INSUFFICIENT_EVIDENCE_SENTINEL.to_string()
+        } else {
+            final_text
+        };
         let slot_vec = if emit_slots {
-            if gated {
+            if eff_gated {
                 Some(Vec::new())
             } else {
-                Some(split_pack_tokens_into_slots(tok, &packed_tokens))
+                Some(raw_slots)
             }
         } else {
             None
@@ -608,13 +699,14 @@ fn pipe_pack<T: Tokenizer>(
         let rec = format_pipe_jsonl_record(
             &id_str,
             &query,
-            &final_text,
+            &eff_final_text,
             packed_tokens.len(),
             hits_len,
             conf_str,
             coverage,
             latency_us,
             slot_vec.as_deref(),
+            reasoning_opt.as_ref(),
         );
         let _ = writeln!(out, "{rec}");
         let _ = out.flush();
@@ -848,9 +940,9 @@ fn usage() -> ! {
          babelea run <file> <query> [--budget N] [--show-pack]\n  \
          babelea export <input.bfacts|input.txt> <out.bpack> [--pack NAME]\n  \
          babelea inspect <file.bpack>\n  \
-         babelea query-pack <file.bpack> <query> [--top-k N] [--budget N] [--facet NAME] [--tombstone FILE] [--dedup] [--profile FILE] [--show-pack]\n  \
+         babelea query-pack <file.bpack> <query> [--top-k N] [--budget N] [--facet NAME] [--tombstone FILE] [--dedup] [--multihop] [--reason] [--profile FILE] [--show-pack]\n  \
          babelea serve <file.bpack> [--tombstone FILE] [--wal FILE] [--auto-compact N] [--mem-repo DIR]\n  \
-         babelea pipe <file.bpack> [--budget N] [--top-k N] [--bsrc FILE] [--gate] [--dedup] [--emit-slots] [--profile FILE]\n  \
+         babelea pipe <file.bpack> [--budget N] [--top-k N] [--bsrc FILE] [--gate] [--dedup] [--multihop] [--reason] [--emit-slots] [--profile FILE]\n  \
          babelea sync <dir> <file.bpack> [--manifest FILE]\n  \
          babelea tune <file.bpack> --queries <bench.jsonl> [--budget N] [--rounds R] [-o|--out tuning.json]\n  \
          babelea bench [<file.bpack>...] [--synthetic N] [--queries FILE] [--iters N] [--budget N] [--top-k N] [--profile FILE]\n  \
@@ -914,6 +1006,8 @@ fn main() {
             let mut facet: Option<String> = None;
             let mut tomb: Option<String> = None;
             let mut dedup = false;
+            let mut multihop = false;
+            let mut reason = false;
             let mut profile: Option<String> = None;
             let mut show_pack = false;
             let mut i = 3;
@@ -939,6 +1033,14 @@ fn main() {
                         dedup = true;
                         i += 1;
                     }
+                    "--multihop" => {
+                        multihop = true;
+                        i += 1;
+                    }
+                    "--reason" => {
+                        reason = true;
+                        i += 1;
+                    }
                     "--profile" if i + 1 < args.len() => {
                         profile = Some(args[i + 1].clone());
                         i += 2;
@@ -960,6 +1062,8 @@ fn main() {
                     facet.as_deref(),
                     tomb.as_deref(),
                     dedup,
+                    multihop,
+                    reason,
                     profile.as_deref(),
                     show_pack,
                     "",
@@ -975,6 +1079,8 @@ fn main() {
                         facet.as_deref(),
                         tomb.as_deref(),
                         dedup,
+                        multihop,
+                        reason,
                         profile.as_deref(),
                         show_pack,
                         " (fallback)",
@@ -1041,6 +1147,8 @@ fn main() {
             let mut bsrc: Option<String> = None;
             let mut gate = false;
             let mut dedup = false;
+            let mut multihop = false;
+            let mut reason = false;
             let mut emit_slots = false;
             let mut profile: Option<String> = None;
             let mut i = 2;
@@ -1066,6 +1174,14 @@ fn main() {
                         dedup = true;
                         i += 1;
                     }
+                    "--multihop" => {
+                        multihop = true;
+                        i += 1;
+                    }
+                    "--reason" => {
+                        reason = true;
+                        i += 1;
+                    }
                     "--emit-slots" => {
                         emit_slots = true;
                         i += 1;
@@ -1086,6 +1202,8 @@ fn main() {
                     bsrc.as_deref(),
                     gate,
                     dedup,
+                    multihop,
+                    reason,
                     emit_slots,
                     profile.as_deref(),
                 ),
@@ -1097,6 +1215,8 @@ fn main() {
                     bsrc.as_deref(),
                     gate,
                     dedup,
+                    multihop,
+                    reason,
                     emit_slots,
                     profile.as_deref(),
                 ),
@@ -1390,6 +1510,7 @@ mod tests {
             0.75,
             42,
             Some(&["Blue umbrella in stand.".to_string()]),
+            None,
         );
         let parsed = parse_json(&rec).unwrap();
         assert_eq!(parsed.get("id").and_then(|v| v.as_str()), Some("q1"));

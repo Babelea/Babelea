@@ -18,7 +18,10 @@ use crate::neveremem::{
 };
 use crate::normalize::canonical_iso_date;
 use crate::overlay::{OverlayEngine, OverlaySource};
-use crate::pack::{assess_hit_confidence, gate_pack_text, PackConfidence};
+use crate::pack::{
+    assess_hit_confidence, gate_pack_text, PackConfidence, INSUFFICIENT_EVIDENCE_SENTINEL,
+};
+use crate::reasoning::reason_over_pack;
 use crate::repack::{Checkpoint, RepackRequest};
 use crate::serialize::split_pack_tokens_into_slots;
 use crate::text_norm::DEFAULT_DEDUP_THRESHOLD;
@@ -440,16 +443,32 @@ fn tools_list_result() -> JsonVal {
         JsonVal::Arr(vec![
             tool_schema(
                 "babelea_query",
-                "Run deterministic Block-Max WAND + delta overlay retrieval over the resident .bpack (with optional conflict-safe DedupSignature, attribute-aware U4 confidence gate, and non-shared slot output).",
+                "Run deterministic Block-Max WAND + cross-script Katakana<->ASCII Metaphone + delta overlay retrieval over the resident .bpack (with optional 2-3 hop bridge expansion, conflict-safe DedupSignature, attribute/possessive U4 gate, non-shared slot output, and deterministic reasoning).",
                 vec![
                     ("query", "string", "Search query text."),
                     ("top_k", "integer", "Max hits to return (default 16)."),
                     ("budget_tokens", "integer", "Token budget for packed context (default 256)."),
                     ("facet", "string", "Optional pack/facet name filter."),
+                    ("multihop", "boolean", "Expand 2-3 hop directional entity bridges (RHS -> LHS) across .bpack + delta (default false, or true when 'reason' is true)."),
+                    ("reason", "boolean", "Run deterministic v0.5.0 symbolic/multi-hop/multi-clause reasoning and possessive U4 audit over packed slots (default false)."),
                     ("dedup", "boolean", "Suppress near-duplicate paraphrases while preserving numeric and negation contrasts (default false)."),
                     ("dedup_threshold", "number", "Stem-overlap threshold for conflict-safe DedupSignature (0.5..1.0, default 0.88)."),
-                    ("gate", "boolean", "Apply attribute-aware U4 confidence gate ([EVIDENCE: INSUFFICIENT]) when ungrounded (default false)."),
+                    ("gate", "boolean", "Apply attribute & possessive U4 confidence gate ([EVIDENCE: INSUFFICIENT]) when ungrounded (default false)."),
                     ("emit_slots", "boolean", "Include token-space delimiter-split 'slots' array for non-shared reader contexts (default false)."),
+                ],
+                &["query"],
+            ),
+            tool_schema(
+                "babelea_reason",
+                "Retrieve (Block-Max WAND + zero-dict Katakana<->ASCII Metaphone + 2-3 hop RHS->LHS bridge expansion + conflict-safe DedupSignature) and execute deterministic v0.5.0 reasoning (2-3 hop chain synthesis, symbolic date/math operators, coordinated multi-clause pairing, and possessive target-attribute U4 abstention).",
+                vec![
+                    ("query", "string", "Question or task query text."),
+                    ("top_k", "integer", "Max candidate hits after multi-hop expansion (default 24)."),
+                    ("budget_tokens", "integer", "Exact token budget for packed slots (default 256)."),
+                    ("facet", "string", "Optional pack/facet name filter."),
+                    ("multihop", "boolean", "Enable 2-3 hop directional RHS->LHS bridge expansion (default true)."),
+                    ("dedup", "boolean", "Enable conflict-safe DedupSignature near-duplicate suppression (default true)."),
+                    ("dedup_threshold", "number", "Stem-overlap threshold for DedupSignature (0.5..1.0, default 0.88)."),
                 ],
                 &["query"],
             ),
@@ -595,6 +614,11 @@ fn dispatch_tool<T: Tokenizer>(
                 .and_then(|f| engine.facet_mask_for_pack(f));
             let anchors = str_list(args.get("anchors"));
 
+            let reason = args.get("reason").and_then(JsonVal::as_bool).unwrap_or(false);
+            let multihop = args
+                .get("multihop")
+                .and_then(JsonVal::as_bool)
+                .unwrap_or(reason);
             let dedup = args.get("dedup").and_then(JsonVal::as_bool).unwrap_or(false);
             let dedup_threshold = args
                 .get("dedup_threshold")
@@ -606,7 +630,11 @@ fn dispatch_tool<T: Tokenizer>(
                 .and_then(JsonVal::as_bool)
                 .unwrap_or(false);
 
-            let (hits, stats) = engine.search(tokenizer, query, &anchors, facet_mask, top_k);
+            let (hits, stats) = if multihop {
+                engine.search_multihop(tokenizer, query, &anchors, facet_mask, top_k)
+            } else {
+                engine.search(tokenizer, query, &anchors, facet_mask, top_k)
+            };
             let packed = if dedup {
                 engine.pack_hits_dedup(tokenizer, &hits, budget, 0.0, dedup_threshold, stats)
             } else {
@@ -620,8 +648,18 @@ fn dispatch_tool<T: Tokenizer>(
                 .map(|h| (h.score, engine.hit_tokens(h)))
                 .collect();
             let conf = assess_hit_confidence(tokenizer, query, &scored_items);
-            let is_gated = gate && conf.level == PackConfidence::Insufficient;
-            let final_pack_text = if gate {
+            let raw_slots = split_pack_tokens_into_slots(tokenizer, &packed.tokens);
+            let reasoning_opt = if reason {
+                Some(reason_over_pack(query, &raw_slots))
+            } else {
+                None
+            };
+            let reason_abstain = reasoning_opt.as_ref().is_some_and(|r| r.abstain);
+            let is_gated =
+                gate && (conf.level == PackConfidence::Insufficient || reason_abstain);
+            let final_pack_text = if is_gated {
+                INSUFFICIENT_EVIDENCE_SENTINEL.to_string()
+            } else if gate {
                 gate_pack_text(&conf, &packed.text)
             } else {
                 packed.text.clone()
@@ -667,14 +705,169 @@ fn dispatch_tool<T: Tokenizer>(
                 let slot_vals: Vec<JsonVal> = if is_gated {
                     Vec::new()
                 } else {
-                    split_pack_tokens_into_slots(tokenizer, &packed.tokens)
-                        .into_iter()
-                        .map(JsonVal::Str)
-                        .collect()
+                    raw_slots.into_iter().map(JsonVal::Str).collect()
                 };
                 fields.push(("slots", JsonVal::Arr(slot_vals)));
             }
+            if let Some(r) = reasoning_opt {
+                let eff_abstain = r.abstain || conf.level == PackConfidence::Insufficient;
+                fields.push(("abstain", JsonVal::Bool(eff_abstain)));
+                fields.push((
+                    "abstain_reason",
+                    match r.abstain_reason {
+                        Some(msg) => JsonVal::Str(msg.to_string()),
+                        None if conf.level == PackConfidence::Insufficient => {
+                            JsonVal::Str("insufficient_pack_confidence".to_string())
+                        }
+                        None => JsonVal::Null,
+                    },
+                ));
+                fields.push((
+                    "cross_script_phonetic_hits",
+                    JsonVal::Num(r.cross_script_phonetic_hits as f64),
+                ));
+                fields.push((
+                    "best_synthesis",
+                    if eff_abstain {
+                        JsonVal::Null
+                    } else {
+                        r.best_synthesis.map(JsonVal::Str).unwrap_or(JsonVal::Null)
+                    },
+                ));
+            }
             Ok(obj(fields))
+        }
+        "babelea_reason" | "babelea/reason" => {
+            let query = args
+                .get("query")
+                .and_then(JsonVal::as_str)
+                .ok_or_else(|| "missing required string 'query'".to_string())?;
+            let top_k = args.get("top_k").and_then(JsonVal::as_usize).unwrap_or(24);
+            let budget = args
+                .get("budget_tokens")
+                .and_then(JsonVal::as_usize)
+                .unwrap_or(256);
+            let facet_mask = args
+                .get("facet")
+                .and_then(JsonVal::as_str)
+                .and_then(|f| engine.facet_mask_for_pack(f));
+            let anchors = str_list(args.get("anchors"));
+            let multihop = args.get("multihop").and_then(JsonVal::as_bool).unwrap_or(true);
+            let dedup = args.get("dedup").and_then(JsonVal::as_bool).unwrap_or(true);
+            let dedup_threshold = args
+                .get("dedup_threshold")
+                .and_then(JsonVal::as_f64)
+                .unwrap_or(DEFAULT_DEDUP_THRESHOLD);
+
+            let (hits, stats) = if multihop {
+                engine.search_multihop(tokenizer, query, &anchors, facet_mask, top_k)
+            } else {
+                engine.search(tokenizer, query, &anchors, facet_mask, top_k)
+            };
+            let packed = if dedup {
+                engine.pack_hits_dedup(tokenizer, &hits, budget, 0.0, dedup_threshold, stats)
+            } else {
+                engine.pack_hits(tokenizer, &hits, budget, 0.0, stats)
+            };
+
+            let scored_items: Vec<(f64, Vec<u32>)> = packed
+                .hits
+                .iter()
+                .take(8)
+                .map(|h| (h.score, engine.hit_tokens(h)))
+                .collect();
+            let conf = assess_hit_confidence(tokenizer, query, &scored_items);
+            let slots = split_pack_tokens_into_slots(tokenizer, &packed.tokens);
+            let r = reason_over_pack(query, &slots);
+            let abstain = r.abstain || conf.level == PackConfidence::Insufficient;
+            let abstain_reason = match r.abstain_reason {
+                Some(msg) => JsonVal::Str(msg.to_string()),
+                None if conf.level == PackConfidence::Insufficient => {
+                    JsonVal::Str("insufficient_pack_confidence".to_string())
+                }
+                None => JsonVal::Null,
+            };
+            let pack_text = if abstain {
+                INSUFFICIENT_EVIDENCE_SENTINEL.to_string()
+            } else {
+                packed.text
+            };
+            let chains_json: Vec<JsonVal> = r
+                .multihop_chains
+                .into_iter()
+                .map(|c| {
+                    obj(vec![
+                        ("hop1_idx", JsonVal::UInt(c.hop1_idx as u64)),
+                        (
+                            "mid_idx",
+                            c.mid_idx
+                                .map(|m| JsonVal::UInt(m as u64))
+                                .unwrap_or(JsonVal::Null),
+                        ),
+                        ("final_idx", JsonVal::UInt(c.final_idx as u64)),
+                        (
+                            "bridge_entities",
+                            JsonVal::Arr(c.bridge_entities.into_iter().map(JsonVal::Str).collect()),
+                        ),
+                        ("synthesized_text", JsonVal::Str(c.synthesized_text)),
+                    ])
+                })
+                .collect();
+            let sym_json: Vec<JsonVal> = r
+                .symbolic_candidates
+                .into_iter()
+                .map(|(ans, ev)| {
+                    obj(vec![
+                        ("answer", JsonVal::Str(ans)),
+                        (
+                            "evidence",
+                            JsonVal::Arr(ev.into_iter().map(JsonVal::Str).collect()),
+                        ),
+                    ])
+                })
+                .collect();
+            let coord_json = match r.coordinated_pair {
+                Some((i1, i2, txt)) => obj(vec![
+                    ("first_idx", JsonVal::UInt(i1 as u64)),
+                    ("second_idx", JsonVal::UInt(i2 as u64)),
+                    ("synthesized_text", JsonVal::Str(txt)),
+                ]),
+                None => JsonVal::Null,
+            };
+            let out_slots: Vec<JsonVal> = if abstain {
+                Vec::new()
+            } else {
+                slots.into_iter().map(JsonVal::Str).collect()
+            };
+
+            Ok(obj(vec![
+                ("pack_text", JsonVal::Str(pack_text)),
+                ("total_tokens", JsonVal::Num(packed.total_tokens as f64)),
+                ("confidence", JsonVal::Str(conf.level.as_str().to_string())),
+                (
+                    "query_coverage",
+                    JsonVal::Num((conf.query_coverage * 1000.0).round() / 1000.0),
+                ),
+                ("abstain", JsonVal::Bool(abstain)),
+                ("abstain_reason", abstain_reason),
+                (
+                    "cross_script_phonetic_hits",
+                    JsonVal::Num(r.cross_script_phonetic_hits as f64),
+                ),
+                (
+                    "best_synthesis",
+                    if abstain {
+                        JsonVal::Null
+                    } else {
+                        r.best_synthesis.map(JsonVal::Str).unwrap_or(JsonVal::Null)
+                    },
+                ),
+                ("slots", JsonVal::Arr(out_slots)),
+                ("multihop_chains", JsonVal::Arr(chains_json)),
+                ("symbolic_candidates", JsonVal::Arr(sym_json)),
+                ("coordinated_pair", coord_json),
+                ("elapsed_us", JsonVal::Num(packed.stats.elapsed_us as f64)),
+            ]))
         }
         "babelea_repack" | "babelea/repack" => {
             let original_request = args

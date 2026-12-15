@@ -121,6 +121,8 @@ pub struct MemoryIndex {
     odd_stem_len: f64,
     odd_count: usize,
     lexicon: HashMap<String, Vec<String>>,
+    katakana_phon_postings: HashMap<String, Vec<usize>>,
+    ascii_phon_postings: HashMap<String, Vec<usize>>,
 }
 
 impl Default for MemoryIndex {
@@ -144,6 +146,8 @@ impl MemoryIndex {
             odd_stem_len: 0.0,
             odd_count: 0,
             lexicon: HashMap::new(),
+            katakana_phon_postings: HashMap::new(),
+            ascii_phon_postings: HashMap::new(),
         }
     }
 
@@ -242,6 +246,16 @@ impl MemoryIndex {
         for st in stem_tf.keys() {
             *self.df.entry(st.clone()).or_insert(0) += 1;
             self.postings.entry(st.clone()).or_default().push(idx);
+        }
+        for pt in crate::reasoning::extract_phonetic_tokens(body) {
+            let list = if pt.is_katakana {
+                self.katakana_phon_postings.entry(pt.skeleton).or_default()
+            } else {
+                self.ascii_phon_postings.entry(pt.skeleton).or_default()
+            };
+            if list.last().copied() != Some(idx) {
+                list.push(idx);
+            }
         }
         let sess_vec = self.session_turns.entry(session_id.clone()).or_default();
         let pos_in_session = sess_vec.len();
@@ -421,6 +435,35 @@ impl MemoryIndex {
                     let dl = self.turns[ti].stem_len;
                     base_sc[ti] += (*weight) * bm25_term_score(tf, dl, avgdl, idf, k1, b);
                     matched_per_turn.entry(ti).or_default().push(qi);
+                }
+            }
+        }
+
+        // Cross-script Katakana <-> ASCII phonological Metaphone bridge:
+        // Fires strictly when query has Katakana or corpus contains Katakana turns,
+        // preserving 100% bit-exact behavior on pure-English LoCoMo / LongMemEval-S.
+        let q_phon = crate::reasoning::extract_phonetic_tokens(query);
+        let has_q_kata = q_phon.iter().any(|p| p.is_katakana);
+        if !q_phon.is_empty() && (has_q_kata || !self.katakana_phon_postings.is_empty()) {
+            for qt in &q_phon {
+                let target_map = if qt.is_katakana {
+                    &self.ascii_phon_postings
+                } else {
+                    if self.katakana_phon_postings.is_empty() {
+                        continue;
+                    }
+                    &self.katakana_phon_postings
+                };
+                for (skel, dlist) in target_map {
+                    if crate::reasoning::phonetic_skeletons_match(&qt.skeleton, skel) {
+                        let df_v = dlist.len() as f64;
+                        let idf = ((n_docs - df_v + 0.5) / (df_v + 0.5) + 1.0).ln().max(1.0);
+                        let exact_w = if skel == &qt.skeleton { 1.15 } else { 0.90 };
+                        for &ti in dlist {
+                            let dl = self.turns[ti].stem_len;
+                            base_sc[ti] += exact_w * bm25_term_score(1.0, dl, avgdl, idf, k1, b);
+                        }
+                    }
                 }
             }
         }

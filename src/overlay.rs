@@ -102,6 +102,7 @@ pub struct OverlayEngine {
     memory: MemoryIndex,
     next_delta_salt: u64,
     pending_compaction: Option<PendingCompaction>,
+    phonetic_index: std::sync::OnceLock<crate::reasoning::PhoneticBpackIndex>,
 }
 
 struct PendingCompaction {
@@ -141,6 +142,7 @@ impl OverlayEngine {
             memory: MemoryIndex::new(),
             next_delta_salt: 1,
             pending_compaction: None,
+            phonetic_index: std::sync::OnceLock::new(),
         })
     }
 
@@ -188,6 +190,7 @@ impl OverlayEngine {
             memory: MemoryIndex::new(),
             next_delta_salt: 1,
             pending_compaction: None,
+            phonetic_index: std::sync::OnceLock::new(),
         }
     }
 
@@ -856,6 +859,68 @@ impl OverlayEngine {
             }
         }
 
+        // 3) Zero-dictionary Cross-Script Katakana <-> ASCII Metaphone Bridge:
+        // Strictly matches opposite scripts (Katakana query <-> ASCII facts or vice versa).
+        let q_phon = crate::reasoning::extract_phonetic_tokens(query_text);
+        if !q_phon.is_empty() {
+            let phon_idx = self.phonetic_index.get_or_init(|| {
+                crate::reasoning::PhoneticBpackIndex::build(&self.base, tokenizer)
+            });
+            if q_phon.iter().any(|p| p.is_katakana) || phon_idx.has_katakana() {
+                for ph in phon_idx.search_cross_script(
+                    &self.base,
+                    &q_phon,
+                    facet_filter,
+                    Some(&self.tombstone),
+                    base_k,
+                ) {
+                    merged
+                        .entry(ph.fact_id)
+                        .and_modify(|e| e.score += ph.score)
+                        .or_insert(OverlayHit {
+                            fact_id: ph.fact_id,
+                            source: OverlaySource::Base {
+                                dense_id: ph.dense_id,
+                            },
+                            score: ph.score,
+                            anchor_matched: false,
+                        });
+                }
+            }
+            if !self.delta_store.is_empty() {
+                let total_docs =
+                    (self.base.doc_count() + self.delta_store.len() as u64).max(2) as f64;
+                let base_idf = (total_docs / 1.5).log2().max(1.5);
+                for fact in self.delta_store.all_facts() {
+                    if let Some(mask) = facet_filter {
+                        let fbits = self.delta_facets.get(&fact.id).copied().unwrap_or(u64::MAX);
+                        if (fbits & mask) == 0 {
+                            continue;
+                        }
+                    }
+                    let text = tokenizer.decode(&fact.block.tokens);
+                    let f_phon = crate::reasoning::extract_phonetic_tokens(&text);
+                    let xhits =
+                        crate::reasoning::count_cross_script_phonetic_hits(&q_phon, &f_phon);
+                    if xhits > 0 {
+                        let add_sc = (xhits as f64) * base_idf * 2.2;
+                        merged
+                            .entry(fact.id)
+                            .and_modify(|e| {
+                                e.source = OverlaySource::Delta;
+                                e.score += add_sc;
+                            })
+                            .or_insert(OverlayHit {
+                                fact_id: fact.id,
+                                source: OverlaySource::Delta,
+                                score: add_sc,
+                                anchor_matched: false,
+                            });
+                    }
+                }
+            }
+        }
+
         let mut results: Vec<OverlayHit> = merged.into_values().collect();
         results.sort_by(|a, b| {
             b.score
@@ -870,6 +935,109 @@ impl OverlayEngine {
             delta_candidates,
             elapsed_us: t0.elapsed().as_micros(),
         };
+        (results, stats)
+    }
+
+    /// 2–3 hop directional entity-chain search (`RHS(S_1) -> LHS(S_2) [-> LHS(S_3)]`)
+    /// across both `mmap` `.bpack` and live delta overlay, pulling intermediate and
+    /// terminal facts that share zero surface tokens with the original query.
+    pub fn search_multihop<T: Tokenizer>(
+        &self,
+        tokenizer: &T,
+        query_text: &str,
+        anchor_texts: &[String],
+        facet_filter: Option<u64>,
+        top_k: usize,
+    ) -> (Vec<OverlayHit>, OverlaySearchStats) {
+        let t0 = Instant::now();
+        let (hop1, mut stats) =
+            self.search(tokenizer, query_text, anchor_texts, facet_filter, top_k);
+        if hop1.is_empty() || top_k == 0 {
+            return (hop1, stats);
+        }
+
+        let mut merged: HashMap<FactId, OverlayHit> =
+            hop1.iter().map(|h| (h.fact_id, h.clone())).collect();
+        let mut queried_bridges: Vec<String> = Vec::new();
+        let mut hop2_accepted: Vec<(OverlayHit, String)> = Vec::new();
+
+        for seed in hop1.iter().take(6) {
+            let seed_text = self.hit_text(tokenizer, seed);
+            for b1 in crate::reasoning::extract_rhs_bridge_entities(&seed_text, query_text) {
+                if queried_bridges.len() >= 6
+                    || queried_bridges.iter().any(|x| x.eq_ignore_ascii_case(&b1))
+                {
+                    continue;
+                }
+                queried_bridges.push(b1.clone());
+                let (cand2, st2) = self.search(tokenizer, &b1, &[], facet_filter, 8);
+                stats.base_stats.docs_scored += st2.base_stats.docs_scored;
+                stats.base_stats.blocks_skipped += st2.base_stats.blocks_skipped;
+                stats.base_stats.blocks_decoded += st2.base_stats.blocks_decoded;
+                stats.delta_candidates += st2.delta_candidates;
+                for mut h2 in cand2 {
+                    let t2 = self.hit_text(tokenizer, &h2);
+                    if crate::reasoning::fact_lhs_mentions_entity(&t2, &b1) {
+                        h2.score = (seed.score * 0.88).max(h2.score * 0.75);
+                        merged
+                            .entry(h2.fact_id)
+                            .and_modify(|e| {
+                                if h2.score > e.score {
+                                    e.score = h2.score;
+                                }
+                            })
+                            .or_insert_with(|| h2.clone());
+                        if hop2_accepted.len() < 6
+                            && !hop2_accepted.iter().any(|(x, _)| x.fact_id == h2.fact_id)
+                        {
+                            hop2_accepted.push((h2, t2));
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut hop3_queries = 0usize;
+        for (h2, t2) in &hop2_accepted {
+            for b2 in crate::reasoning::extract_rhs_bridge_entities(t2, query_text) {
+                if hop3_queries >= 6
+                    || queried_bridges.iter().any(|x| x.eq_ignore_ascii_case(&b2))
+                {
+                    continue;
+                }
+                queried_bridges.push(b2.clone());
+                hop3_queries += 1;
+                let (cand3, st3) = self.search(tokenizer, &b2, &[], facet_filter, 8);
+                stats.base_stats.docs_scored += st3.base_stats.docs_scored;
+                stats.base_stats.blocks_skipped += st3.base_stats.blocks_skipped;
+                stats.base_stats.blocks_decoded += st3.base_stats.blocks_decoded;
+                stats.delta_candidates += st3.delta_candidates;
+                for mut h3 in cand3 {
+                    let t3 = self.hit_text(tokenizer, &h3);
+                    if crate::reasoning::fact_lhs_mentions_entity(&t3, &b2) {
+                        h3.score = (h2.score * 0.90).max(h3.score * 0.70);
+                        merged
+                            .entry(h3.fact_id)
+                            .and_modify(|e| {
+                                if h3.score > e.score {
+                                    e.score = h3.score;
+                                }
+                            })
+                            .or_insert(h3);
+                    }
+                }
+            }
+        }
+
+        let mut results: Vec<OverlayHit> = merged.into_values().collect();
+        results.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.fact_id.cmp(&b.fact_id))
+        });
+        results.truncate(top_k);
+        stats.elapsed_us = t0.elapsed().as_micros();
         (results, stats)
     }
 
@@ -1117,6 +1285,7 @@ impl OverlayEngine {
 
         // Swap to compacted mmap base and clear delta + tombstone.
         self.base = Bpack::open(out_path)?;
+        self.phonetic_index = std::sync::OnceLock::new();
         self.tombstone = Tombstone::new(self.base.num_facts());
         if let Some(p) = &self.tombstone_path {
             self.tombstone.save_to_path(p)?;
@@ -1389,6 +1558,7 @@ impl OverlayEngine {
         let new_base = Bpack::open(&out_path)?;
         let new_tomb = Tombstone::new(new_base.num_facts());
         self.base = new_base;
+        self.phonetic_index = std::sync::OnceLock::new();
         self.tombstone = new_tomb;
 
         let mut surviving_store = Store::new();

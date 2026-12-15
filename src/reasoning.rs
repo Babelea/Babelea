@@ -1,0 +1,2035 @@
+//! Zero-training phonological, multi-hop, symbolic, multi-clause, and linear-algebraic
+//! reasoning primitives extracted and generalized from `Babelea-Minidora v0.5.0` (`c917dfe`).
+//!
+//! Operates with **zero neural weights, zero external crates, and zero hardcoded domain dictionaries**:
+//! 1. **Zero-Dictionary Katakana ↔ ASCII Metaphone Consonant-Skeleton Bridge**: Pure phonological
+//!    mora/consonant projection matching `キャッシュ ↔ cache`, `データベース ↔ database`,
+//!    `ステージング ↔ staging`, `リージョン ↔ region`, `レートリミット ↔ rate limit`,
+//!    `メトリクスサーバー ↔ metrics server`, etc., plus [`PhoneticBpackIndex`] for $O(1)$
+//!    cross-script `.bpack` lookup.
+//! 2. **2–3 Hop Directional Entity-Chain Chasing & `.bpack` Multi-Hop Expansion**: Discovers
+//!    transitive chains `RHS(S_1) -> LHS(S_2) [-> LHS(S_3)]` across slots and expands 2nd/3rd-hop
+//!    bridge entities directly over `.bpack` / `OverlayEngine`.
+//! 3. **Possessive Target-Attribute `U4` Gate** ([`violates_possessive_target_u4`]): Blocks
+//!    chained possessive hallucination traps (`"決済APIの担当者の自宅住所はどこ？"` /
+//!    `"What is the home address of the billing API owner?"`) when the intermediate entity
+//!    matches but the terminal queried attribute is unreachable across all hops.
+//! 4. **Deterministic Symbolic Temporal & Numeric Micro-Operators**: Chronological `latest` /
+//!    `earliest` (supporting both ISO `YYYY-MM-DD` and Babelea canonical `YYYY, Mon DD` dates),
+//!    exact day-delta subtraction (`何日間` / `how many days`), comma-aware unit-aligned sum
+//!    (`合計` / `total`), and distinct event/item count (`何回` / `何件`).
+//! 5. **Submodular Coordinated Multi-Clause Synthesis** (`AとB` / `A and B` mutually-exclusive
+//!    slot pairing ordered by query mention position) & dimension-generic **Unsupervised
+//!    All-but-the-Top (`k = 2`) Whitened `SpanMaxSim`**.
+
+use crate::bpack::{Bpack, BpackHit, Tombstone};
+use crate::normalize::{canonical_iso_date, parse_iso_day};
+use crate::pack::violates_interrogative_attribute_gate;
+use crate::resolve::find_dates;
+use crate::text_norm::{content_stems, is_kanji, is_katakana, is_stopword};
+use crate::tokenizer::Tokenizer;
+use std::collections::{HashMap, HashSet};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StyleRegister {
+    PoliteJa,
+    PlainJa,
+    English,
+}
+
+pub fn infer_query_style(query: &str) -> StyleRegister {
+    if !contains_cjk_or_kana(query) {
+        StyleRegister::English
+    } else if query.contains("ですか")
+        || query.contains("ますか")
+        || query.contains("でしょうか")
+        || query.contains("ください")
+        || query.contains("でしたか")
+        || query.contains("ましたか")
+        || query.contains("いいですか")
+    {
+        StyleRegister::PoliteJa
+    } else {
+        StyleRegister::PlainJa
+    }
+}
+
+pub fn query_asks_action(q: &str) -> bool {
+    let ql = q.to_ascii_lowercase();
+    q.contains("どうする")
+        || q.contains("どうすれば")
+        || q.contains("どうしたら")
+        || q.contains("どうしよ")
+        || q.contains("気をつけ")
+        || q.contains("心がけ")
+        || ql.contains("what should i do")
+        || ql.contains("how should i respond")
+}
+
+// ============================================================================
+// 1. Zero-Dictionary Katakana ↔ ASCII Metaphone Consonant-Skeleton Bridge
+// ============================================================================
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PhoneticToken {
+    pub skeleton: String,
+    pub is_katakana: bool,
+    pub byte_pos: usize,
+}
+
+/// Extracts phonological consonant skeletons from both Katakana runs (`>= 2` chars) and
+/// ASCII alphabetic runs (`>= 3` chars, non-stopwords, plus 2-word adjacent compounds).
+pub fn extract_phonetic_tokens(text: &str) -> Vec<PhoneticToken> {
+    const EN_STOP: &[&str] = &[
+        "what", "where", "when", "who", "how", "why", "which", "are", "was", "were", "the", "and",
+        "for", "from", "with", "that", "this", "does", "did", "can", "now", "long", "much", "many",
+        "into", "after", "per", "uses", "use", "used", "runs", "run", "located", "stored",
+        "hosted", "served", "listens", "expires", "expire",
+    ];
+
+    let mut out: Vec<PhoneticToken> = Vec::new();
+    let mut prev_en_skel: Option<(String, usize)> = None;
+
+    let mut idx = 0usize;
+    while idx < text.len() {
+        let ch = text[idx..].chars().next().unwrap();
+        if ch.is_ascii_alphabetic() {
+            let start = idx;
+            let mut end = idx;
+            while end < text.len() {
+                let c = text[end..].chars().next().unwrap();
+                if c.is_ascii_alphabetic() {
+                    end += c.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            let word = text[start..end].to_ascii_lowercase();
+            if word.len() >= 3 && !EN_STOP.contains(&word.as_str()) {
+                let sk = english_to_consonant_skeleton(&word);
+                if sk.len() >= 2 {
+                    if let Some((ref p_sk, p_pos)) = prev_en_skel {
+                        let joined = collapse_repeats(&format!("{p_sk}{sk}"));
+                        if joined.len() >= 4
+                            && !out.iter().any(|t| t.skeleton == joined && !t.is_katakana)
+                        {
+                            out.push(PhoneticToken {
+                                skeleton: joined,
+                                is_katakana: false,
+                                byte_pos: p_pos,
+                            });
+                        }
+                    }
+                    if !out.iter().any(|t| t.skeleton == sk && !t.is_katakana) {
+                        out.push(PhoneticToken {
+                            skeleton: sk.clone(),
+                            is_katakana: false,
+                            byte_pos: start,
+                        });
+                    }
+                    prev_en_skel = Some((sk, start));
+                } else {
+                    prev_en_skel = None;
+                }
+            } else {
+                prev_en_skel = None;
+            }
+            idx = end;
+        } else if is_katakana(ch) {
+            prev_en_skel = None;
+            let start = idx;
+            let mut end = idx;
+            let mut char_cnt = 0usize;
+            while end < text.len() {
+                let c = text[end..].chars().next().unwrap();
+                if is_katakana(c) {
+                    end += c.len_utf8();
+                    char_cnt += 1;
+                } else {
+                    break;
+                }
+            }
+            if char_cnt >= 2 {
+                let sk = katakana_to_consonant_skeleton(&text[start..end]);
+                if sk.len() >= 2 && !out.iter().any(|t| t.skeleton == sk && t.is_katakana) {
+                    out.push(PhoneticToken {
+                        skeleton: sk,
+                        is_katakana: true,
+                        byte_pos: start,
+                    });
+                }
+            }
+            idx = end;
+        } else {
+            if !ch.is_whitespace() && ch != '-' && ch != '_' {
+                prev_en_skel = None;
+            }
+            idx += ch.len_utf8();
+        }
+    }
+    out
+}
+
+/// Counts strictly cross-script (`Katakana <-> ASCII`) phonological matches between query tokens and candidate tokens.
+pub fn count_cross_script_phonetic_hits(
+    q_phon: &[PhoneticToken],
+    s_phon: &[PhoneticToken],
+) -> usize {
+    let mut hits = 0usize;
+    for qt in q_phon {
+        if s_phon.iter().any(|st| {
+            st.is_katakana != qt.is_katakana
+                && phonetic_skeletons_match(&qt.skeleton, &st.skeleton)
+        }) {
+            hits += 1;
+        }
+    }
+    hits
+}
+
+/// Returns the exact set of [`content_stems`] from `query_text` (including all 2-char Katakana
+/// bigrams of a matched Katakana loanword and both stems of a matched 2-word English compound)
+/// that are covered by strictly cross-script (`Katakana <-> ASCII`) matches in `ev_phons`.
+pub fn cross_script_covered_query_stems(
+    query_text: &str,
+    ev_phons: &[PhoneticToken],
+) -> HashSet<String> {
+    let mut covered = HashSet::new();
+    if ev_phons.is_empty() {
+        return covered;
+    }
+    let has_ev_ascii = ev_phons.iter().any(|p| !p.is_katakana);
+    let has_ev_kata = ev_phons.iter().any(|p| p.is_katakana);
+    if !has_ev_ascii && !has_ev_kata {
+        return covered;
+    }
+
+    let mut prev_en: Option<(String, String)> = None; // (raw_word, skeleton)
+    let mut idx = 0usize;
+    while idx < query_text.len() {
+        let ch = query_text[idx..].chars().next().unwrap();
+        if ch.is_ascii_alphabetic() {
+            let start = idx;
+            let mut end = idx;
+            while end < query_text.len() {
+                let c = query_text[end..].chars().next().unwrap();
+                if c.is_ascii_alphabetic() {
+                    end += c.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            let word = &query_text[start..end];
+            if has_ev_kata && word.len() >= 3 {
+                let sk = english_to_consonant_skeleton(&word.to_ascii_lowercase());
+                if sk.len() >= 2 {
+                    if ev_phons
+                        .iter()
+                        .any(|ep| ep.is_katakana && phonetic_skeletons_match(&sk, &ep.skeleton))
+                    {
+                        for st in content_stems(word) {
+                            covered.insert(st);
+                        }
+                    }
+                    if let Some((ref pw, ref psk)) = prev_en {
+                        let joined = collapse_repeats(&format!("{psk}{sk}"));
+                        if joined.len() >= 4
+                            && ev_phons.iter().any(|ep| {
+                                ep.is_katakana && phonetic_skeletons_match(&joined, &ep.skeleton)
+                            })
+                        {
+                            for st in content_stems(pw) {
+                                covered.insert(st);
+                            }
+                            for st in content_stems(word) {
+                                covered.insert(st);
+                            }
+                        }
+                    }
+                    prev_en = Some((word.to_string(), sk));
+                } else {
+                    prev_en = None;
+                }
+            } else {
+                prev_en = None;
+            }
+            idx = end;
+        } else if is_katakana(ch) {
+            prev_en = None;
+            let start = idx;
+            let mut end = idx;
+            let mut char_cnt = 0usize;
+            while end < query_text.len() {
+                let c = query_text[end..].chars().next().unwrap();
+                if is_katakana(c) {
+                    end += c.len_utf8();
+                    char_cnt += 1;
+                } else {
+                    break;
+                }
+            }
+            if has_ev_ascii && char_cnt >= 2 {
+                let word = &query_text[start..end];
+                let sk = katakana_to_consonant_skeleton(word);
+                if sk.len() >= 2
+                    && ev_phons
+                        .iter()
+                        .any(|ep| !ep.is_katakana && phonetic_skeletons_match(&sk, &ep.skeleton))
+                {
+                    for st in content_stems(word) {
+                        covered.insert(st);
+                    }
+                }
+            }
+            idx = end;
+        } else {
+            if !ch.is_whitespace() && ch != '-' && ch != '_' {
+                prev_en = None;
+            }
+            idx += ch.len_utf8();
+        }
+    }
+    covered
+}
+
+pub fn phonetic_skeletons_match(a: &str, b: &str) -> bool {
+    if a.len() < 2 || b.len() < 2 {
+        return false;
+    }
+    if a == b {
+        return true;
+    }
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    if short.len() >= 3 && long.len() == short.len() + 1 && long.starts_with(short) {
+        return true;
+    }
+    if short.len() >= 4 && (long.starts_with(short) || long.ends_with(short)) {
+        return true;
+    }
+    if short.len() >= 5 && long.len() - short.len() <= 1 && edit_distance_le_1(short, long) {
+        return true;
+    }
+    false
+}
+
+pub fn katakana_to_consonant_skeleton(word: &str) -> String {
+    let mut raw = String::new();
+    for ch in word.chars() {
+        if matches!(
+            ch,
+            'ァ' | 'ィ' | 'ゥ' | 'ェ' | 'ォ' | 'ャ' | 'ュ' | 'ョ' | 'ッ' | 'ー' | '・'
+        ) {
+            continue;
+        }
+        let c = match ch {
+            'ア' | 'イ' | 'ウ' | 'エ' | 'オ' => "",
+            'カ' | 'キ' | 'ク' | 'ケ' | 'コ' => "k",
+            'ガ' | 'ギ' | 'グ' | 'ゲ' | 'ゴ' => "g",
+            'サ' | 'シ' | 'ス' | 'セ' | 'ソ' => "s",
+            'ザ' | 'ズ' | 'ゼ' | 'ゾ' => "s",
+            'ジ' | 'ヂ' => "j",
+            'タ' | 'ツ' | 'テ' | 'ト' => "t",
+            'チ' => "c",
+            'ダ' | 'デ' | 'ド' => "d",
+            'ヅ' => "s",
+            'ナ' | 'ニ' | 'ヌ' | 'ネ' | 'ノ' | 'ン' => "n",
+            'ハ' | 'ヒ' | 'ヘ' | 'ホ' => "h",
+            'フ' => "f",
+            'バ' | 'ビ' | 'ブ' | 'ベ' | 'ボ' | 'ヴ' => "b",
+            'パ' | 'ピ' | 'プ' | 'ペ' | 'ポ' => "p",
+            'マ' | 'ミ' | 'ム' | 'メ' | 'モ' => "m",
+            'ヤ' | 'ユ' | 'ヨ' => "y",
+            'ラ' | 'リ' | 'ル' | 'レ' | 'ロ' => "r",
+            'ワ' | 'ヲ' => "w",
+            _ => "",
+        };
+        raw.push_str(c);
+    }
+    collapse_repeats(&raw)
+}
+
+pub fn english_to_consonant_skeleton(word: &str) -> String {
+    let mut w = word.to_ascii_lowercase();
+    if w.ends_with("che") && w.len() >= 5 {
+        let trunc = w.len() - 3;
+        w.replace_range(trunc.., "se");
+    }
+    for (pat, rep) in [
+        ("tion", "sn"),
+        ("sion", "sn"),
+        ("tch", "C"),
+        ("ch", "C"),
+        ("sh", "s"),
+        ("th", "s"),
+        ("ck", "k"),
+        ("qu", "k"),
+        ("ph", "f"),
+        ("dg", "j"),
+    ] {
+        w = w.replace(pat, rep);
+    }
+    let bytes = w.as_bytes();
+    let n = bytes.len();
+    let is_vowel = |b: u8| matches!(b, b'a' | b'e' | b'i' | b'o' | b'u' | b'y');
+
+    let mut raw = String::new();
+    for i in 0..n {
+        let b = bytes[i];
+        if is_vowel(b) {
+            continue;
+        }
+        match b {
+            b'C' => raw.push('c'),
+            b'c' => {
+                let nxt = if i + 1 < n { bytes[i + 1] } else { 0 };
+                if matches!(nxt, b'e' | b'i' | b'y') {
+                    raw.push('s');
+                } else {
+                    raw.push('k');
+                }
+            }
+            b'g' => {
+                let prev = if i > 0 { bytes[i - 1] } else { 0 };
+                let nxt = if i + 1 < n { bytes[i + 1] } else { 0 };
+                if prev == b'n' && (i + 1 == n || !is_vowel(nxt)) {
+                    raw.push('g');
+                } else if matches!(nxt, b'e' | b'i' | b'y') {
+                    raw.push('j');
+                } else {
+                    raw.push('g');
+                }
+            }
+            b'l' => raw.push('r'),
+            b'v' => raw.push('b'),
+            b'z' => raw.push('s'),
+            b'x' => raw.push_str("ks"),
+            b'r' => {
+                let prev_v = i > 0 && is_vowel(bytes[i - 1]);
+                let next_v = i + 1 < n && is_vowel(bytes[i + 1]);
+                if !(prev_v && !next_v) {
+                    raw.push('r');
+                }
+            }
+            b'w' | b'h' => {
+                if i + 1 < n && is_vowel(bytes[i + 1]) {
+                    raw.push(b as char);
+                }
+            }
+            b'a'..=b'z' => raw.push(b as char),
+            _ => {}
+        }
+    }
+    collapse_repeats(&raw)
+}
+
+fn collapse_repeats(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev = '\0';
+    for ch in s.chars() {
+        if ch != prev {
+            out.push(ch);
+            prev = ch;
+        }
+    }
+    out
+}
+
+fn edit_distance_le_1(a: &str, b: &str) -> bool {
+    let ac: Vec<char> = a.chars().collect();
+    let bc: Vec<char> = b.chars().collect();
+    if ac.len().abs_diff(bc.len()) > 1 {
+        return false;
+    }
+    let mut i = 0usize;
+    let mut j = 0usize;
+    let mut edits = 0usize;
+    while i < ac.len() && j < bc.len() {
+        if ac[i] == bc[j] {
+            i += 1;
+            j += 1;
+        } else {
+            edits += 1;
+            if edits > 1 {
+                return false;
+            }
+            if ac.len() > bc.len() {
+                i += 1;
+            } else if bc.len() > ac.len() {
+                j += 1;
+            } else {
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    if i < ac.len() || j < bc.len() {
+        edits += 1;
+    }
+    edits <= 1
+}
+
+/// Zero-dictionary cross-script phonetic inverted index over an immutable [`Bpack`].
+/// Separates Katakana skeletons from ASCII skeletons so pure single-script queries
+/// incur zero homophone collisions and zero runtime cost.
+#[derive(Clone, Debug, Default)]
+pub struct PhoneticBpackIndex {
+    katakana_postings: HashMap<String, Vec<u32>>,
+    ascii_postings: HashMap<String, Vec<u32>>,
+    num_docs: f64,
+}
+
+impl PhoneticBpackIndex {
+    pub fn build<T: Tokenizer>(pack: &Bpack, tokenizer: &T) -> Self {
+        let mut katakana_postings: HashMap<String, Vec<u32>> = HashMap::new();
+        let mut ascii_postings: HashMap<String, Vec<u32>> = HashMap::new();
+        let n = pack.num_facts();
+        for dense_id in 0..n {
+            let toks = pack.fact_tokens(dense_id);
+            if toks.is_empty() {
+                continue;
+            }
+            let text = tokenizer.decode(&toks);
+            for pt in extract_phonetic_tokens(&text) {
+                if pt.is_katakana {
+                    katakana_postings
+                        .entry(pt.skeleton)
+                        .or_default()
+                        .push(dense_id);
+                } else {
+                    ascii_postings
+                        .entry(pt.skeleton)
+                        .or_default()
+                        .push(dense_id);
+                }
+            }
+        }
+        Self {
+            katakana_postings,
+            ascii_postings,
+            num_docs: (n.max(2)) as f64,
+        }
+    }
+
+    pub fn has_katakana(&self) -> bool {
+        !self.katakana_postings.is_empty()
+    }
+
+    /// Searches strictly across scripts (`Katakana query -> ASCII facts`, `ASCII query -> Katakana facts`).
+    pub fn search_cross_script(
+        &self,
+        pack: &Bpack,
+        q_phon: &[PhoneticToken],
+        facet_filter: Option<u64>,
+        tombstone: Option<&Tombstone>,
+        top_k: usize,
+    ) -> Vec<BpackHit> {
+        if q_phon.is_empty() || top_k == 0 {
+            return Vec::new();
+        }
+        let mut scores: HashMap<u32, f64> = HashMap::new();
+        for qt in q_phon {
+            let target_map = if qt.is_katakana {
+                &self.ascii_postings
+            } else {
+                if self.katakana_postings.is_empty() {
+                    continue;
+                }
+                &self.katakana_postings
+            };
+            for (skel, dense_ids) in target_map {
+                if phonetic_skeletons_match(&qt.skeleton, skel) {
+                    let df = dense_ids.len().max(1) as f64;
+                    let idf = ((self.num_docs + 1.0) / (df + 0.5)).log2().max(1.5);
+                    let exact_bonus = if skel == &qt.skeleton { 1.25 } else { 1.0 };
+                    for &dense_id in dense_ids {
+                        if tombstone.is_some_and(|t| t.is_dead(dense_id)) {
+                            continue;
+                        }
+                        if let Some(mask) = facet_filter {
+                            let fm = pack.fact_meta(dense_id).map(|m| m.facet_mask).unwrap_or(0);
+                            if (fm & mask) == 0 {
+                                continue;
+                            }
+                        }
+                        *scores.entry(dense_id).or_insert(0.0) += idf * 2.2 * exact_bonus;
+                    }
+                }
+            }
+        }
+
+        let mut out: Vec<BpackHit> = scores
+            .into_iter()
+            .filter_map(|(dense_id, score)| {
+                let meta = pack.fact_meta(dense_id)?;
+                Some(BpackHit {
+                    dense_id,
+                    fact_id: meta.fact_id_hash,
+                    score,
+                })
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.dense_id.cmp(&b.dense_id))
+        });
+        out.truncate(top_k);
+        out
+    }
+}
+
+// ============================================================================
+// 2. Content Units, Topic Prefix, 2–3 Hop Chains & Possessive Target U4 Gate
+// ============================================================================
+
+pub fn extract_content_units(text: &str) -> Vec<String> {
+    const JA_STOP: &[&str] = &[
+        "どこ", "いくら", "いつ", "誰", "だれ", "何", "なに", "なん", "どう", "どの", "なぜ",
+        "ある", "いる", "する", "なる", "こと", "もの", "ため", "これ", "それ", "あれ", "私",
+        "今日", "昨日", "明日", "動い", "稼働", "設定",
+    ];
+    const EN_STOP: &[&str] = &[
+        "what", "where", "when", "who", "how", "why", "which", "is", "are", "was", "were",
+        "the", "a", "an", "in", "on", "at", "to", "for", "of", "do", "does", "did", "can",
+        "now", "long", "much", "use", "uses", "used", "using", "run", "runs",
+    ];
+
+    let mut units = Vec::new();
+    let mut push_u = |u: String| {
+        if u.is_empty()
+            || JA_STOP.contains(&u.as_str())
+            || EN_STOP.contains(&u.as_str())
+            || units.contains(&u)
+        {
+            return;
+        }
+        units.push(u);
+    };
+
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_ascii_alphanumeric() {
+            let start = i;
+            while i < chars.len()
+                && (chars[i].is_ascii_alphanumeric() || matches!(chars[i], '-' | '_'))
+            {
+                i += 1;
+            }
+            let tok: String = chars[start..i]
+                .iter()
+                .map(|x| x.to_ascii_lowercase())
+                .collect();
+            push_u(tok);
+        } else if is_kanji(c) {
+            let start = i;
+            while i < chars.len() && is_kanji(chars[i]) {
+                i += 1;
+            }
+            let run: Vec<char> = chars[start..i].to_vec();
+            let full: String = run.iter().collect();
+            push_u(full);
+            if run.len() >= 3 {
+                for w in run.windows(2) {
+                    push_u(w.iter().collect());
+                }
+            } else if run.len() == 1 {
+                push_u(run[0].to_string());
+            }
+        } else if is_katakana(c) {
+            let start = i;
+            while i < chars.len() && is_katakana(chars[i]) {
+                i += 1;
+            }
+            if i - start >= 2 {
+                push_u(chars[start..i].iter().collect());
+            }
+        } else {
+            i += 1;
+        }
+    }
+    units
+}
+
+pub fn extract_topic_prefix(query: &str) -> String {
+    const Q_WORDS: &[&str] = &[
+        "どこ", "いくら", "いくつ", "いつ", "誰", "だれ", "何", "なに", "なん", "どう", "どの",
+        "なぜ", "どうして", "どちら",
+    ];
+    let mut earliest_q = query.len();
+    for &qw in Q_WORDS {
+        if let Some(pos) = query.find(qw) {
+            if pos < earliest_q {
+                earliest_q = pos;
+            }
+        }
+    }
+    if earliest_q == 0 || earliest_q == query.len() {
+        return String::new();
+    }
+    let head = &query[..earliest_q];
+    for p in ["は", "が"] {
+        if let Some(p_pos) = head.rfind(p) {
+            let candidate = head[..p_pos + p.len()].trim();
+            if candidate.chars().count() >= 2 && candidate.chars().count() <= 24 {
+                return candidate.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MultiHopChain {
+    pub hop1_idx: usize,
+    pub mid_idx: Option<usize>,
+    pub final_idx: usize,
+    pub bridge_entities: Vec<String>,
+    pub synthesized_text: String,
+}
+
+/// Extracts candidate bridge entity strings from `RHS(fact_text)` that do not already appear in `query`,
+/// enabling 2nd- and 3rd-hop `.bpack` / `OverlayEngine` Block-Max WAND lookups.
+pub fn extract_rhs_bridge_entities(fact_text: &str, query: &str) -> Vec<String> {
+    let (_, rhs) = split_lhs_rhs(fact_text);
+    if rhs.is_empty() {
+        return Vec::new();
+    }
+    let q_low = query.to_ascii_lowercase();
+    extract_bridge_entities(rhs, query, &q_low)
+}
+
+/// Returns `true` if `fact_text`'s LHS subject mentions `bridge_entity`.
+pub fn fact_lhs_mentions_entity(fact_text: &str, bridge_entity: &str) -> bool {
+    let (lhs, _) = split_lhs_rhs(fact_text);
+    lhs.contains(bridge_entity)
+        || lhs
+            .to_ascii_lowercase()
+            .contains(&bridge_entity.to_ascii_lowercase())
+}
+
+/// Executes Block-Max WAND + cross-script Katakana↔ASCII phonetic lookup + optional
+/// 2–3 hop directional (`RHS -> LHS`) entity-bridge expansion directly over an `mmap` [`Bpack`].
+#[allow(clippy::too_many_arguments)]
+pub fn search_bpack_extended<T: Tokenizer>(
+    pack: &Bpack,
+    tokenizer: &T,
+    phon_idx: Option<&PhoneticBpackIndex>,
+    query_text: &str,
+    facet_filter: Option<u64>,
+    tombstone: Option<&Tombstone>,
+    top_k: usize,
+    multihop: bool,
+) -> (Vec<BpackHit>, crate::bpack::SearchStats) {
+    if top_k == 0 || query_text.trim().is_empty() {
+        return (Vec::new(), crate::bpack::SearchStats::default());
+    }
+    let search_one = |q: &str, k: usize| -> (Vec<BpackHit>, crate::bpack::SearchStats) {
+        let q_toks = tokenizer.encode_text(q);
+        let (wand_hits, st) = pack.search_block_max_wand(&q_toks, facet_filter, tombstone, k);
+        let mut by_dense: HashMap<u32, BpackHit> = HashMap::new();
+        for h in wand_hits {
+            by_dense.insert(h.dense_id, h);
+        }
+        if let Some(pidx) = phon_idx {
+            let q_phon = extract_phonetic_tokens(q);
+            if !q_phon.is_empty() && (q_phon.iter().any(|p| p.is_katakana) || pidx.has_katakana()) {
+                for ph in pidx.search_cross_script(pack, &q_phon, facet_filter, tombstone, k) {
+                    by_dense
+                        .entry(ph.dense_id)
+                        .and_modify(|e| e.score += ph.score)
+                        .or_insert(ph);
+                }
+            }
+        }
+        let mut list: Vec<BpackHit> = by_dense.into_values().collect();
+        list.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.dense_id.cmp(&b.dense_id))
+        });
+        list.truncate(k);
+        (list, st)
+    };
+
+    let (hop1, stats) = search_one(query_text, top_k);
+    if !multihop || hop1.is_empty() || has_explicit_coordination(query_text) {
+        return (hop1, stats);
+    }
+
+    let mut merged: HashMap<u32, BpackHit> = hop1.iter().map(|h| (h.dense_id, h.clone())).collect();
+    let mut queried_bridges: Vec<String> = Vec::new();
+    let mut hop2_accepted: Vec<(BpackHit, String)> = Vec::new();
+
+    for seed in hop1.iter().take(6) {
+        let seed_text = tokenizer.decode(&pack.fact_tokens(seed.dense_id));
+        for b1 in extract_rhs_bridge_entities(&seed_text, query_text) {
+            if queried_bridges.len() >= 6 || queried_bridges.iter().any(|x| x.eq_ignore_ascii_case(&b1)) {
+                continue;
+            }
+            queried_bridges.push(b1.clone());
+            let (cand2, _) = search_one(&b1, 8);
+            for mut h2 in cand2 {
+                let t2 = tokenizer.decode(&pack.fact_tokens(h2.dense_id));
+                if fact_lhs_mentions_entity(&t2, &b1) {
+                    h2.score = (seed.score * 0.88).max(h2.score * 0.75);
+                    merged
+                        .entry(h2.dense_id)
+                        .and_modify(|e| {
+                            if h2.score > e.score {
+                                e.score = h2.score;
+                            }
+                        })
+                        .or_insert_with(|| h2.clone());
+                    if hop2_accepted.len() < 6 && !hop2_accepted.iter().any(|(x, _)| x.dense_id == h2.dense_id) {
+                        hop2_accepted.push((h2, t2));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut hop3_queries = 0usize;
+    for (h2, t2) in &hop2_accepted {
+        for b2 in extract_rhs_bridge_entities(t2, query_text) {
+            if hop3_queries >= 6 || queried_bridges.iter().any(|x| x.eq_ignore_ascii_case(&b2)) {
+                continue;
+            }
+            queried_bridges.push(b2.clone());
+            hop3_queries += 1;
+            let (cand3, _) = search_one(&b2, 8);
+            for mut h3 in cand3 {
+                let t3 = tokenizer.decode(&pack.fact_tokens(h3.dense_id));
+                if fact_lhs_mentions_entity(&t3, &b2) {
+                    h3.score = (h2.score * 0.90).max(h3.score * 0.70);
+                    merged
+                        .entry(h3.dense_id)
+                        .and_modify(|e| {
+                            if h3.score > e.score {
+                                e.score = h3.score;
+                            }
+                        })
+                        .or_insert(h3);
+                }
+            }
+        }
+    }
+
+    let mut out: Vec<BpackHit> = merged.into_values().collect();
+    out.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.dense_id.cmp(&b.dense_id))
+    });
+    out.truncate(top_k);
+    (out, stats)
+}
+
+/// Discovers 2-hop (`S_1 -> S_2`) and 3-hop (`S_1 -> S_2 -> S_3`) transitive chains where `S_1`
+/// matches the query's anchor subject, introduces a bridge entity `B_1` in `RHS(S_1)` absent from
+/// `query`, and `S_2` (or `S_3` via `B_2` in `RHS(S_2)`) matches the queried target attribute.
+pub fn discover_multihop_chains(
+    query: &str,
+    slot_texts: &[String],
+    style: StyleRegister,
+) -> Vec<MultiHopChain> {
+    let q_units = extract_content_units(query);
+    if slot_texts.len() < 2 || q_units.len() < 2 || has_explicit_coordination(query) {
+        return Vec::new();
+    }
+    let q_low = query.to_ascii_lowercase();
+    let slot_phons: Vec<Vec<PhoneticToken>> =
+        slot_texts.iter().map(|s| extract_phonetic_tokens(s)).collect();
+
+    let unit_in_text = |u: &str, text: &str, phons: &[PhoneticToken]| -> bool {
+        if text.contains(u) || text.to_ascii_lowercase().contains(u) {
+            return true;
+        }
+        let u_ph = extract_phonetic_tokens(u);
+        count_cross_script_phonetic_hits(&u_ph, phons) > 0
+    };
+
+    let lead_subject_unit: Option<&String> = if contains_cjk_or_kana(query) {
+        q_units.first()
+    } else {
+        None
+    };
+
+    let asks_location = query.contains("どこ")
+        || query.contains("どのゾーン")
+        || query.contains("どのリージョン")
+        || q_low.contains("where ")
+        || q_low.contains("which availability zone")
+        || q_low.contains("which zone")
+        || q_low.contains("which region");
+
+    let mut raw_chains: Vec<(usize, MultiHopChain)> = Vec::new();
+
+    for i in 0..slot_texts.len() {
+        let (lhs_1, rhs_1) = split_lhs_rhs(&slot_texts[i]);
+        if rhs_1.is_empty() {
+            continue;
+        }
+        let lhs_1_ph = extract_phonetic_tokens(lhs_1);
+
+        if let Some(lead_u) = lead_subject_unit {
+            if !unit_in_text(lead_u, lhs_1, &lhs_1_ph) {
+                continue;
+            }
+        }
+        let matched_in_lhs1: Vec<&String> = q_units
+            .iter()
+            .filter(|u| unit_in_text(u, lhs_1, &lhs_1_ph))
+            .collect();
+        if matched_in_lhs1.is_empty() {
+            continue;
+        }
+
+        let unmatched_q: Vec<&String> = q_units
+            .iter()
+            .filter(|u| !unit_in_text(u, &slot_texts[i], &slot_phons[i]) && u.chars().count() >= 2)
+            .collect();
+        if unmatched_q.is_empty() {
+            continue;
+        }
+
+        let bridges_1 = extract_bridge_entities(rhs_1, query, &q_low);
+        if bridges_1.is_empty() {
+            continue;
+        }
+
+        for (j, st_j) in slot_texts.iter().enumerate() {
+            if j == i {
+                continue;
+            }
+            let (lhs_2, rhs_2) = split_lhs_rhs(st_j);
+            let lhs_2_low = lhs_2.to_ascii_lowercase();
+            let matched_b1 = bridges_1
+                .iter()
+                .find(|b| lhs_2.contains(b.as_str()) || lhs_2_low.contains(&b.to_ascii_lowercase()));
+            let Some(b1) = matched_b1 else {
+                continue;
+            };
+
+            let hits_target_j = unmatched_q
+                .iter()
+                .any(|u| unit_in_text(u, st_j, &slot_phons[j]))
+                || (asks_location && is_locative_predicate(st_j));
+
+            if hits_target_j {
+                let synth = join_multihop_clauses(&slot_texts[i], st_j, style);
+                raw_chains.push((
+                    matched_in_lhs1.len(),
+                    MultiHopChain {
+                        hop1_idx: i,
+                        mid_idx: None,
+                        final_idx: j,
+                        bridge_entities: vec![b1.clone()],
+                        synthesized_text: synth,
+                    },
+                ));
+                continue;
+            }
+
+            if rhs_2.is_empty() {
+                continue;
+            }
+            let bridges_2 = extract_bridge_entities(rhs_2, query, &q_low)
+                .into_iter()
+                .filter(|b2| !bridges_1.contains(b2))
+                .collect::<Vec<_>>();
+            if bridges_2.is_empty() {
+                continue;
+            }
+            for (k, st_k) in slot_texts.iter().enumerate() {
+                if k == i || k == j {
+                    continue;
+                }
+                let (lhs_3, _) = split_lhs_rhs(st_k);
+                let lhs_3_low = lhs_3.to_ascii_lowercase();
+                let matched_b2 = bridges_2.iter().find(|b2| {
+                    lhs_3.contains(b2.as_str()) || lhs_3_low.contains(&b2.to_ascii_lowercase())
+                });
+                let Some(b2) = matched_b2 else {
+                    continue;
+                };
+                let hits_target_k = unmatched_q
+                    .iter()
+                    .any(|u| unit_in_text(u, st_k, &slot_phons[k]))
+                    || (asks_location && is_locative_predicate(st_k));
+                if hits_target_k {
+                    let synth = join_multihop_clauses(&slot_texts[i], st_k, style);
+                    raw_chains.push((
+                        matched_in_lhs1.len(),
+                        MultiHopChain {
+                            hop1_idx: i,
+                            mid_idx: Some(j),
+                            final_idx: k,
+                            bridge_entities: vec![b1.clone(), b2.clone()],
+                            synthesized_text: synth,
+                        },
+                    ));
+                }
+            }
+        }
+    }
+
+    // Prune 2-hop suffix sub-chains `(j -> k)` whenever a full 3-hop chain `(i -> j -> k)` exists,
+    // and rank by Hop-1 LHS subject match count descending.
+    let three_hop_tails: Vec<(usize, usize)> = raw_chains
+        .iter()
+        .filter_map(|(_, c)| c.mid_idx.map(|m| (m, c.final_idx)))
+        .collect();
+    raw_chains.retain(|(_, c)| {
+        c.mid_idx.is_some() || !three_hop_tails.contains(&(c.hop1_idx, c.final_idx))
+    });
+    raw_chains.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.mid_idx.is_some().cmp(&a.1.mid_idx.is_some()))
+            .then_with(|| a.1.hop1_idx.cmp(&b.1.hop1_idx))
+    });
+    raw_chains.into_iter().map(|(_, c)| c).collect()
+}
+
+fn split_lhs_rhs(s: &str) -> (&str, &str) {
+    let clean = s.trim();
+    if contains_cjk_or_kana(clean) {
+        if let Some(idx) = clean.find('は') {
+            return (clean[..idx].trim(), clean[idx + 'は'.len_utf8()..].trim());
+        }
+        if let Some(idx) = clean.find('が') {
+            return (clean[..idx].trim(), clean[idx + 'が'.len_utf8()..].trim());
+        }
+        return (clean, "");
+    }
+    let low = clean.to_ascii_lowercase();
+    for sep in [
+        " runs on ",
+        " is located in ",
+        " is hosted in ",
+        " uses ",
+        " listens on ",
+        " belongs to ",
+        " is ",
+        " was ",
+    ] {
+        if let Some(idx) = low.find(sep) {
+            return (clean[..idx].trim(), clean[idx + sep.len()..].trim());
+        }
+    }
+    (clean, "")
+}
+
+fn is_locative_predicate(s: &str) -> bool {
+    let low = s.to_ascii_lowercase();
+    s.contains("に配置")
+        || s.contains("にある")
+        || s.contains("に所在")
+        || low.contains("is located in ")
+        || low.contains("is hosted in ")
+}
+
+fn extract_bridge_entities(rhs_text: &str, query: &str, q_low: &str) -> Vec<String> {
+    const GENERIC_BRIDGE_STOP: &[&str] = &[
+        "ホスト", "クラスタ", "ノード", "ノードプール", "サーバー", "サービス", "システム",
+        "リージョン", "ゾーン", "ホテル", "旅館", "バケット", "バイナリ", "ファイル", "パス",
+        "担当者", "番号", "構成", "環境", "本番", "開発", "検索", "決済", "出張", "宿泊先",
+        "許可", "稼働", "運用", "接続", "利用", "常備", "停止",
+        "node", "host", "cluster", "service", "server", "region", "zone", "located", "runs",
+    ];
+    let mut out = Vec::new();
+    let chars: Vec<char> = rhs_text.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i].is_ascii_alphanumeric() {
+            let st = i;
+            while i < chars.len()
+                && (chars[i].is_ascii_alphanumeric() || matches!(chars[i], '-' | '_' | '/'))
+            {
+                i += 1;
+            }
+            let tok: String = chars[st..i].iter().collect();
+            let low = tok.to_ascii_lowercase();
+            if tok.len() >= 3
+                && !tok.chars().all(|c| c.is_ascii_digit())
+                && !GENERIC_BRIDGE_STOP.contains(&low.as_str())
+                && !q_low.contains(&low)
+                && !out.contains(&tok)
+            {
+                out.push(tok);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    for u in extract_content_units(rhs_text) {
+        if u.chars().count() >= 2
+            && !GENERIC_BRIDGE_STOP.contains(&u.as_str())
+            && !query.contains(u.as_str())
+            && !q_low.contains(&u.to_ascii_lowercase())
+            && !out.contains(&u)
+        {
+            out.push(u);
+        }
+    }
+    out
+}
+
+fn join_multihop_clauses(hop1: &str, final_clause: &str, style: StyleRegister) -> String {
+    if matches!(style, StyleRegister::English) || !contains_cjk_or_kana(hop1) {
+        return format!("{} {}", hop1.trim(), final_clause.trim());
+    }
+    let polite = matches!(style, StyleRegister::PoliteJa);
+    let c1 = hop1.trim().trim_end_matches('。');
+    let conn = if let Some(stem) = c1.strip_suffix("ている") {
+        format!("{stem}ており、")
+    } else if let Some(stem) = c1.strip_suffix("でいる") {
+        format!("{stem}でおり、")
+    } else if let Some(stem) = c1.strip_suffix("である") {
+        format!("{stem}であり、")
+    } else if let Some(stem) = c1.strip_suffix("だった") {
+        format!("{stem}であり、")
+    } else {
+        format!("{c1}、")
+    };
+    let tail = if polite {
+        to_polite_ja_simple(final_clause)
+    } else {
+        final_clause.trim().to_string()
+    };
+    format!("{conn}{tail}")
+}
+
+/// Catches chained possessive missing-attribute traps in both Japanese (`"XのYはどこ/何ですか？"`)
+/// and English (`"What is the Y of X?"`), returning `true` when subject `X` matched at least one
+/// slot yet the terminal possessed target attribute `Y` has zero lexical or cross-script phonetic
+/// support across all retrieved evidence slots.
+pub fn violates_possessive_target_u4(
+    query: &str,
+    slot_texts: &[String],
+    asks_action: bool,
+) -> bool {
+    if asks_action
+        || slot_texts.is_empty()
+        || is_symbolic_calc_query(query)
+        || has_explicit_coordination(query)
+    {
+        return false;
+    }
+
+    // 1. Japanese possessive `XのYは/が...` (applies to same-script Japanese packs;
+    // cross-script pure-English evidence slots cannot carry Kanji for `attr_y` without a dictionary)
+    if contains_cjk_or_kana(query) {
+        if slot_texts.iter().any(|s| !contains_cjk_or_kana(s)) {
+            return false;
+        }
+        let topic = extract_topic_prefix(query);
+        let head = topic.trim_end_matches(['は', 'が']).trim();
+        if let Some(no_idx) = head.rfind('の') {
+            let subj_x = head[..no_idx].trim();
+            let attr_y = head[no_idx + 'の'.len_utf8()..].trim();
+            if subj_x.chars().count() >= 2 && attr_y.chars().count() >= 2 {
+                const IMPLICIT_ATTRS: &[&str] = &[
+                    "場所", "名前", "内容", "詳細", "状態", "状況", "理由", "原因", "結果", "意味",
+                    "種類", "方法", "方式", "設定", "構成", "情報", "候補", "予定", "好み",
+                    "飲み方", "もの", "こと",
+                ];
+                if !IMPLICIT_ATTRS.contains(&attr_y) {
+                    let y_kanji: Vec<char> = attr_y.chars().filter(|&c| is_kanji(c)).collect();
+                    let y_phon = extract_phonetic_tokens(attr_y);
+                    if y_kanji.len() >= 2 || !y_phon.is_empty() {
+                        let x_units = extract_content_units(subj_x);
+                        let x_phon = extract_phonetic_tokens(subj_x);
+                        let x_matched = slot_texts.iter().any(|s| {
+                            x_units.iter().any(|u| s.contains(u.as_str()))
+                                || (!x_phon.is_empty()
+                                    && count_cross_script_phonetic_hits(
+                                        &x_phon,
+                                        &extract_phonetic_tokens(s),
+                                    ) > 0)
+                        });
+                        if x_matched {
+                            let any_y_evidence = slot_texts.iter().any(|s| {
+                                let kanji_hit =
+                                    !y_kanji.is_empty() && y_kanji.iter().any(|&kc| s.contains(kc));
+                                let kata_hit = !y_phon.is_empty() && {
+                                    let s_ph = extract_phonetic_tokens(s);
+                                    s.contains(attr_y)
+                                        || y_phon.iter().any(|yp| {
+                                            s_ph.iter().any(|sp| {
+                                                phonetic_skeletons_match(&yp.skeleton, &sp.skeleton)
+                                            })
+                                        })
+                                };
+                                kanji_hit || kata_hit
+                            });
+                            if !any_y_evidence {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    // 2. English explicit attribute-of-entity pattern: `"What is the <attr_y> of <subj_x>?"`
+    let ql = query.trim().trim_end_matches('?').to_ascii_lowercase();
+    if let Some(rest) = ql
+        .strip_prefix("what is the ")
+        .or_else(|| ql.strip_prefix("where is the "))
+    {
+        if let Some((attr_y, subj_x)) = rest.split_once(" of ") {
+            const EN_IMPLICIT_ATTRS: &[&str] = &[
+                "name", "value", "type", "kind", "status", "state", "location", "place", "role",
+                "capital", "meaning", "purpose", "result",
+            ];
+            let y_trimmed = attr_y.trim();
+            if !EN_IMPLICIT_ATTRS.contains(&y_trimmed) {
+                let y_stems: Vec<String> = content_stems(y_trimmed)
+                    .into_iter()
+                    .filter(|s| s.len() >= 3 && !is_stopword(s))
+                    .collect();
+                let x_stems: Vec<String> = content_stems(subj_x)
+                    .into_iter()
+                    .filter(|s| s.len() >= 3 && !is_stopword(s))
+                    .collect();
+                // Require a specific multi-stem or concrete attribute phrase (e.g. "home address")
+                if y_stems.len() >= 2 && !x_stems.is_empty() {
+                    let ev_stems: HashSet<String> = slot_texts
+                        .iter()
+                        .flat_map(|s| content_stems(s))
+                        .collect();
+                    let x_hit = x_stems.iter().any(|xs| ev_stems.contains(xs));
+                    let y_hit = y_stems.iter().any(|ys| ev_stems.contains(ys));
+                    if x_hit && !y_hit {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+
+    false
+}
+
+// ============================================================================
+// 3. Deterministic Symbolic Temporal & Numeric Micro-Operators
+// ============================================================================
+
+pub fn is_symbolic_calc_query(query: &str) -> bool {
+    let ql = query.to_ascii_lowercase();
+    query.contains("一番最近")
+        || query.contains("一番新しい")
+        || query.contains("最新")
+        || query.contains("直近")
+        || query.contains("最初")
+        || query.contains("一番古い")
+        || query.contains("何日間")
+        || query.contains("何日かか")
+        || query.contains("合計")
+        || query.contains("総額")
+        || query.contains("何回")
+        || query.contains("何件")
+        || ql.contains("most recent")
+        || ql.contains("latest")
+        || ql.contains("earliest")
+        || ql.contains("how many days")
+        || ql.contains("total ")
+        || ql.contains("how many times")
+}
+
+/// Extracts an absolute date `(days_since_epoch, "YYYY-MM-DD")` from text, supporting both
+/// ISO `YYYY-MM-DD` and Babelea canonical `YYYY, Mon DD` / `YYYY年M月D日` expressions.
+pub fn extract_date_in_text(s: &str) -> Option<(i64, String)> {
+    let bytes = s.as_bytes();
+    if bytes.len() >= 10 {
+        for i in 0..=bytes.len() - 10 {
+            if bytes[i..i + 4].iter().all(|b| b.is_ascii_digit())
+                && bytes[i + 4] == b'-'
+                && bytes[i + 5..i + 7].iter().all(|b| b.is_ascii_digit())
+                && bytes[i + 7] == b'-'
+                && bytes[i + 8..i + 10].iter().all(|b| b.is_ascii_digit())
+            {
+                if let Ok(iso) = std::str::from_utf8(&bytes[i..i + 10]) {
+                    if let Some(days) = parse_iso_day(iso) {
+                        return Some((days, iso.to_string()));
+                    }
+                }
+            }
+        }
+    }
+    // Fallback to Babelea's deterministic date resolver (`2026, Dec 13`, `2026年12月13日`, etc.).
+    let matches = find_dates(s, 0);
+    if let Some(m) = matches.first() {
+        let matched_slice = &s[m.start..m.end];
+        // Ensure it is an absolute date (contains a 4-digit year), not a bare relative word resolved against 0.
+        if matched_slice.chars().filter(|c| c.is_ascii_digit()).count() >= 4 {
+            return Some((m.day, canonical_iso_date(m.day)));
+        }
+    }
+    None
+}
+
+/// Synthesizes deterministic grounded answer candidates for chronological ordering (`latest` /
+/// `earliest`), exact date-span subtraction (`何日間`), unit-aligned numeric sum (`合計` / `total`),
+/// and event/item counting (`何回` / `何件`).
+pub fn synthesize_symbolic_candidates(
+    query: &str,
+    slot_texts: &[String],
+    style: StyleRegister,
+) -> Vec<(String, Vec<String>)> {
+    let mut out = Vec::new();
+    if slot_texts.is_empty() {
+        return out;
+    }
+    let topic_pfx = extract_topic_prefix(query);
+    let ql = query.to_ascii_lowercase();
+    let polite = !matches!(style, StyleRegister::PlainJa);
+
+    let mut dated: Vec<(i64, String, &str)> = Vec::new();
+    for s in slot_texts {
+        if let Some((d, iso)) = extract_date_in_text(s) {
+            if !dated.iter().any(|x| x.2 == s.as_str()) {
+                dated.push((d, iso, s.as_str()));
+            }
+        }
+    }
+
+    // A. Day-delta subtraction (`何日間` / `how many days`)
+    let asks_delta =
+        query.contains("何日間") || query.contains("何日かか") || ql.contains("how many days");
+    if asks_delta && dated.len() >= 2 {
+        dated.sort_by_key(|x| x.0);
+        let first = &dated[0];
+        let last = &dated[dated.len() - 1];
+        let delta = (last.0 - first.0).abs();
+        let anchors = vec![first.1.clone(), last.1.clone(), delta.to_string()];
+
+        if matches!(style, StyleRegister::English) {
+            out.push((
+                format!("It took {delta} days (from {} to {}).", first.1, last.1),
+                anchors,
+            ));
+        } else if let (Some(kara_idx), Some(made_idx)) = (query.find("から"), query.find("まで"))
+        {
+            if kara_idx < made_idx {
+                let ev_a = query[..kara_idx].trim();
+                let ev_b = query[kara_idx + "から".len()..made_idx].trim();
+                let end_verb = if polite {
+                    "かかりました。"
+                } else {
+                    "かかった。"
+                };
+                out.push((
+                    format!(
+                        "{ev_a}（{}）から{ev_b}（{}）まで{delta}日間{end_verb}",
+                        first.1, last.1
+                    ),
+                    anchors,
+                ));
+            }
+        } else {
+            let cop = if polite { "です。" } else { "である。" };
+            out.push((format!("{delta}日間{cop}"), anchors));
+        }
+        return out;
+    }
+
+    // B. Chronological Argmax / Argmin (`一番最近` / `最初`)
+    let asks_latest = query.contains("一番最近")
+        || query.contains("一番新しい")
+        || query.contains("最新")
+        || query.contains("直近")
+        || ql.contains("most recent")
+        || ql.contains("latest");
+    let asks_earliest = query.contains("最初")
+        || query.contains("一番古い")
+        || query.contains("初回")
+        || ql.contains("earliest")
+        || ql.contains("first ");
+    if (asks_latest || asks_earliest) && dated.len() >= 2 {
+        dated.sort_by_key(|x| x.0);
+        let winner = if asks_latest {
+            &dated[dated.len() - 1]
+        } else {
+            &dated[0]
+        };
+        let clean_ev = winner.2.trim().trim_end_matches('。').trim_end_matches('.');
+        let anchors = vec![winner.1.clone()];
+        if matches!(style, StyleRegister::English) {
+            let label = if asks_latest {
+                "most recent"
+            } else {
+                "earliest"
+            };
+            out.push((format!("The {label} is {} ({clean_ev}).", winner.1), anchors));
+        } else {
+            let cop = if polite { "です。" } else { "である。" };
+            let pfx = if !topic_pfx.is_empty() {
+                topic_pfx
+            } else if asks_latest {
+                "一番最近は".to_string()
+            } else {
+                "最初は".to_string()
+            };
+            out.push((format!("{pfx}{}（{clean_ev}）{cop}", winner.1), anchors));
+        }
+        return out;
+    }
+
+    // C. Comma-aware unit-aligned Numeric Sum (`合計` / `総額` / `total`)
+    let asks_sum = query.contains("合計") || query.contains("総額") || ql.contains("total ");
+    if asks_sum && slot_texts.len() >= 2 {
+        let mut items: Vec<(f64, String)> = Vec::new();
+        for s in slot_texts {
+            if let Some(pair) = extract_primary_amount_and_unit(s) {
+                items.push(pair);
+            }
+        }
+        if items.len() >= 2 {
+            let dom_unit = items[0].1.clone();
+            let matching: Vec<f64> = items
+                .iter()
+                .filter(|(_, u)| u.eq_ignore_ascii_case(&dom_unit))
+                .map(|(v, _)| *v)
+                .collect();
+            if matching.len() >= 2 {
+                let total: f64 = matching.iter().sum();
+                let sum_str = if (total - total.round()).abs() < 1e-6 {
+                    format!("{}", total.round() as i64)
+                } else {
+                    format!("{total:.2}")
+                };
+                let anchors = vec![sum_str.clone()];
+                if matches!(style, StyleRegister::English)
+                    || (dom_unit.is_ascii() && !contains_cjk_or_kana(query))
+                {
+                    let sp = if dom_unit.chars().all(|c| c.is_ascii_alphabetic()) {
+                        " "
+                    } else {
+                        ""
+                    };
+                    out.push((format!("The total is {sum_str}{sp}{dom_unit}."), anchors));
+                } else {
+                    let cop = if polite { "です。" } else { "である。" };
+                    let pfx = if !topic_pfx.is_empty() {
+                        topic_pfx.as_str()
+                    } else {
+                        "合計は"
+                    };
+                    out.push((format!("{pfx}{sum_str}{dom_unit}{cop}"), anchors));
+                }
+                return out;
+            }
+        }
+    }
+
+    // D. Distinct Event / Item Count (`何回` / `何件` / `how many times`)
+    let asks_kai = query.contains("何回") || ql.contains("how many times");
+    let asks_ken = query.contains("何件");
+    if (asks_kai || asks_ken) && slot_texts.len() >= 2 {
+        let already_explicit = slot_texts
+            .iter()
+            .any(|s| (asks_kai && s.contains("回")) || (asks_ken && s.contains("件")));
+        if !already_explicit {
+            let cnt = slot_texts.len();
+            let anchors = vec![cnt.to_string()];
+            if matches!(style, StyleRegister::English) {
+                out.push((format!("It occurred {cnt} times."), anchors));
+            } else if asks_kai {
+                let ans =
+                    substitute_ja_interrogative_count(query, "何回", &format!("{cnt}回"), polite);
+                out.push((ans, anchors));
+            } else {
+                let end = if polite { "あります。" } else { "ある。" };
+                out.push((format!("{cnt}件{end}"), anchors));
+            }
+        }
+    }
+
+    out
+}
+
+fn substitute_ja_interrogative_count(
+    query: &str,
+    q_word: &str,
+    rep: &str,
+    polite: bool,
+) -> String {
+    let mut s = query
+        .trim()
+        .trim_end_matches(['？', '?', '。'])
+        .replace(q_word, rep);
+    if let Some(stem) = s.strip_suffix("ましたか") {
+        s = if polite {
+            format!("{stem}ました。")
+        } else {
+            format!("{stem}た。")
+        };
+    } else if let Some(stem) = s.strip_suffix("ますか") {
+        s = format!("{stem}ます。");
+    } else if let Some(stem) = s.strip_suffix("ですか") {
+        s = if polite {
+            format!("{stem}です。")
+        } else {
+            format!("{stem}である。")
+        };
+    } else if !s.ends_with('。') {
+        s.push('。');
+    }
+    s
+}
+
+fn extract_primary_amount_and_unit(s: &str) -> Option<(f64, String)> {
+    let mut cleaned = s.to_string();
+    for m in find_dates(&cleaned, 0).into_iter().rev() {
+        if cleaned[m.start..m.end]
+            .chars()
+            .filter(|c| c.is_ascii_digit())
+            .count()
+            >= 4
+        {
+            cleaned.replace_range(m.start..m.end, " ");
+        }
+    }
+
+    const UNITS: &[&str] = &[
+        "万円", "円", "ドル", "dollars", "dollar", "USD", "usd", "yen", "件", "個", "人", "台",
+    ];
+    let chars: Vec<char> = cleaned.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i].is_ascii_digit() {
+            let st = i;
+            while i < chars.len()
+                && (chars[i].is_ascii_digit() || chars[i] == '.' || chars[i] == ',')
+            {
+                i += 1;
+            }
+            let num_str: String = chars[st..i].iter().filter(|&&c| c != ',').collect();
+            if let Ok(val) = num_str.parse::<f64>() {
+                let rest: String = chars[i..].iter().collect();
+                let rest_trim = rest.trim_start();
+                for &u in UNITS {
+                    if rest_trim.starts_with(u)
+                        || rest_trim
+                            .to_ascii_lowercase()
+                            .starts_with(&u.to_ascii_lowercase())
+                    {
+                        return Some((val, u.to_string()));
+                    }
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+// ============================================================================
+// 4. Submodular Coordinated Multi-Clause Synthesis (`AとB` / `A and B`)
+// ============================================================================
+
+pub fn has_explicit_coordination(query: &str) -> bool {
+    let ql = query.to_ascii_lowercase();
+    if ql.contains(" and ") {
+        return true;
+    }
+    let chars: Vec<char> = query.chars().collect();
+    for i in 1..chars.len().saturating_sub(1) {
+        if chars[i] == 'と' {
+            let prev = chars[i - 1];
+            let next = chars[i + 1];
+            let prev_is_noun = is_kanji(prev)
+                || is_katakana(prev)
+                || prev.is_ascii_alphanumeric()
+                || prev == 'み';
+            let next_ok =
+                (is_kanji(next) || is_katakana(next) || next.is_ascii_alphanumeric())
+                    && !matches!(next, 'き' | 'こ' | 'は' | 'も' | 'い' | 'よ');
+            if prev_is_noun && next_ok {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn synthesize_coordinated_multiclause(
+    query: &str,
+    slot_texts: &[String],
+    style: StyleRegister,
+) -> Option<(usize, usize, String)> {
+    let q_units = extract_content_units(query);
+    if !has_explicit_coordination(query) || slot_texts.len() < 2 || q_units.len() < 2 {
+        return None;
+    }
+    let q_low = query.to_ascii_lowercase();
+
+    let slot_hits: Vec<Vec<usize>> = slot_texts
+        .iter()
+        .map(|s| {
+            let s_low = s.to_ascii_lowercase();
+            q_units
+                .iter()
+                .enumerate()
+                .filter(|(_, u)| s.contains(u.as_str()) || s_low.contains(u.as_str()))
+                .map(|(ui, _)| ui)
+                .collect()
+        })
+        .collect();
+
+    let mut best_pair: Option<(usize, usize, usize)> = None;
+    for a in 0..slot_texts.len().min(6) {
+        if slot_hits[a].is_empty() {
+            continue;
+        }
+        for b in (a + 1)..slot_texts.len().min(6) {
+            if slot_hits[b].is_empty() {
+                continue;
+            }
+            let uniq_a: Vec<usize> = slot_hits[a]
+                .iter()
+                .copied()
+                .filter(|u| !slot_hits[b].contains(u))
+                .collect();
+            let uniq_b: Vec<usize> = slot_hits[b]
+                .iter()
+                .copied()
+                .filter(|u| !slot_hits[a].contains(u))
+                .collect();
+            if uniq_a.is_empty() || uniq_b.is_empty() {
+                continue;
+            }
+            let union_cov = slot_hits[a].len() + uniq_b.len();
+            if best_pair.map_or(true, |(_, _, best_cov)| union_cov > best_cov) {
+                best_pair = Some((a, b, union_cov));
+            }
+        }
+    }
+
+    let (a, b, _) = best_pair?;
+    let uniq_a_pos = slot_hits[a]
+        .iter()
+        .filter(|u| !slot_hits[b].contains(u))
+        .filter_map(|&u| find_unit_pos(query, &q_low, &q_units[u]))
+        .min()
+        .unwrap_or(0);
+    let uniq_b_pos = slot_hits[b]
+        .iter()
+        .filter(|u| !slot_hits[a].contains(u))
+        .filter_map(|&u| find_unit_pos(query, &q_low, &q_units[u]))
+        .min()
+        .unwrap_or(usize::MAX);
+
+    let (first_idx, second_idx) = if uniq_a_pos <= uniq_b_pos {
+        (a, b)
+    } else {
+        (b, a)
+    };
+
+    let s1 = &slot_texts[first_idx];
+    let s2 = &slot_texts[second_idx];
+    let joined = match style {
+        StyleRegister::English => format!("{} {}", s1.trim(), s2.trim()),
+        StyleRegister::PoliteJa => {
+            format!("{}{}", to_polite_ja_simple(s1), to_polite_ja_simple(s2))
+        }
+        StyleRegister::PlainJa => format!("{}{}", s1.trim(), s2.trim()),
+    };
+    Some((first_idx, second_idx, joined))
+}
+
+fn find_unit_pos(query: &str, q_low: &str, unit: &str) -> Option<usize> {
+    query.find(unit).or_else(|| q_low.find(unit))
+}
+
+fn to_polite_ja_simple(s: &str) -> String {
+    let core = s.trim().trim_end_matches('。');
+    if let Some(stem) = core.strip_suffix("ていた") {
+        format!("{stem}ていました。")
+    } else if let Some(stem) = core.strip_suffix("ていない") {
+        format!("{stem}ていません。")
+    } else if let Some(stem) = core.strip_suffix("ている") {
+        format!("{stem}ています。")
+    } else if let Some(stem) = core.strip_suffix("でいる") {
+        format!("{stem}でいます。")
+    } else if let Some(stem) = core.strip_suffix("である") {
+        format!("{stem}です。")
+    } else if let Some(stem) = core.strip_suffix("ではない") {
+        format!("{stem}ではありません。")
+    } else if let Some(stem) = core.strip_suffix("だった") {
+        format!("{stem}でした。")
+    } else if let Some(stem) = core.strip_suffix("ある") {
+        format!("{stem}あります。")
+    } else {
+        s.trim().to_string()
+    }
+}
+
+fn contains_cjk_or_kana(s: &str) -> bool {
+    s.chars()
+        .any(|c| ('\u{3040}'..='\u{30FF}').contains(&c) || is_kanji(c))
+}
+
+// ============================================================================
+// 5. Unified Reader-Agnostic Pack Reasoning & Generic Whitened SpanMaxSim
+// ============================================================================
+
+#[derive(Clone, Debug)]
+pub struct PackReasoningResult {
+    pub abstain: bool,
+    pub abstain_reason: Option<&'static str>,
+    pub cross_script_phonetic_hits: usize,
+    pub multihop_chains: Vec<MultiHopChain>,
+    pub symbolic_candidates: Vec<(String, Vec<String>)>,
+    pub coordinated_pair: Option<(usize, usize, String)>,
+    pub best_synthesis: Option<String>,
+}
+
+/// Runs all deterministic `v0.5.0` reasoning operators over retrieved evidence `slots`.
+pub fn reason_over_pack(query: &str, slots: &[String]) -> PackReasoningResult {
+    if slots.is_empty() {
+        return PackReasoningResult {
+            abstain: true,
+            abstain_reason: Some("empty_pack"),
+            cross_script_phonetic_hits: 0,
+            multihop_chains: Vec::new(),
+            symbolic_candidates: Vec::new(),
+            coordinated_pair: None,
+            best_synthesis: None,
+        };
+    }
+
+    let style = infer_query_style(query);
+    let asks_action = query_asks_action(query);
+    let q_phon = extract_phonetic_tokens(query);
+    let cross_script_phonetic_hits: usize = slots
+        .iter()
+        .map(|s| count_cross_script_phonetic_hits(&q_phon, &extract_phonetic_tokens(s)))
+        .sum();
+
+    if violates_interrogative_attribute_gate(query, slots) {
+        return PackReasoningResult {
+            abstain: true,
+            abstain_reason: Some("missing_interrogative_attribute"),
+            cross_script_phonetic_hits,
+            multihop_chains: Vec::new(),
+            symbolic_candidates: Vec::new(),
+            coordinated_pair: None,
+            best_synthesis: None,
+        };
+    }
+    if violates_possessive_target_u4(query, slots, asks_action) {
+        return PackReasoningResult {
+            abstain: true,
+            abstain_reason: Some("missing_possessive_target_attribute"),
+            cross_script_phonetic_hits,
+            multihop_chains: Vec::new(),
+            symbolic_candidates: Vec::new(),
+            coordinated_pair: None,
+            best_synthesis: None,
+        };
+    }
+
+    let symbolic_candidates = synthesize_symbolic_candidates(query, slots, style);
+    let multihop_chains = discover_multihop_chains(query, slots, style);
+    let coordinated_pair = synthesize_coordinated_multiclause(query, slots, style);
+
+    let best_synthesis = if let Some((ans, _)) = symbolic_candidates.first() {
+        Some(ans.clone())
+    } else if let Some(ch) = multihop_chains.first() {
+        Some(ch.synthesized_text.clone())
+    } else if let Some((_, _, ref joined)) = coordinated_pair {
+        Some(joined.clone())
+    } else {
+        None
+    };
+
+    PackReasoningResult {
+        abstain: false,
+        abstain_reason: None,
+        cross_script_phonetic_hits,
+        multihop_chains,
+        symbolic_candidates,
+        coordinated_pair,
+        best_synthesis,
+    }
+}
+
+/// Dimension-generic Unsupervised All-but-the-Top (`k = 2` power-iteration principal components
+/// removed after batch mean centering) + ColBERT-style `SpanMaxSim` over `D`-dimensional reader
+/// token trajectories.
+pub fn compute_whitened_span_maxsim(
+    q_traj: &[Vec<f32>],
+    slot_trajs: &[Vec<Vec<f32>>],
+) -> Vec<f32> {
+    let n_slots = slot_trajs.len();
+    let Some(dim) = q_traj.first().map(|v| v.len()).filter(|&d| d > 0) else {
+        return vec![0.0; n_slots];
+    };
+    if n_slots == 0 {
+        return Vec::new();
+    }
+
+    let all_valid = q_traj
+        .iter()
+        .chain(slot_trajs.iter().flatten())
+        .all(|v| v.len() == dim);
+    if !all_valid {
+        return vec![0.0; n_slots];
+    }
+
+    let total_vecs: usize = q_traj.len() + slot_trajs.iter().map(|s| s.len()).sum::<usize>();
+    if total_vecs < 8 {
+        return slot_trajs
+            .iter()
+            .map(|st| raw_span_maxsim(q_traj, st))
+            .collect();
+    }
+
+    let inv_n = 1.0f32 / (total_vecs as f32);
+    let mut mean = vec![0.0f32; dim];
+    for v in q_traj.iter().chain(slot_trajs.iter().flatten()) {
+        for d in 0..dim {
+            mean[d] += v[d] * inv_n;
+        }
+    }
+
+    let mut centered: Vec<Vec<f32>> = Vec::with_capacity(total_vecs);
+    for v in q_traj.iter().chain(slot_trajs.iter().flatten()) {
+        let mut c = vec![0.0f32; dim];
+        for d in 0..dim {
+            c[d] = v[d] - mean[d];
+        }
+        centered.push(c);
+    }
+
+    let pc1 = power_iteration_pc(&centered, dim, None);
+    let pc2 = power_iteration_pc(&centered, dim, Some(&pc1));
+
+    let whiten = |v: &[f32]| -> Vec<f32> {
+        let mut c = vec![0.0f32; dim];
+        for d in 0..dim {
+            c[d] = v[d] - mean[d];
+        }
+        let proj1 = dot_slice(&c, &pc1);
+        let proj2 = dot_slice(&c, &pc2);
+        let mut norm_sq = 0.0f32;
+        for d in 0..dim {
+            c[d] -= proj1 * pc1[d] + proj2 * pc2[d];
+            norm_sq += c[d] * c[d];
+        }
+        let inv = 1.0f32 / (norm_sq.sqrt() + 1e-6);
+        for x in &mut c {
+            *x *= inv;
+        }
+        c
+    };
+
+    let q_w: Vec<Vec<f32>> = q_traj.iter().map(|v| whiten(v)).collect();
+    slot_trajs
+        .iter()
+        .map(|st| {
+            if st.is_empty() {
+                0.0
+            } else {
+                let s_w: Vec<Vec<f32>> = st.iter().map(|v| whiten(v)).collect();
+                raw_span_maxsim(&q_w, &s_w)
+            }
+        })
+        .collect()
+}
+
+fn raw_span_maxsim(q_vecs: &[Vec<f32>], s_vecs: &[Vec<f32>]) -> f32 {
+    if q_vecs.is_empty() || s_vecs.is_empty() {
+        return 0.0;
+    }
+    let mut sum = 0.0f32;
+    for q in q_vecs {
+        let mut best = f32::NEG_INFINITY;
+        for s in s_vecs {
+            let d = dot_slice(q, s);
+            if d > best {
+                best = d;
+            }
+        }
+        sum += best.max(0.0);
+    }
+    (sum / (q_vecs.len() as f32)).clamp(0.0, 1.0)
+}
+
+fn power_iteration_pc(vecs: &[Vec<f32>], dim: usize, ortho: Option<&[f32]>) -> Vec<f32> {
+    let mut u: Vec<f32> = (0..dim)
+        .map(|d| if d % 2 == 0 { 1.0 } else { -0.5 } / (dim as f32).sqrt())
+        .collect();
+    if let Some(o) = ortho {
+        let p = dot_slice(&u, o);
+        for d in 0..dim {
+            u[d] -= p * o[d];
+        }
+    }
+    normalize_slice(&mut u);
+
+    for _ in 0..10 {
+        let mut next = vec![0.0f32; dim];
+        for v in vecs {
+            let proj = dot_slice(v, &u);
+            for d in 0..dim {
+                next[d] += proj * v[d];
+            }
+        }
+        if let Some(o) = ortho {
+            let p = dot_slice(&next, o);
+            for d in 0..dim {
+                next[d] -= p * o[d];
+            }
+        }
+        let n = dot_slice(&next, &next).sqrt();
+        if n < 1e-7 {
+            return vec![0.0f32; dim];
+        }
+        let inv = 1.0 / n;
+        for d in 0..dim {
+            u[d] = next[d] * inv;
+        }
+    }
+    u
+}
+
+#[inline]
+fn dot_slice(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
+}
+
+#[inline]
+fn normalize_slice(a: &mut [f32]) {
+    let inv = 1.0f32 / (dot_slice(a, a).sqrt() + 1e-6);
+    for x in a.iter_mut() {
+        *x *= inv;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_dict_phonetic_metaphone_bridge_matches_12_cross_script_pairs() {
+        let pairs = [
+            ("キャッシュ", "cache"),
+            ("データベース", "database"),
+            ("バックアップ", "backups"),
+            ("ステージング", "staging"),
+            ("リージョン", "region"),
+            ("レートリミット", "rate limit"),
+            ("チェックサム", "checksum"),
+            ("アルゴリズム", "algorithm"),
+            ("ロードバランサー", "load balancer"),
+            ("メトリクスサーバー", "metrics server"),
+            ("ポート", "port"),
+            ("フランクフルト", "Frankfurt"),
+        ];
+        for (ja, en) in pairs {
+            let jp = extract_phonetic_tokens(ja);
+            let ep = extract_phonetic_tokens(en);
+            assert!(
+                count_cross_script_phonetic_hits(&jp, &ep) >= 1,
+                "expected cross-script phonetic match for {ja} ({jp:?}) <-> {en} ({ep:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn multihop_3hop_chain_and_possessive_u4_trap_work() {
+        let slots_3hop = vec![
+            "バッチ処理ワーカーはクラスタ k8s-batch-east で動いている。".to_string(),
+            "k8s-batch-east はノードプール pool-g5 に属している。".to_string(),
+            "pool-g5 のGPU構成は NVIDIA A10G である。".to_string(),
+            "pool-c6 の構成は CPU 専用である。".to_string(),
+        ];
+        let res = reason_over_pack("バッチ処理ワーカーのGPU構成は何ですか？", &slots_3hop);
+        assert!(!res.abstain);
+        assert_eq!(res.multihop_chains.len(), 1);
+        assert!(res.multihop_chains[0].mid_idx == Some(1));
+        assert!(res
+            .best_synthesis
+            .as_deref()
+            .unwrap()
+            .contains("NVIDIA A10G"));
+
+        // Chained possessive trap: Takahashi exists, extension exists, home address is missing.
+        let trap_slots = vec![
+            "決済APIの担当者は高橋である。".to_string(),
+            "高橋の内線番号は4512番である。".to_string(),
+        ];
+        let trap = reason_over_pack("決済APIの担当者の自宅住所はどこですか？", &trap_slots);
+        assert!(trap.abstain);
+        assert_eq!(trap.abstain_reason, Some("missing_possessive_target_attribute"));
+    }
+
+    #[test]
+    fn symbolic_canonical_babelea_dates_comma_sums_and_coordinated_multiclause() {
+        // Test Babelea canonical `2026, Dec 13` dates as well as ISO `2026-12-03`
+        let dated = vec![
+            "2026, Dec 3にv0.2.0をデプロイした。".to_string(),
+            "2026, Dec 13にv0.4.0をデプロイした。".to_string(),
+            "2026, Dec 8にv0.3.0をデプロイした。".to_string(),
+        ];
+        let r_latest = reason_over_pack("一番最近のデプロイはいつですか？", &dated);
+        assert!(r_latest
+            .best_synthesis
+            .as_deref()
+            .unwrap()
+            .contains("2026-12-13"));
+
+        // Comma-grouped Yen amounts produced by Babelea `normalize_text`
+        let costs = vec![
+            "新幹線の往復料金は28,000円である。".to_string(),
+            "宿泊費は14,000円である。".to_string(),
+            "現地交通費は3000円である。".to_string(),
+        ];
+        let r_sum = reason_over_pack("出張旅費の合計はいくらですか？", &costs);
+        assert!(r_sum.best_synthesis.as_deref().unwrap().contains("45000円"));
+
+        // Coordinated `AとB` excludes unrelated middle distractor
+        let multi = vec![
+            "博物館の入館料は8ドルである。".to_string(),
+            "駐車場の料金は4ドルである。".to_string(),
+            "博物館へのアクセス方法は南口から徒歩5分である。".to_string(),
+        ];
+        let r_multi = reason_over_pack("博物館の入館料とアクセス方法を教えてください。", &multi);
+        let synth = r_multi.best_synthesis.unwrap();
+        assert!(synth.contains("8ドル") && synth.contains("徒歩5分") && !synth.contains("4ドル"));
+    }
+
+    #[test]
+    fn generic_whitened_span_maxsim_removes_anisotropy() {
+        let dim = 64usize;
+        let make_seq = |bias0: f32, bias1: f32, sig_dim: usize, sig_val: f32| -> Vec<Vec<f32>> {
+            (0..4)
+                .map(|t| {
+                    let mut v = vec![0.0f32; dim];
+                    v[0] = bias0 + 0.2 * (t as f32);
+                    v[1] = bias1 - 0.15 * (t as f32);
+                    v[sig_dim + t] = sig_val;
+                    normalize_slice(&mut v);
+                    v
+                })
+                .collect()
+        };
+        let q = make_seq(10.0, 5.0, 10, 1.2);
+        let wrong = make_seq(12.0, 6.0, 30, 1.3);
+        let right = make_seq(9.5, 4.8, 10, 1.25);
+        let other = make_seq(11.0, -4.0, 50, 1.4);
+        let scores = compute_whitened_span_maxsim(&q, &[wrong, right, other]);
+        assert!(scores[1] > scores[0] && scores[1] > scores[2]);
+    }
+}

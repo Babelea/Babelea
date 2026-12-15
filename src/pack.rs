@@ -1564,14 +1564,29 @@ pub fn assess_hit_confidence<T: Tokenizer>(
         decoded_hits.push(decoded);
     }
 
+    let ev_phons: Vec<crate::reasoning::PhoneticToken> = decoded_hits
+        .iter()
+        .flat_map(|d| crate::reasoning::extract_phonetic_tokens(d))
+        .collect();
+    let xscript_stems =
+        crate::reasoning::cross_script_covered_query_stems(query_text, &ev_phons);
+
     let query_coverage = if q_stems.is_empty() {
         if top_score > 0.0 { 1.0 } else { 0.0 }
     } else {
-        let matched = q_stems.iter().filter(|s| ev_stems.contains(*s)).count();
+        let matched = q_stems
+            .iter()
+            .filter(|s| ev_stems.contains(*s) || xscript_stems.contains(*s))
+            .count();
         matched as f64 / q_stems.len() as f64
     };
 
-    let attr_trap = violates_interrogative_attribute_gate(query_text, &decoded_hits);
+    let attr_trap = violates_interrogative_attribute_gate(query_text, &decoded_hits)
+        || crate::reasoning::violates_possessive_target_u4(
+            query_text,
+            &decoded_hits,
+            crate::reasoning::query_asks_action(query_text),
+        );
 
     let level = if top_score <= 0.0
         || attr_trap
@@ -2611,6 +2626,19 @@ mod tests {
         let entity_only = vec![(6.2, tok.encode_text("玄関の傘立てに青い折りたたみ傘を常備しています。"))];
         let rep_trap = assess_hit_confidence(&tok, "青い折りたたみ傘の値段はいくらですか？", &entity_only);
         assert_eq!(rep_trap.level, PackConfidence::Insufficient);
+
+        // v0.5.0: Zero-dict cross-script Katakana <-> ASCII coverage counts toward query_coverage
+        let xscript_ev = vec![(4.8, tok.encode_text("User profile cache expires in 300 seconds."))];
+        let rep_xscript = assess_hit_confidence(&tok, "キャッシュは300秒ですか？", &xscript_ev);
+        assert_eq!(rep_xscript.level, PackConfidence::Grounded);
+
+        // v0.5.0: Chained possessive missing-attribute U4 gate
+        let poss_ev = vec![
+            (5.1, tok.encode_text("決済APIの担当者は高橋である。")),
+            (4.4, tok.encode_text("高橋の内線番号は4512番である。")),
+        ];
+        let rep_poss = assess_hit_confidence(&tok, "決済APIの担当者の自宅住所はどこですか？", &poss_ev);
+        assert_eq!(rep_poss.level, PackConfidence::Insufficient);
     }
 }
 

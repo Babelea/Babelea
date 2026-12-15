@@ -23,6 +23,7 @@ pub mod normalize;
 pub mod overlay;
 pub mod pack;
 pub mod reader;
+pub mod reasoning;
 pub mod repack;
 pub mod resolve;
 pub mod retrieve;

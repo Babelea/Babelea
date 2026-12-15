@@ -506,8 +506,8 @@ fn inject_within_budget_impl<F: Fn(&str) -> usize>(
         let mut sents = split_clean_sentences(&cand.body);
         if sents.len() > 1 && !q_terms.is_empty() {
             sents.sort_by(|a, b| {
-                let oa = sentence_overlap_score(a, &q_terms);
-                let ob = sentence_overlap_score(b, &q_terms);
+                let oa = sentence_overlap_score(a, query, &q_terms);
+                let ob = sentence_overlap_score(b, query, &q_terms);
                 ob.total_cmp(&oa)
             });
         }
@@ -587,8 +587,8 @@ fn compress_raw_pack_impl<F: Fn(&str) -> usize>(
         }
         let is_current = chunk.contains("[CURRENT]");
         for sent in split_clean_sentences(s) {
-            let base =
-                sentence_overlap_score(&sent, &q_terms) + if is_current { 0.35 } else { 0.0 };
+            let base = sentence_overlap_score(&sent, query, &q_terms)
+                + if is_current { 0.35 } else { 0.0 };
             candidates.push((base, ord, sent));
         }
     }
@@ -951,12 +951,15 @@ pub fn ingest_raw_text_to_repo(
 fn score_entries_bm25(entries: &[&MemoryEntry], query: &str) -> HashMap<String, f64> {
     let mut scores = HashMap::new();
     let q_terms = content_stems(query);
-    if entries.is_empty() || q_terms.is_empty() {
+    let q_phon = crate::reasoning::extract_phonetic_tokens(query);
+    if entries.is_empty() || (q_terms.is_empty() && q_phon.is_empty()) {
         return scores;
     }
 
     let n_docs = entries.len() as f64;
     let mut doc_tfs: Vec<HashMap<String, usize>> = Vec::with_capacity(entries.len());
+    let mut doc_phons: Vec<Vec<crate::reasoning::PhoneticToken>> =
+        Vec::with_capacity(if q_phon.is_empty() { 0 } else { entries.len() });
     let mut doc_lens: Vec<usize> = Vec::with_capacity(entries.len());
     let mut df: HashMap<String, usize> = HashMap::new();
 
@@ -969,6 +972,9 @@ fn score_entries_bm25(entries: &[&MemoryEntry], query: &str) -> HashMap<String, 
         if !e.event_date.is_empty() {
             combined.push(' ');
             combined.push_str(&e.event_date);
+        }
+        if !q_phon.is_empty() {
+            doc_phons.push(crate::reasoning::extract_phonetic_tokens(&combined));
         }
         let toks = content_stems(&combined);
         doc_lens.push(toks.len().max(1));
@@ -993,6 +999,13 @@ fn score_entries_bm25(entries: &[&MemoryEntry], query: &str) -> HashMap<String, 
                 let doc_freq = df.get(qt).copied().unwrap_or(1) as f64;
                 let idf = ((n_docs - doc_freq + 0.5) / (doc_freq + 0.5) + 1.0).ln();
                 s += bm25_term_score(f as f64, dl, avgdl, idf, 1.2, 0.75);
+            }
+        }
+        if !q_phon.is_empty() {
+            let xhits =
+                crate::reasoning::count_cross_script_phonetic_hits(&q_phon, &doc_phons[idx]);
+            if xhits > 0 {
+                s += (xhits as f64) * 2.4;
             }
         }
         base_scores[idx] = s;
@@ -1022,12 +1035,17 @@ fn score_entries_bm25(entries: &[&MemoryEntry], query: &str) -> HashMap<String, 
     scores
 }
 
-fn sentence_overlap_score(sent: &str, q_terms: &[String]) -> f64 {
+fn sentence_overlap_score(sent: &str, query: &str, q_terms: &[String]) -> f64 {
     if q_terms.is_empty() {
         return 1.0;
     }
     let s_terms: HashSet<String> = content_stems(sent).into_iter().collect();
-    let hits = q_terms.iter().filter(|qt| s_terms.contains(*qt)).count();
+    let s_phon = crate::reasoning::extract_phonetic_tokens(sent);
+    let xscript_stems = crate::reasoning::cross_script_covered_query_stems(query, &s_phon);
+    let hits = q_terms
+        .iter()
+        .filter(|qt| s_terms.contains(*qt) || xscript_stems.contains(*qt))
+        .count();
     hits as f64 / (q_terms.len() as f64)
 }
 
