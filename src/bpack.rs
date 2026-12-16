@@ -428,6 +428,9 @@ impl Tombstone {
 
     #[inline]
     pub fn is_dead(&self, dense_id: u32) -> bool {
+        if dense_id >= self.num_facts {
+            return false;
+        }
         let idx = dense_id as usize;
         let word = idx / 64;
         if word >= self.bits.len() {
@@ -438,6 +441,9 @@ impl Tombstone {
 
     #[inline]
     pub fn mark_dead(&mut self, dense_id: u32) {
+        if dense_id >= self.num_facts {
+            return;
+        }
         let idx = dense_id as usize;
         let word = idx / 64;
         if word < self.bits.len() {
@@ -447,6 +453,9 @@ impl Tombstone {
 
     #[inline]
     pub fn revive(&mut self, dense_id: u32) {
+        if dense_id >= self.num_facts {
+            return;
+        }
         let idx = dense_id as usize;
         let word = idx / 64;
         if word < self.bits.len() {
@@ -510,6 +519,12 @@ impl Tombstone {
         for chunk in bytes[12..].chunks_exact(8) {
             bits.push(u64::from_le_bytes(chunk.try_into().unwrap()));
         }
+        let rem = (num_facts as usize) % 64;
+        if rem != 0 {
+            if let Some(last) = bits.last_mut() {
+                *last &= (1u64 << rem) - 1;
+            }
+        }
         Ok(Self { num_facts, bits })
     }
 }
@@ -538,7 +553,8 @@ impl Backing {
                 if *len == 0 {
                     &[]
                 } else {
-                    // Safety: ptr was mapped for `len` bytes and stays valid until Drop.
+                    // Safety: ptr was mapped for `len` bytes (validated `1..=isize::MAX as usize`
+                    // in `validate_mmap_len`) and stays valid until Drop.
                     unsafe { std::slice::from_raw_parts(*ptr as *const u8, *len) }
                 }
             }
@@ -614,15 +630,8 @@ fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &[u8] {
     &s.as_bytes()[..end]
 }
 
-#[cfg(unix)]
-pub(crate) fn mmap_readonly(path: &Path) -> io::Result<Backing> {
-    use core::ffi::{c_int, c_void};
-    use std::os::unix::io::AsRawFd;
-    const PROT_READ: c_int = 1;
-    const MAP_PRIVATE: c_int = 2;
-
-    let file = File::open(path)?;
-    let raw_len = file.metadata()?.len();
+#[cfg(any(unix, test))]
+fn validate_mmap_len(raw_len: u64) -> io::Result<usize> {
     let len = usize::try_from(raw_len).map_err(|_| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -635,12 +644,32 @@ pub(crate) fn mmap_readonly(path: &Path) -> io::Result<Backing> {
             "empty .bpack file",
         ));
     }
+    if len > isize::MAX as usize {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            ".bpack file exceeds isize::MAX slice limit",
+        ));
+    }
+    Ok(len)
+}
 
-    // Use the exact target ABI `off_t` width for `mmap` (avoiding 32-bit Unix
-    // `mmap` vs `mmap64` stack ABI mismatches).
+#[cfg(unix)]
+pub(crate) fn mmap_readonly(path: &Path) -> io::Result<Backing> {
+    use core::ffi::{c_int, c_void};
+    use std::os::unix::io::AsRawFd;
+    const PROT_READ: c_int = 1;
+    const MAP_PRIVATE: c_int = 2;
+
+    let file = File::open(path)?;
+    let raw_len = file.metadata()?.len();
+    let len = validate_mmap_len(raw_len)?;
+
+    // Use the exact target ABI 64-bit `off_t` (`i64`) for `mmap`:
+    // - 32-bit Linux (non-musl, e.g. glibc) and 32-bit Android expose `mmap64(..., i64)`.
+    // - 64-bit Unix, 32-bit BSD/Darwin, and 32-bit musl all use 64-bit `off_t` (`i64`) in `mmap`.
     #[cfg(all(
         target_pointer_width = "32",
-        any(target_os = "linux", target_os = "android")
+        any(all(target_os = "linux", not(target_env = "musl")), target_os = "android")
     ))]
     let ptr: *mut u8 = {
         extern "C" {
@@ -665,34 +694,10 @@ pub(crate) fn mmap_readonly(path: &Path) -> io::Result<Backing> {
         }
     };
 
-    #[cfg(all(
+    #[cfg(not(all(
         target_pointer_width = "32",
-        not(any(target_os = "linux", target_os = "android"))
-    ))]
-    let ptr: *mut u8 = {
-        extern "C" {
-            fn mmap(
-                addr: *mut c_void,
-                length: usize,
-                prot: c_int,
-                flags: c_int,
-                fd: c_int,
-                offset: isize,
-            ) -> *mut c_void;
-        }
-        unsafe {
-            mmap(
-                std::ptr::null_mut(),
-                len,
-                PROT_READ,
-                MAP_PRIVATE,
-                file.as_raw_fd(),
-                0,
-            ) as *mut u8
-        }
-    };
-
-    #[cfg(not(target_pointer_width = "32"))]
+        any(all(target_os = "linux", not(target_env = "musl")), target_os = "android")
+    )))]
     let ptr: *mut u8 = {
         extern "C" {
             fn mmap(
@@ -2124,6 +2129,9 @@ impl Bpack {
         if self.header.num_facts == 0 || q_phon.is_empty() {
             return false;
         }
+        if !self.has_phonetic_index() {
+            return true;
+        }
         let bloom = self.section_slice(TAG_SHARD_BLOOM);
         if bloom.len() < SHARD_BLOOM_BYTES {
             return true;
@@ -2997,12 +3005,14 @@ impl Bpack {
             }
             cursors.sort_unstable_by_key(|c| c.cur_doc());
 
-            // 1. Find pivot term where cumulative global upper bound > theta.
+            // 1. Find pivot term where cumulative global upper bound + eps >= theta
+            //    (preserves fact_id tie-break on equal scores and tolerates f32 UB rounding).
+            let eps = wand_score_eps(theta);
             let mut ub_sum = 0.0f64;
             let mut pivot_idx = None;
             for (i, c) in cursors.iter().enumerate() {
                 ub_sum += c.global_max as f64;
-                if ub_sum > theta || heap.len() < top_k {
+                if heap.len() < top_k || (ub_sum > 0.0 && ub_sum + eps >= theta) {
                     pivot_idx = Some(i);
                     break;
                 }
@@ -3030,7 +3040,7 @@ impl Bpack {
                 }
             }
 
-            if heap.len() >= top_k && bm_sum + 1e-6 < theta {
+            if heap.len() >= top_k && bm_sum + eps < theta {
                 let next_after_pivot = if p_end + 1 < cursors.len() {
                     cursors[p_end + 1].cur_doc()
                 } else {
@@ -3146,6 +3156,13 @@ impl Bpack {
 
 /// Min-heap wrapper so `BinaryHeap::peek` returns the lowest-ranked hit
 /// (lowest score, or highest `fact_id` on tie).
+/// Scale-aware tolerance for WAND upper-bound comparisons (`f32` UB vs `f64` theta)
+/// so equal-score `fact_id` tie-breaking and high-score rounding never mis-prune.
+#[inline]
+fn wand_score_eps(theta: f64) -> f64 {
+    1e-6_f64.max(theta.abs() * 1e-5)
+}
+
 #[derive(Clone, Copy, Debug)]
 struct HeapHit {
     dense_id: u32,
@@ -4046,6 +4063,7 @@ fn merge_bpacks_core(
     let mut alias_payload: Vec<u8> = Vec::new();
     let mut v1_kata_phon: HashMap<String, Vec<u32>> = HashMap::new();
     let mut v1_ascii_phon: HashMap<String, Vec<u32>> = HashMap::new();
+    let mut phonetic_complete = true;
 
     let mut token_word_offset: u64 = 0;
     let mut next_new_dense: u32 = 0;
@@ -4186,7 +4204,25 @@ fn merge_bpacks_core(
 
         // Preserve 40-bit content Bloom directly on v2 shards; upgrade v1 shards cleanly
         // (including entity/predicate alias token sequences so Bloom stays zero-false-negative).
+        let needs_phonetic = !src_pack.has_phonetic_index();
         let content_bloom40 = if src_pack.has_content_bloom() {
+            if needs_phonetic {
+                if let Some(dec) = v1_decode_fn {
+                    src_pack.fact_tokens_into(winner.dense_id, &mut tok_scratch);
+                    if !tok_scratch.is_empty() {
+                        let decoded = dec(&tok_scratch);
+                        for pt in crate::reasoning::extract_phonetic_tokens(&decoded) {
+                            if pt.is_katakana {
+                                v1_kata_phon.entry(pt.skeleton).or_default().push(new_dense_id);
+                            } else {
+                                v1_ascii_phon.entry(pt.skeleton).or_default().push(new_dense_id);
+                            }
+                        }
+                    }
+                } else {
+                    phonetic_complete = false;
+                }
+            }
             wm.content_bloom40()
         } else if let Some(dec) = v1_decode_fn {
             src_pack.fact_tokens_into(winner.dense_id, &mut tok_scratch);
@@ -4194,11 +4230,13 @@ fn merge_bpacks_core(
                 0
             } else {
                 let decoded = dec(&tok_scratch);
-                for pt in crate::reasoning::extract_phonetic_tokens(&decoded) {
-                    if pt.is_katakana {
-                        v1_kata_phon.entry(pt.skeleton).or_default().push(new_dense_id);
-                    } else {
-                        v1_ascii_phon.entry(pt.skeleton).or_default().push(new_dense_id);
+                if needs_phonetic {
+                    for pt in crate::reasoning::extract_phonetic_tokens(&decoded) {
+                        if pt.is_katakana {
+                            v1_kata_phon.entry(pt.skeleton).or_default().push(new_dense_id);
+                        } else {
+                            v1_ascii_phon.entry(pt.skeleton).or_default().push(new_dense_id);
+                        }
                     }
                 }
                 crate::reasoning::compute_fact_content_bloom40(&decoded)
@@ -4211,6 +4249,9 @@ fn merge_bpacks_core(
             }
             bloom
         } else {
+            if needs_phonetic {
+                phonetic_complete = false;
+            }
             (1u64 << 40) - 1
         };
 
@@ -4317,53 +4358,65 @@ fn merge_bpacks_core(
         rel_csr.extend_from_slice(&e.pad.to_le_bytes());
     }
 
-    let mut kata_phon_map = v1_kata_phon;
-    let mut ascii_phon_map = v1_ascii_phon;
-    for (s, &(pack, _)) in inputs.iter().enumerate() {
-        if !pack.has_phonetic_index() {
-            continue;
+    let phonetic_sec = if phonetic_complete {
+        let mut kata_phon_map = v1_kata_phon;
+        let mut ascii_phon_map = v1_ascii_phon;
+        for (s, &(pack, _)) in inputs.iter().enumerate() {
+            if !pack.has_phonetic_index() {
+                continue;
+            }
+            let sec = pack.section_slice(TAG_PHONETIC_INDEX);
+            if sec.len() < 16 {
+                continue;
+            }
+            let Ok(kata_len) = usize::try_from(read_u64_le(sec, 0)) else {
+                continue;
+            };
+            let Ok(ascii_len) = usize::try_from(read_u64_le(sec, 8)) else {
+                continue;
+            };
+            let Some(kata_end) = 16usize.checked_add(kata_len) else {
+                continue;
+            };
+            let Some(ascii_end) = kata_end.checked_add(ascii_len) else {
+                continue;
+            };
+            if ascii_end > sec.len() {
+                continue;
+            }
+            if let Some(ksub) = ParsedPhoneticSub::parse(&sec[16..kata_end]) {
+                remap_phonetic_subtable_into(&ksub, &remap[s], &mut kata_phon_map);
+            }
+            if let Some(asub) = ParsedPhoneticSub::parse(&sec[kata_end..ascii_end]) {
+                remap_phonetic_subtable_into(&asub, &remap[s], &mut ascii_phon_map);
+            }
         }
-        let sec = pack.section_slice(TAG_PHONETIC_INDEX);
-        if sec.len() < 16 {
-            continue;
+        for list in kata_phon_map.values_mut() {
+            list.sort_unstable();
+            list.dedup();
         }
-        let Ok(kata_len) = usize::try_from(read_u64_le(sec, 0)) else {
-            continue;
-        };
-        let Ok(ascii_len) = usize::try_from(read_u64_le(sec, 8)) else {
-            continue;
-        };
-        let Some(kata_end) = 16usize.checked_add(kata_len) else {
-            continue;
-        };
-        let Some(ascii_end) = kata_end.checked_add(ascii_len) else {
-            continue;
-        };
-        if ascii_end > sec.len() {
-            continue;
+        for list in ascii_phon_map.values_mut() {
+            list.sort_unstable();
+            list.dedup();
         }
-        if let Some(ksub) = ParsedPhoneticSub::parse(&sec[16..kata_end]) {
-            remap_phonetic_subtable_into(&ksub, &remap[s], &mut kata_phon_map);
-        }
-        if let Some(asub) = ParsedPhoneticSub::parse(&sec[kata_end..ascii_end]) {
-            remap_phonetic_subtable_into(&asub, &remap[s], &mut ascii_phon_map);
-        }
-    }
-    for list in kata_phon_map.values_mut() {
-        list.sort_unstable();
-        list.dedup();
-    }
-    for list in ascii_phon_map.values_mut() {
-        list.sort_unstable();
-        list.dedup();
-    }
-    let phonetic_sec = encode_phonetic_section(&kata_phon_map, &ascii_phon_map);
+        let sec = encode_phonetic_section(&kata_phon_map, &ascii_phon_map);
+        Some((sec, kata_phon_map, ascii_phon_map))
+    } else {
+        None
+    };
     let merged_tok_keys = (0..(tok_dict.len() / 40)).map(|i| read_u64_le(&tok_dict, i * 40));
-    let shard_bloom = build_shard_bloom_from_maps(
-        merged_tok_keys,
-        kata_phon_map.keys(),
-        ascii_phon_map.keys(),
-    );
+    let shard_bloom = match &phonetic_sec {
+        Some((_, kata_phon_map, ascii_phon_map)) => build_shard_bloom_from_maps(
+            merged_tok_keys,
+            kata_phon_map.keys(),
+            ascii_phon_map.keys(),
+        ),
+        None => build_shard_bloom_from_maps(
+            merged_tok_keys,
+            std::iter::empty::<&String>(),
+            std::iter::empty::<&String>(),
+        ),
+    };
 
     // 6. Facet table & final `.bpack` v2 assembly.
     let mut facet_table = Vec::new();
@@ -4375,7 +4428,7 @@ fn merge_bpacks_core(
         facet_table.extend_from_slice(nb);
     }
 
-    let sections_data: Vec<(u32, Vec<u8>)> = vec![
+    let mut sections_data: Vec<(u32, Vec<u8>)> = vec![
         (TAG_FACT_META, fact_metas),
         (TAG_TOKEN_ARENA, token_arena),
         (TAG_TOKEN_DICT, tok_dict),
@@ -4388,9 +4441,11 @@ fn merge_bpacks_core(
         (TAG_RELATION_CSR, rel_csr),
         (TAG_STRING_POOL, string_pool),
         (TAG_FACET_TABLE, facet_table),
-        (TAG_PHONETIC_INDEX, phonetic_sec),
-        (TAG_SHARD_BLOOM, shard_bloom),
     ];
+    if let Some((sec, _, _)) = phonetic_sec {
+        sections_data.push((TAG_PHONETIC_INDEX, sec));
+    }
+    sections_data.push((TAG_SHARD_BLOOM, shard_bloom));
 
     let num_sections = sections_data.len() as u32;
     let dir_end = 64 + sections_data.len() * 24;
@@ -4594,9 +4649,16 @@ pub fn search_multi_shard_block_max_wand(
     uniq.dedup();
 
     let mut global_doc_count: u64 = 0;
+    let mut shard_live_docs: Vec<u64> = Vec::with_capacity(shards.len());
     for &(pack, tomb) in shards {
         let dead = tomb.map_or(0u64, |t| t.dead_count() as u64);
-        global_doc_count = global_doc_count.saturating_add(pack.doc_count().saturating_sub(dead));
+        let live = if pack.num_facts() == 0 || dead >= pack.num_facts() as u64 {
+            0
+        } else {
+            pack.doc_count().saturating_sub(dead)
+        };
+        shard_live_docs.push(live);
+        global_doc_count = global_doc_count.saturating_add(live);
     }
     global_doc_count = global_doc_count.max(1);
 
@@ -4604,8 +4666,9 @@ pub fn search_multi_shard_block_max_wand(
     let mut shard_entries: Vec<Vec<(usize, PostingDictEntryV2)>> =
         Vec::with_capacity(shards.len());
 
-    for &(pack, _) in shards {
-        if pack.num_facts() == 0 {
+    for (s_idx, &(pack, _)) in shards.iter().enumerate() {
+        let live = shard_live_docs[s_idx];
+        if pack.num_facts() == 0 || live == 0 {
             shard_entries.push(Vec::new());
             continue;
         }
@@ -4616,7 +4679,10 @@ pub fn search_multi_shard_block_max_wand(
             }
             if let Some(entry) = pack.lookup_dict(TAG_TOKEN_DICT, tok as u64) {
                 if entry.df > 0 && entry.num_blocks > 0 {
-                    global_df[q_idx] = global_df[q_idx].saturating_add(entry.df as u64);
+                    // Cap each shard's df contribution by its live document count so
+                    // tombstoned shards cannot inflate global_df past global_doc_count.
+                    let df_contrib = (entry.df as u64).min(live);
+                    global_df[q_idx] = global_df[q_idx].saturating_add(df_contrib);
                     matched_terms.push((q_idx, entry));
                 }
             }
@@ -4694,7 +4760,7 @@ pub fn search_multi_shard_block_max_wand(
         if cursors.is_empty() {
             continue;
         }
-        if heap.len() >= top_k && shard_ub_sum + 1e-6 < theta {
+        if heap.len() >= top_k && shard_ub_sum + wand_score_eps(theta) < theta {
             mstats.shards_theta_pruned += 1;
             continue;
         }
@@ -4707,11 +4773,12 @@ pub fn search_multi_shard_block_max_wand(
             }
             cursors.sort_unstable_by_key(|c| c.cur_doc());
 
+            let eps = wand_score_eps(theta);
             let mut ub_sum = 0.0f64;
             let mut pivot_idx = None;
             for (i, c) in cursors.iter().enumerate() {
                 ub_sum += c.global_max as f64;
-                if ub_sum > theta || heap.len() < top_k {
+                if heap.len() < top_k || (ub_sum > 0.0 && ub_sum + eps >= theta) {
                     pivot_idx = Some(i);
                     break;
                 }
@@ -4737,7 +4804,7 @@ pub fn search_multi_shard_block_max_wand(
                 }
             }
 
-            if heap.len() >= top_k && bm_sum + 1e-6 < theta {
+            if heap.len() >= top_k && bm_sum + eps < theta {
                 let next_after_pivot = if p_end + 1 < cursors.len() {
                     cursors[p_end + 1].cur_doc()
                 } else {
@@ -5241,5 +5308,42 @@ mod u3_tests {
         bad_bmem[..8].copy_from_slice(b"BMEM\x00\x02\x00\x00");
         bad_bmem[24..32].copy_from_slice(&u64::MAX.to_le_bytes());
         assert!(crate::memory::MappedMemoryPack::from_bytes(bad_bmem).is_err());
+    }
+
+    #[test]
+    fn validate_mmap_len_enforces_nonzero_and_isize_max_bound() {
+        let empty = validate_mmap_len(0).unwrap_err();
+        assert_eq!(empty.kind(), io::ErrorKind::InvalidData);
+
+        assert_eq!(validate_mmap_len(1).unwrap(), 1);
+        assert_eq!(
+            validate_mmap_len(isize::MAX as u64).unwrap(),
+            isize::MAX as usize
+        );
+
+        let too_large = validate_mmap_len((isize::MAX as u64) + 1).unwrap_err();
+        assert_eq!(too_large.kind(), io::ErrorKind::InvalidData);
+
+        let max_u64 = validate_mmap_len(u64::MAX).unwrap_err();
+        assert_eq!(max_u64.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mmap_readonly_rejects_empty_and_maps_valid_file() {
+        let dir = std::env::temp_dir().join(format!("babelea_issue62_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+
+        let empty_path = dir.join("empty.bpack");
+        std::fs::write(&empty_path, b"").unwrap();
+        let err = mmap_readonly(&empty_path).err().expect("empty file must fail");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        let valid_path = dir.join("valid.bpack");
+        std::fs::write(&valid_path, b"BPACK-TEST").unwrap();
+        let backing = mmap_readonly(&valid_path).unwrap();
+        assert_eq!(backing.as_slice(), b"BPACK-TEST");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
