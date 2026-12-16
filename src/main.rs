@@ -674,7 +674,7 @@ fn format_pipe_jsonl_record(
             }
         }
         match &r.best_synthesis {
-            Some(syn) if !eff_abstain => {
+            Some(syn) if !eff_abstain && !passthrough => {
                 rec.push_str(&format!(",\"synthesized\":{}", json_escape(syn)));
             }
             _ => rec.push_str(",\"synthesized\":null"),
@@ -729,7 +729,7 @@ fn pipe_pack<T: Tokenizer>(
         if trimmed.is_empty() {
             continue;
         }
-        let (id_str, query, budget, top_k, facet_name, line_multihop, line_reason) =
+        let (id_str, query, budget, top_k, facet_mask, line_multihop, line_reason) =
             if trimmed.starts_with('{') {
                 match parse_json(trimmed) {
                     Ok(v) => {
@@ -754,7 +754,15 @@ fn pipe_pack<T: Tokenizer>(
                             .get("top_k")
                             .and_then(|x| x.as_usize())
                             .unwrap_or(default_top_k);
-                        let f = v.get("facet").and_then(|x| x.as_str()).map(str::to_string);
+                        // Fail-closed facet resolution: non-empty unknown or non-string facet => Some(0).
+                        let fm = match v.get("facet") {
+                            None | Some(babelea::serve::JsonVal::Null) => None,
+                            Some(babelea::serve::JsonVal::Str(f)) if f.is_empty() => None,
+                            Some(babelea::serve::JsonVal::Str(f)) => {
+                                Some(pack.facet_mask_for_pack(f).unwrap_or(0))
+                            }
+                            Some(_) => Some(0),
+                        };
                         let r = v
                             .get("reason")
                             .and_then(|x| x.as_bool())
@@ -763,7 +771,7 @@ fn pipe_pack<T: Tokenizer>(
                             .get("multihop")
                             .and_then(|x| x.as_bool())
                             .unwrap_or(default_multihop || r);
-                        (id, q, b, k, f, mh, r)
+                        (id, q, b, k, fm, mh, r)
                     }
                     Err(_) => (
                         line_idx.to_string(),
@@ -788,9 +796,6 @@ fn pipe_pack<T: Tokenizer>(
             };
 
         let t0 = Instant::now();
-        let facet_mask = facet_name
-            .as_deref()
-            .and_then(|f| pack.facet_mask_for_pack(f));
 
         let (packed_tokens, final_text, hits_len, conf_str, coverage, gated) =
             if let Some(prof) = &profile {
@@ -1186,6 +1191,16 @@ fn run_bench_cmd<T: Tokenizer + Sync>(
             std::process::exit(1);
         })
     });
+    if profile.is_some() && packs.len() > 1 {
+        let ignored = ignored_profile_flags("bench", false, false, false, true);
+        if !ignored.is_empty() {
+            eprintln!(
+                "warning: bench with {} shards ignores: {}",
+                packs.len(),
+                ignored.join(", ")
+            );
+        }
+    }
 
     let rep = run_bpack_benchmark(
         packs,
@@ -1545,6 +1560,95 @@ fn require_flag_value(args: &[String], i: usize) -> &str {
     val.as_str()
 }
 
+fn validate_positional_arg(arg: &str) -> Result<&str, String> {
+    if arg.is_empty() || arg.starts_with('-') {
+        Err(format!(
+            "invalid positional argument '{arg}': expected a value, not a flag"
+        ))
+    } else {
+        Ok(arg)
+    }
+}
+
+fn require_positional(args: &[String], idx: usize) -> &str {
+    let Some(val) = args.get(idx) else {
+        usage();
+    };
+    match validate_positional_arg(val) {
+        Ok(s) => s,
+        Err(msg) => {
+            eprintln!("error: {msg}");
+            usage();
+        }
+    }
+}
+
+fn hook_mismatched_flags(
+    sub: &str,
+    used_mount: bool,
+    used_budget: bool,
+    used_pack: bool,
+    used_auto_compact: bool,
+) -> Vec<&'static str> {
+    let mut mismatched = Vec::new();
+    match sub {
+        "prefetch" => {
+            if used_pack {
+                mismatched.push("--pack");
+            }
+            if used_auto_compact {
+                mismatched.push("--auto-compact");
+            }
+        }
+        "ingest" => {
+            if used_mount {
+                mismatched.push("--mount");
+            }
+            if used_budget {
+                mismatched.push("--budget");
+            }
+        }
+        _ => {}
+    }
+    mismatched
+}
+
+fn ignored_profile_flags(
+    cmd: &str,
+    top_k_explicit: bool,
+    dedup: bool,
+    multihop: bool,
+    multi_shard: bool,
+) -> Vec<&'static str> {
+    let mut ignored = Vec::new();
+    match cmd {
+        "query-pack" => {
+            if top_k_explicit {
+                ignored.push("--top-k");
+            }
+            if dedup {
+                ignored.push("--dedup");
+            }
+            if multihop {
+                ignored.push("--multihop");
+            }
+        }
+        "pipe" => {
+            if dedup {
+                ignored.push("--dedup");
+            }
+            if multihop {
+                ignored.push("--multihop");
+            }
+        }
+        "bench" if multi_shard => {
+            ignored.push("--profile");
+        }
+        _ => {}
+    }
+    ignored
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
@@ -1562,10 +1666,10 @@ fn main() {
     }
     match args[0].as_str() {
         "init" => {
-            if args.len() != 2 || args[1].starts_with('-') {
+            if args.len() != 2 {
                 usage();
             }
-            let expanded = expand_tilde_path(&args[1]);
+            let expanded = expand_tilde_path(require_positional(&args, 1));
             let out_path = Path::new(&expanded);
             let created = match O200kTokenizer::try_new() {
                 Some(tok) => OverlayEngine::ensure_bpack_exists(out_path, &tok),
@@ -1585,8 +1689,12 @@ fn main() {
             if args.len() < 3 {
                 usage();
             }
-            let sub = args[1].as_str();
-            let pack_path = expand_tilde_path(&args[2]);
+            let sub = require_positional(&args, 1);
+            if !matches!(sub, "prefetch" | "ingest") {
+                eprintln!("error: unknown hook subcommand '{sub}' (expected 'prefetch' or 'ingest')");
+                usage();
+            }
+            let pack_path = expand_tilde_path(require_positional(&args, 2));
             let mut positional: Option<String> = None;
             let mut tomb: Option<String> = None;
             let mut wal: Option<String> = None;
@@ -1596,6 +1704,8 @@ fn main() {
             let mut pack_name = "agent".to_string();
             let mut budget = 256usize;
             let mut auto_compact: Option<usize> = None;
+            let mut used_budget = false;
+            let mut used_pack = false;
             let mut i = 3;
             while i < args.len() {
                 match args[i].as_str() {
@@ -1621,12 +1731,14 @@ fn main() {
                     }
                     "--pack" => {
                         pack_name = require_flag_value(&args, i).to_string();
+                        used_pack = true;
                         i += 2;
                     }
                     "--budget" => {
                         budget = require_flag_value(&args, i)
                             .parse()
                             .unwrap_or_else(|_| usage());
+                        used_budget = true;
                         i += 2;
                     }
                     "--auto-compact" => {
@@ -1643,6 +1755,19 @@ fn main() {
                     }
                     _ => usage(),
                 }
+            }
+            let mismatched = hook_mismatched_flags(
+                sub,
+                !mounts.is_empty(),
+                used_budget,
+                used_pack,
+                auto_compact.is_some(),
+            );
+            if !mismatched.is_empty() {
+                eprintln!(
+                    "warning: 'hook {sub}' ignores unsupported flags: {}",
+                    mismatched.join(", ")
+                );
             }
             match sub {
                 "prefetch" => match O200kTokenizer::try_new() {
@@ -1697,17 +1822,17 @@ fn main() {
             }
         }
         "inspect" => {
-            if args.len() != 2 || args[1].starts_with('-') {
+            if args.len() != 2 {
                 usage();
             }
-            inspect_pack(&expand_tilde_path(&args[1]));
+            inspect_pack(&expand_tilde_path(require_positional(&args, 1)));
         }
         "export" => {
             if args.len() < 3 {
                 usage();
             }
-            let input_path = expand_tilde_path(&args[1]);
-            let out_path = expand_tilde_path(&args[2]);
+            let input_path = expand_tilde_path(require_positional(&args, 1));
+            let out_path = expand_tilde_path(require_positional(&args, 2));
             let mut default_pack = input_path.clone();
             let mut i = 3;
             while i < args.len() {
@@ -1736,9 +1861,10 @@ fn main() {
             if args.len() < 3 {
                 usage();
             }
-            let pack_path = expand_tilde_path(&args[1]);
-            let query = args[2].clone();
+            let pack_path = expand_tilde_path(require_positional(&args, 1));
+            let query = require_positional(&args, 2).to_string();
             let mut top_k = 32usize;
+            let mut top_k_explicit = false;
             let mut budget = 500usize;
             let mut facet: Option<String> = None;
             let mut tomb: Option<String> = None;
@@ -1754,6 +1880,7 @@ fn main() {
                         top_k = require_flag_value(&args, i)
                             .parse()
                             .unwrap_or_else(|_| usage());
+                        top_k_explicit = true;
                         i += 2;
                     }
                     "--budget" => {
@@ -1791,6 +1918,15 @@ fn main() {
                         i += 1;
                     }
                     _ => usage(),
+                }
+            }
+            if profile.is_some() {
+                let ignored = ignored_profile_flags("query-pack", top_k_explicit, dedup, multihop, false);
+                if !ignored.is_empty() {
+                    eprintln!(
+                        "warning: query-pack with --profile ignores: {}",
+                        ignored.join(", ")
+                    );
                 }
             }
             match O200kTokenizer::try_new() {
@@ -1833,8 +1969,8 @@ fn main() {
             if args.len() < 3 {
                 usage();
             }
-            let pack_path = expand_tilde_path(&args[1]);
-            let cases_path = expand_tilde_path(&args[2]);
+            let pack_path = expand_tilde_path(require_positional(&args, 1));
+            let cases_path = expand_tilde_path(require_positional(&args, 2));
             let mut peer_mounts: Vec<String> = Vec::new();
             let mut budget_tokens: usize = 256;
             let mut top_k: usize = 24;
@@ -1883,7 +2019,7 @@ fn main() {
             if args.len() < 2 {
                 usage();
             }
-            let pack_path = expand_tilde_path(&args[1]);
+            let pack_path = expand_tilde_path(require_positional(&args, 1));
             let mut tomb: Option<String> = None;
             let mut wal: Option<String> = None;
             let mut auto_compact: Option<usize> = None;
@@ -1965,7 +2101,7 @@ fn main() {
             if args.len() < 2 {
                 usage();
             }
-            let pack_path = expand_tilde_path(&args[1]);
+            let pack_path = expand_tilde_path(require_positional(&args, 1));
             let mut budget = 500usize;
             let mut top_k = 32usize;
             let mut bsrc: Option<String> = None;
@@ -2021,6 +2157,15 @@ fn main() {
                     _ => usage(),
                 }
             }
+            if profile.is_some() {
+                let ignored = ignored_profile_flags("pipe", false, dedup, multihop, false);
+                if !ignored.is_empty() {
+                    eprintln!(
+                        "warning: pipe with --profile ignores: {}",
+                        ignored.join(", ")
+                    );
+                }
+            }
             match O200kTokenizer::try_new() {
                 Some(tok) => pipe_pack(
                     &tok,
@@ -2054,8 +2199,8 @@ fn main() {
             if args.len() < 3 {
                 usage();
             }
-            let dir_path = expand_tilde_path(&args[1]);
-            let pack_path = expand_tilde_path(&args[2]);
+            let dir_path = expand_tilde_path(require_positional(&args, 1));
+            let pack_path = expand_tilde_path(require_positional(&args, 2));
             let mut manifest = format!("{pack_path}.bsync");
             let mut i = 3;
             while i < args.len() {
@@ -2075,7 +2220,7 @@ fn main() {
             if args.len() < 4 {
                 usage();
             }
-            let pack_path = expand_tilde_path(&args[1]);
+            let pack_path = expand_tilde_path(require_positional(&args, 1));
             let mut queries_path: Option<String> = None;
             let mut budget = 500usize;
             let mut rounds = 3usize;
@@ -2202,7 +2347,7 @@ fn main() {
             if args.len() < 2 {
                 usage();
             }
-            let repo_dir = expand_tilde_path(&args[1]);
+            let repo_dir = expand_tilde_path(require_positional(&args, 1));
             let mut raw_arg: Option<String> = None;
             let mut opts = IngestOptions {
                 today_iso: canonical_iso_date(today()),
@@ -2270,7 +2415,7 @@ fn main() {
             if args.len() < 2 {
                 usage();
             }
-            let repo_dir = expand_tilde_path(&args[1]);
+            let repo_dir = expand_tilde_path(require_positional(&args, 1));
             let mut today_iso = canonical_iso_date(today());
             let mut i = 2;
             while i < args.len() {
@@ -2297,10 +2442,10 @@ fn main() {
             );
         }
         "mem-index" => {
-            if args.len() != 2 || args[1].starts_with('-') {
+            if args.len() != 2 {
                 usage();
             }
-            let repo_dir = expand_tilde_path(&args[1]);
+            let repo_dir = expand_tilde_path(require_positional(&args, 1));
             let count = build_repository_index(Path::new(&repo_dir)).unwrap_or_else(|e| {
                 eprintln!("mem-index error: {e}");
                 std::process::exit(1);
@@ -2311,8 +2456,8 @@ fn main() {
             if args.len() < 3 {
                 usage();
             }
-            let path = expand_tilde_path(&args[1]);
-            let query = args[2].clone();
+            let path = expand_tilde_path(require_positional(&args, 1));
+            let query = require_positional(&args, 2).to_string();
             let mut budget = 500usize;
             let mut show_pack = false;
             let mut i = 3;
@@ -2378,5 +2523,74 @@ mod tests {
             Some("Blue umbrella in stand.")
         );
         assert!(parsed.get("slots").is_some());
+    }
+
+    #[test]
+    fn pipe_jsonl_record_clears_synthesized_on_passthrough() {
+        let r = PackReasoningResult {
+            abstain: false,
+            abstain_reason: None,
+            cross_script_phonetic_hits: 0,
+            multihop_chains: Vec::new(),
+            symbolic_candidates: Vec::new(),
+            coordinated_pair: None,
+            best_synthesis: Some("leaked synthesis".to_string()),
+        };
+        let rec = format_pipe_jsonl_record(
+            "q2",
+            "unmatched",
+            "",
+            0,
+            0,
+            true,
+            "insufficient",
+            0.0,
+            10,
+            None,
+            Some(&r),
+        );
+        let parsed = parse_json(&rec).unwrap();
+        assert_eq!(parsed.get("passthrough").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(parsed.get("abstain").and_then(|v| v.as_bool()), Some(false));
+        assert_eq!(parsed.get("synthesized"), Some(&babelea::serve::JsonVal::Null));
+    }
+
+    #[test]
+    fn validate_positional_arg_rejects_flags_and_empty() {
+        assert_eq!(validate_positional_arg("pack.bpack").unwrap(), "pack.bpack");
+        assert!(validate_positional_arg("").is_err());
+        assert!(validate_positional_arg("-").is_err());
+        assert!(validate_positional_arg("--budget").is_err());
+    }
+
+    #[test]
+    fn hook_mismatched_flags_detects_cross_subcommand_flags() {
+        assert_eq!(
+            hook_mismatched_flags("prefetch", true, true, true, true),
+            vec!["--pack", "--auto-compact"]
+        );
+        assert_eq!(
+            hook_mismatched_flags("ingest", true, true, true, true),
+            vec!["--mount", "--budget"]
+        );
+        assert!(hook_mismatched_flags("prefetch", true, true, false, false).is_empty());
+        assert!(hook_mismatched_flags("ingest", false, false, true, true).is_empty());
+    }
+
+    #[test]
+    fn ignored_profile_flags_reports_overridden_options() {
+        assert_eq!(
+            ignored_profile_flags("query-pack", true, true, true, false),
+            vec!["--top-k", "--dedup", "--multihop"]
+        );
+        assert_eq!(
+            ignored_profile_flags("pipe", true, true, true, false),
+            vec!["--dedup", "--multihop"]
+        );
+        assert_eq!(
+            ignored_profile_flags("bench", false, false, false, true),
+            vec!["--profile"]
+        );
+        assert!(ignored_profile_flags("bench", false, false, false, false).is_empty());
     }
 }

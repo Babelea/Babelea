@@ -109,6 +109,9 @@ pub fn is_content_token<T: Tokenizer>(tokenizer: &T, token: TokenId) -> bool {
     if FUNCTION_WORDS.contains(&word.as_str()) || JA_FUNCTION_TOKENS.contains(&word.as_str()) {
         return false;
     }
+    if !word.chars().any(char::is_alphanumeric) {
+        return false;
+    }
     let mut chars = word.chars();
     match (chars.next(), chars.next()) {
         (Some(_), Some(_)) => true,
@@ -231,13 +234,39 @@ const INTERROGATIVE_PROPERTIES: &[(&[&str], &[&str])] = &[
 /// Property ids whose answer type matches an interrogative
 /// expression in `query_text` (see `INTERROGATIVE_PROPERTIES`).
 /// Empty when the query carries no mapped expression.
+fn contains_ascii_phrase(haystack: &str, needle: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() || n.len() > h.len() {
+        return false;
+    }
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(needle) {
+        let idx = start + rel;
+        let end = idx + n.len();
+        let left_ok = idx == 0 || !h[idx - 1].is_ascii_alphanumeric();
+        let right_ok = end == h.len() || !h[end].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
+}
+
 pub fn interrogative_properties(query_text: &str) -> Vec<&'static str> {
     // Lowercased for the English patterns; Japanese patterns are
     // caseless and unaffected.
     let query_text = &query_text.to_lowercase();
     let mut out: Vec<&'static str> = Vec::new();
     for (patterns, properties) in INTERROGATIVE_PROPERTIES {
-        if patterns.iter().any(|p| query_text.contains(p)) {
+        if patterns.iter().any(|p| {
+            if p.is_ascii() {
+                contains_ascii_phrase(query_text, p)
+            } else {
+                query_text.contains(p)
+            }
+        }) {
             for id in *properties {
                 if !out.contains(id) {
                     out.push(id);
@@ -875,8 +904,8 @@ fn score_with_anchor_weight(
             } else {
                 anchor_surprisal
             };
-            total +=
-                (weight * anchor_surprisal - plain_counted) * kind_weight(fact.kind);
+            let bonus = (weight * anchor_surprisal - plain_counted).max(0.0);
+            total += bonus * kind_weight(fact.kind);
         }
     }
     if fact.derived_from.is_empty() {
@@ -1644,7 +1673,8 @@ pub fn candidates_for_query_params<T: Tokenizer>(
     k: usize,
     params: &RegimeParams,
 ) -> (Vec<(FactId, f64)>, usize) {
-    let mut query_tokens = tokenizer.encode_text(query_text);
+    let raw_query_tokens = tokenizer.encode_text(query_text);
+    let mut query_tokens = raw_query_tokens.clone();
     if surface_fold_enabled() {
         for t in folded_word_tokens(tokenizer, query_text) {
             if !query_tokens.contains(&t) {
@@ -1780,7 +1810,14 @@ pub fn candidates_for_query_params<T: Tokenizer>(
         // vetoes the regime the polluted seed tail triggered
         // (see typed_evidence_veto).
         let vetoed = params.typed_evidence_veto
-            && typed_evidence_veto(store, index, tokenizer, &query_tokens, &scored, regime_len);
+            && typed_evidence_veto(
+                store,
+                index,
+                tokenizer,
+                &raw_query_tokens,
+                &scored,
+                regime_len,
+            );
         if median >= regime_len && !vetoed {
             prose_regime = true;
             // Prose regime: re-retrieve at the prose anchor
@@ -1799,12 +1836,13 @@ pub fn candidates_for_query_params<T: Tokenizer>(
             // channel at the code weight (see
             // CODE_WORD_HYBRID_WEIGHT); every other surface
             // keeps the prose weight exactly.
-            let hybrid_w = if code_shaped_seeds(store, &scored) {
+            let was_code_shaped = code_shaped_seeds(store, &scored);
+            let hybrid_w = if was_code_shaped {
                 params.code_word_hybrid_weight
             } else {
                 params.word_hybrid_weight
             };
-            if hybrid_w > 0.0 {
+            let prose_candidates = if hybrid_w > 0.0 {
                 let word_pool =
                     word_channel_top(index, store, query_text, extra_anchor_texts, pool_k);
                 let bpe_top = bpe_pool.first().map(|(_, s)| *s).unwrap_or(1.0).max(1e-9);
@@ -1830,11 +1868,17 @@ pub fn candidates_for_query_params<T: Tokenizer>(
                         .unwrap_or(std::cmp::Ordering::Equal)
                         .then(a.0.cmp(&b.0))
                 });
-                fused.truncate(k);
-                scored = fused;
+                fused
             } else {
-                scored = bpe_pool.into_iter().take(k).collect();
-            }
+                bpe_pool
+            };
+            scored = if seed_cap > 0
+                && (was_code_shaped || code_shaped_seeds(store, &prose_candidates))
+            {
+                cap_seeds_by_subject(store, prose_candidates, k, seed_cap)
+            } else {
+                prose_candidates.into_iter().take(k).collect()
+            };
         }
     }
     let seed_count = scored.len();
@@ -1900,26 +1944,31 @@ pub fn candidates_for_query_params<T: Tokenizer>(
                 .iter()
                 .filter_map(|(id, _)| store.get(*id))
                 .map(|f| subject_word_score(index, f, &qhashes))
-                .fold(1e-9f64, f64::max);
+                .fold(0.0f64, f64::max);
             let top = scored.first().map(|(_, s)| *s).unwrap_or(1.0).max(1e-9);
-            let mut ratios: Vec<(FactId, f64)> = bridge
+            let mut raw_scores: Vec<(FactId, f64)> = bridge
                 .iter()
                 .filter_map(|(id, _)| {
-                    store.get(*id).map(|f| {
-                        (*id, (subject_word_score(index, f, &qhashes) / subj_top).min(1.0))
-                    })
+                    store
+                        .get(*id)
+                        .map(|f| (*id, subject_word_score(index, f, &qhashes)))
                 })
-                .filter(|(_, r)| *r > 0.0)
+                .filter(|(_, s)| *s > 0.0)
                 .collect();
-            ratios.sort_by(|a, b| {
+            let bridge_subj_top = raw_scores
+                .iter()
+                .map(|(_, s)| *s)
+                .fold(0.0f64, f64::max);
+            let denom = subj_top.max(bridge_subj_top).max(1e-9);
+            raw_scores.sort_by(|a, b| {
                 b.1.partial_cmp(&a.1)
                     .unwrap_or(std::cmp::Ordering::Equal)
                     .then(a.0.cmp(&b.0))
             });
-            let raised: std::collections::HashMap<FactId, f64> = ratios
+            let raised: std::collections::HashMap<FactId, f64> = raw_scores
                 .into_iter()
                 .take(BRIDGE_SUBJECT_TOPK)
-                .map(|(id, r)| (id, params.bridge_subject_alpha * r * top))
+                .map(|(id, s)| (id, params.bridge_subject_alpha * (s / denom).min(1.0) * top))
                 .collect();
             for (id, sc) in bridge.iter_mut() {
                 if let Some(floor) = raised.get(id) {
@@ -2590,5 +2639,130 @@ mod tests {
         assert!(text.contains("find"), "{text}");
         assert!(text.contains("the"), "{text}");
         assert!(text.contains('\u{6771}'), "{text}");
+    }
+
+    #[test]
+    fn interrogative_properties_enforces_ascii_word_boundaries() {
+        assert!(interrogative_properties("Tell me the whole story.").is_empty());
+        assert!(interrogative_properties("There is nowhere left to go.").is_empty());
+        assert!(interrogative_properties("Call whenever you are ready.").is_empty());
+        assert!(!interrogative_properties("Who wrote Hamlet?").is_empty());
+        assert!(!interrogative_properties("Where is Paris?").is_empty());
+        assert!(!interrogative_properties("When was it founded?").is_empty());
+        assert!(!interrogative_properties("パリはどこにある？").is_empty());
+    }
+
+    #[test]
+    fn is_content_token_rejects_pure_punctuation_tokens() {
+        let tok = O200kTokenizer::new();
+        for sym in ["::", "->", "==", "()", "..."] {
+            for t in tok.encode_text(sym) {
+                assert!(
+                    !is_content_token(&tok, t),
+                    "punctuation token {sym:?} decoded as {:?} must not be content",
+                    tok.decode(&[t])
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn score_with_anchor_weight_never_penalizes_below_one() {
+        use crate::ingest::{ingest_raw_facts, RawFact};
+        let tok = O200kTokenizer::new();
+        let mut store = Store::new();
+        let mut index = Index::new();
+        ingest_raw_facts(
+            &mut store,
+            &mut index,
+            &tok,
+            &[RawFact {
+                statement: "quorvex::qv_seal computes the authentication tag.".into(),
+                source_span: (0, 0),
+                aliases: Vec::new(),
+                title: None,
+            }],
+            "test",
+            0,
+        );
+        let fact = store.active_facts().next().unwrap();
+        let qtokens = tok.encode_text("quorvex::qv_seal authentication tag");
+        let qset: std::collections::HashSet<TokenId> = qtokens.iter().copied().collect();
+        let anchors = vec![anchor_variants(&tok, "quorvex::qv_seal")];
+        let plain = score_set(&index, fact, &qset);
+        let weighted_zero = score_with_anchor_weight(&index, fact, &qset, &anchors, 0.0);
+        let weighted_half = score_with_anchor_weight(&index, fact, &qset, &anchors, 0.5);
+        assert!(
+            weighted_zero >= plain - 1e-9,
+            "weight 0.0 must not penalize anchor match: {weighted_zero} < {plain}"
+        );
+        assert!(
+            weighted_half >= plain - 1e-9,
+            "weight 0.5 must not penalize anchor match: {weighted_half} < {plain}"
+        );
+    }
+
+    #[test]
+    fn bridge_subject_alpha_preserves_ranking_when_seeds_lack_subject_match() {
+        use crate::ingest::{ingest_raw_facts, RawFact};
+        let tok = O200kTokenizer::new();
+        let mut store = Store::new();
+        let mut index = Index::new();
+        let raw = |statement: &str, subject: &str| RawFact {
+            statement: statement.into(),
+            source_span: (0, 0),
+            aliases: vec![(subject.into(), "bridge_hub".into())],
+            title: None,
+        };
+        // Seed facts match "alpha pipeline" in body and mention pkg::Join and pkg::Join_Rarewidget
+        // so both enter the bridge tail, while seed subjects ("core::SeedOne", "core::SeedTwo")
+        // share NO word with the query -> subj_top == 0.
+        ingest_raw_facts(
+            &mut store,
+            &mut index,
+            &tok,
+            &[
+                raw("core::SeedOne runs alpha pipeline and delegates to pkg::Join and pkg::Join_Rarewidget.", "core::SeedOne"),
+                raw("core::SeedTwo runs alpha pipeline and coordinates pkg::Join with pkg::Join_Rarewidget.", "core::SeedTwo"),
+                raw("pkg::Join is a utility function in module pkg.", "pkg::Join"),
+                raw("pkg::Join_Rarewidget is a utility function in module pkg.", "pkg::Join_Rarewidget"),
+                raw("misc::NoiseA mentions join only.", "misc::NoiseA"),
+                raw("misc::NoiseB mentions join only.", "misc::NoiseB"),
+                raw("misc::NoiseC mentions join only.", "misc::NoiseC"),
+            ],
+            "test",
+            0,
+        );
+        let weak_id = store
+            .active_facts()
+            .find(|f| f.subject.as_deref() == Some("pkg::Join"))
+            .unwrap()
+            .id;
+        let strong_id = store
+            .active_facts()
+            .find(|f| f.subject.as_deref() == Some("pkg::Join_Rarewidget"))
+            .unwrap()
+            .id;
+        assert!(weak_id < strong_id);
+
+        let params = RegimeParams {
+            bridge_subject_alpha: BRIDGE_SUBJECT_ALPHA,
+            ..RegimeParams::adopted()
+        };
+        let (scored, _) = candidates_for_query_params(
+            &store,
+            &index,
+            &tok,
+            "alpha pipeline join rarewidget",
+            &[],
+            2,
+            &params,
+        );
+        let weak_score = scored.iter().find(|(id, _)| *id == weak_id).map(|(_, s)| *s).unwrap();
+        let strong_score = scored.iter().find(|(id, _)| *id == strong_id).map(|(_, s)| *s).unwrap();
+        assert!(
+            strong_score > weak_score,
+            "stronger subject match must outrank weaker match even when seeds have subj_top == 0: strong={strong_score}, weak={weak_score}"
+        );
     }
 }
