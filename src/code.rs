@@ -466,10 +466,13 @@ fn scan_file(file: &str, src: &str) -> FileScan {
         let modifiers = [
             "pub", "crate", "async", "unsafe", "const", "extern", "default", "final",
         ];
+        let item_kinds = [
+            "fn", "struct", "enum", "trait", "type", "const", "static", "mod", "impl", "use",
+        ];
         let mut kw = word;
         let mut kw_end = i;
         if modifiers.contains(&word) {
-            // pub(crate) / pub(super): skip the parenthesised part.
+            // pub(crate) / pub(super) / pub(in ...): skip the parenthesised part.
             let mut j = i;
             while j < bytes.len() && (bytes[j] as char).is_whitespace() {
                 j += 1;
@@ -478,9 +481,13 @@ fn scan_file(file: &str, src: &str) -> FileScan {
                 while j < bytes.len() && bytes[j] != b')' {
                     j += 1;
                 }
-                j += 1;
+                if j < bytes.len() {
+                    j += 1;
+                }
             }
-            // Walk modifier chain.
+            let mut last_const: Option<usize> = if word == "const" { Some(i) } else { None };
+            let mut resolved = false;
+            // Walk modifier chain, keeping `const` as a fallback item keyword when not followed by `fn`.
             loop {
                 while j < bytes.len() && (bytes[j] as char).is_whitespace() {
                     j += 1;
@@ -493,27 +500,33 @@ fn scan_file(file: &str, src: &str) -> FileScan {
                     j += 1;
                 }
                 let w = &code[s..j];
-                if modifiers.contains(&w) && w != "const" {
+                if w == "const" {
+                    last_const = Some(j);
                     continue;
                 }
-                kw = w;
-                kw_end = j;
+                if modifiers.contains(&w) {
+                    continue;
+                }
+                if item_kinds.contains(&w) {
+                    kw = w;
+                    kw_end = j;
+                    resolved = true;
+                } else if let Some(ce) = last_const {
+                    kw = "const";
+                    kw_end = ce;
+                    resolved = true;
+                }
                 break;
             }
-            if kw == word {
+            if !resolved {
                 continue;
             }
         }
-        let item_kinds = [
-            "fn", "struct", "enum", "trait", "type", "const", "static", "mod", "impl", "use",
-        ];
         if !item_kinds.contains(&kw) {
             continue;
         }
-        // `const fn` arrives here as kw=fn with word=const; a bare
-        // `const NAME:` has kw=const via the non-modifier path.
-        // Header: from item start to the first `{` or `;` at
-        // paren/bracket depth 0.
+        // Header: from item start to the first `{` (for non-`use` items) or `;` at
+        // paren/bracket depth 0. `use` items contain brace import trees and terminate at `;`.
         let mut j = kw_end;
         let mut paren = 0i32;
         let mut header_end = None;
@@ -522,7 +535,7 @@ fn scan_file(file: &str, src: &str) -> FileScan {
             match bytes[j] {
                 b'(' | b'[' => paren += 1,
                 b')' | b']' => paren -= 1,
-                b'{' if paren == 0 => {
+                b'{' if paren == 0 && kw != "use" => {
                     header_end = Some(j);
                     has_body = true;
                     break;
@@ -653,10 +666,10 @@ fn scan_file(file: &str, src: &str) -> FileScan {
                 }
             }
             "mod" => {
-                let name = idents(&header)
+                let name = idents(&code[kw_end..header_end])
                     .into_iter()
+                    .next()
                     .map(|(_, w)| w)
-                    .find(|w| *w != "pub" && *w != "mod")
                     .unwrap_or("")
                     .to_string();
                 if has_body && !name.is_empty() {
@@ -673,11 +686,17 @@ fn scan_file(file: &str, src: &str) -> FileScan {
                 }
             }
             "fn" | "struct" | "enum" | "trait" | "type" | "const" | "static" => {
-                // Name: first identifier after the keyword (for
-                // `const fn`, after fn; header idents handle both).
-                let words: Vec<&str> = idents(&header).into_iter().map(|(_, w)| w).collect();
-                let kw_pos = words.iter().rposition(|w| *w == kw).unwrap_or(0);
-                let name = words.get(kw_pos + 1).copied().unwrap_or("");
+                // Name: first identifier immediately after `kw_end` (skipping `mut` for `static mut`),
+                // avoiding false matches on `fn(...)` parameter types or `'static` lifetimes.
+                let mut after_idents = idents(&code[kw_end..header_end])
+                    .into_iter()
+                    .map(|(_, w)| w);
+                let first = after_idents.next().unwrap_or("");
+                let name = if kw == "static" && first == "mut" {
+                    after_idents.next().unwrap_or("")
+                } else {
+                    first
+                };
                 if !name.is_empty() {
                     let kind = match kw {
                         "fn" if owner.is_some() => "method",
@@ -800,11 +819,23 @@ fn strip_generics_prefix(s: &str) -> &str {
 
 /// Expand a `use` header into imported paths (one brace level,
 /// nested braces flattened by prefix joining).
+fn strip_visibility_prefix(s: &str) -> &str {
+    let mut rest = s.trim_start();
+    if let Some(after_pub) = rest.strip_prefix("pub") {
+        if after_pub.bytes().next().is_none_or(|b| !is_ident(b)) {
+            rest = after_pub.trim_start();
+            if let Some(after_paren) = rest.strip_prefix('(') {
+                if let Some(close) = after_paren.find(')') {
+                    rest = after_paren[close + 1..].trim_start();
+                }
+            }
+        }
+    }
+    rest
+}
+
 fn expand_use(header: &str) -> Vec<String> {
-    let rest = header
-        .trim()
-        .trim_start_matches("pub")
-        .trim()
+    let rest = strip_visibility_prefix(header)
         .strip_prefix("use")
         .unwrap_or("")
         .trim()
@@ -931,11 +962,12 @@ fn enum_variants(body: &str) -> Vec<String> {
     for line in body.lines() {
         let t = line.trim();
         if depth == 0 {
-            if let Some((_, first)) = idents(t).into_iter().next() {
-                if first.chars().next().is_some_and(|c| c.is_ascii_uppercase())
-                    && (t[first.len()..].starts_with([',', '(', '{', ' ', '=']))
-                {
-                    out.push(first.to_string());
+            if let Some((off, first)) = idents(t).into_iter().next() {
+                if off == 0 && first.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                    let rest = &t[off + first.len()..];
+                    if rest.is_empty() || rest.starts_with([',', '(', '{', ' ', '=']) {
+                        out.push(first.to_string());
+                    }
                 }
             }
         }
@@ -1326,6 +1358,7 @@ pub fn atomize_rust(files: &[(String, String)], opts: CodeFactOptions) -> CodeFa
     }
     let mut fn_by_name: HashMap<&str, Vec<&str>> = HashMap::new();
     let mut method_by_name: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut trait_by_name: HashMap<&str, Vec<&str>> = HashMap::new();
     for s in &symbols {
         if s.kind == "function" {
             fn_by_name.entry(&s.name).or_default().push(&s.qualified);
@@ -1334,8 +1367,17 @@ pub fn atomize_rust(files: &[(String, String)], opts: CodeFactOptions) -> CodeFa
                 .entry(&s.name)
                 .or_default()
                 .push(&s.qualified);
+        } else if s.kind == "trait" {
+            trait_by_name
+                .entry(&s.name)
+                .or_default()
+                .push(&s.qualified);
         }
     }
+    let file_src: HashMap<&str, &str> = files
+        .iter()
+        .map(|(f, t)| (f.as_str(), t.as_str()))
+        .collect();
     let resolve = |segments: &[String], is_method: bool, caller: &Item| -> Option<String> {
         if segments.len() >= 2 {
             if segments[0] == "Self" {
@@ -1462,17 +1504,11 @@ pub fn atomize_rust(files: &[(String, String)], opts: CodeFactOptions) -> CodeFa
         }
         for (ty, tr) in &scan.implements {
             // Qualify the trait when a unique trait symbol matches.
-            let trait_q = symbols
-                .iter()
-                .filter(|s| s.kind == "trait" && &s.name == tr)
-                .map(|s| s.qualified.clone())
-                .collect::<Vec<_>>();
-            let shown = if trait_q.len() == 1 {
-                trait_q[0].clone()
-            } else {
-                tr.clone()
+            let shown = match trait_by_name.get(tr.as_str()) {
+                Some(v) if v.len() == 1 => v[0].to_string(),
+                _ => tr.clone(),
             };
-            let subj = symbols.iter().find(|s| &s.qualified == ty);
+            let subj = by_qualified.get(ty).map(|&idx| &symbols[idx]);
             let stmt = format!("{ty} implements {shown}.");
             push(
                 &mut raws,
@@ -1485,7 +1521,7 @@ pub fn atomize_rust(files: &[(String, String)], opts: CodeFactOptions) -> CodeFa
             );
         }
         for (tr, sup) in &scan.extends {
-            let subj = symbols.iter().find(|s| &s.qualified == tr);
+            let subj = by_qualified.get(tr).map(|&idx| &symbols[idx]);
             let stmt = format!("{tr} extends {sup}.");
             push(
                 &mut raws,
@@ -1498,7 +1534,7 @@ pub fn atomize_rust(files: &[(String, String)], opts: CodeFactOptions) -> CodeFa
             );
         }
         for (st, field, ty) in &scan.fields {
-            let subj = symbols.iter().find(|s| &s.qualified == st);
+            let subj = by_qualified.get(st).map(|&idx| &symbols[idx]);
             let stmt = format!("{st} has field {field} of type {ty}.");
             push(
                 &mut raws,
@@ -1511,7 +1547,7 @@ pub fn atomize_rust(files: &[(String, String)], opts: CodeFactOptions) -> CodeFa
             );
         }
         for (en, var) in &scan.variants {
-            let subj = symbols.iter().find(|s| &s.qualified == en);
+            let subj = by_qualified.get(en).map(|&idx| &symbols[idx]);
             let stmt = format!("{en} has variant {var}.");
             push(
                 &mut raws,
@@ -1531,11 +1567,7 @@ pub fn atomize_rust(files: &[(String, String)], opts: CodeFactOptions) -> CodeFa
                 text: {
                     // Original source span including doc lines
                     // directly above: walk back over /// and #[..].
-                    let src = &files
-                        .iter()
-                        .find(|(f, _)| f == file)
-                        .map(|(_, t)| t.as_str())
-                        .unwrap_or("");
+                    let src = file_src.get(file.as_str()).copied().unwrap_or("");
                     let mut start = item.span.0;
                     loop {
                         let before = &src[..start];
@@ -1616,8 +1648,8 @@ pub fn atomize_rust(files: &[(String, String)], opts: CodeFactOptions) -> CodeFa
 
     for (caller, callee, is_test, file) in &edges {
         call_edges += 1;
-        let caller_sym = symbols.iter().find(|s| &s.qualified == caller);
-        let callee_sym = symbols.iter().find(|s| &s.qualified == callee);
+        let caller_sym = by_qualified.get(caller).map(|&idx| &symbols[idx]);
+        let callee_sym = by_qualified.get(callee).map(|&idx| &symbols[idx]);
         if *is_test {
             let stmt = format!("{caller} covers {callee}.");
             push(
@@ -1798,7 +1830,11 @@ fn strip_python_comments_and_strings(src: &str) -> Vec<String> {
 
 /// Strip C-style `//` and `/* ... */` comments plus quoted / backtick string literals
 /// (for TS/JS/Go), preserving line count and structure.
-fn strip_c_like_comments_and_strings(src: &str, strip_single_quotes: bool) -> Vec<String> {
+fn strip_c_like_comments_and_strings(
+    src: &str,
+    strip_single_quotes: bool,
+    backtick_escapes: bool,
+) -> Vec<String> {
     let bytes = src.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0usize;
@@ -1820,7 +1856,7 @@ fn strip_c_like_comments_and_strings(src: &str, strip_single_quotes: bool) -> Ve
             continue;
         }
         if in_backtick {
-            if b == b'\\' && i + 1 < bytes.len() {
+            if backtick_escapes && b == b'\\' && i + 1 < bytes.len() {
                 out.push(b' ');
                 out.push(if bytes[i + 1] == b'\n' { b'\n' } else { b' ' });
                 i += 2;
@@ -1951,7 +1987,7 @@ pub fn atomize_typescript(files: &[(String, String)]) -> Vec<RawFact> {
     let mut facts = Vec::new();
     for (file, src) in files {
         let orig_lines: Vec<&str> = src.lines().collect();
-        let clean_lines = strip_c_like_comments_and_strings(src, true);
+        let clean_lines = strip_c_like_comments_and_strings(src, true, true);
         for (idx, clean_line) in clean_lines.iter().enumerate() {
             let trimmed = clean_line.trim();
             if trimmed.is_empty() {
@@ -2007,7 +2043,7 @@ pub fn atomize_go(files: &[(String, String)]) -> Vec<RawFact> {
     let mut facts = Vec::new();
     for (file, src) in files {
         let orig_lines: Vec<&str> = src.lines().collect();
-        let clean_lines = strip_c_like_comments_and_strings(src, true);
+        let clean_lines = strip_c_like_comments_and_strings(src, true, false);
         for (idx, clean_line) in clean_lines.iter().enumerate() {
             let trimmed = clean_line.trim();
             if trimmed.is_empty() {
@@ -2102,7 +2138,7 @@ pub fn extract_call_edges(
     } else if is_rs {
         strip_source(src).0.lines().map(str::to_string).collect()
     } else {
-        strip_c_like_comments_and_strings(src, true)
+        strip_c_like_comments_and_strings(src, true, !is_go)
     };
 
     let mut local_defs: Vec<(String, usize)> = Vec::new();
@@ -2137,15 +2173,39 @@ pub fn extract_call_edges(
             let def_line = &lines[*start_line];
             let def_indent = def_line.len() - def_line.trim_start().len();
             let mut parts = Vec::new();
-            // Capture single-line Python functions like `def foo(x): return bar(x)`.
-            if let Some(colon) = def_line.rfind(':') {
-                let inline = def_line[colon + 1..].trim();
+            // Locate the signature-terminating `:` at paren/bracket/brace depth 0
+            // (handling multiline and type-annotated Python signatures).
+            let mut sig_depth = 0i32;
+            let mut saw_open_paren = false;
+            let mut sig_end: Option<(usize, usize)> = None;
+            'sig: for (rel_idx, l) in lines.iter().skip(*start_line).enumerate() {
+                for (bi, ch) in l.char_indices() {
+                    match ch {
+                        '(' => {
+                            saw_open_paren = true;
+                            sig_depth += 1;
+                        }
+                        '[' | '{' => sig_depth += 1,
+                        ')' | ']' | '}' => sig_depth = (sig_depth - 1).max(0),
+                        ':' if saw_open_paren && sig_depth == 0 => {
+                            sig_end = Some((*start_line + rel_idx, bi));
+                            break 'sig;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let body_start = if let Some((sig_line_idx, colon_pos)) = sig_end {
+                let inline = lines[sig_line_idx][colon_pos + 1..].trim();
                 if !inline.is_empty() {
                     parts.push(inline.to_string());
                 }
-            }
+                sig_line_idx + 1
+            } else {
+                *start_line + 1
+            };
             if parts.is_empty() {
-                for l in lines.iter().skip(*start_line + 1) {
+                for l in lines.iter().skip(body_start) {
                     if l.trim().is_empty() {
                         continue;
                     }
@@ -2158,13 +2218,92 @@ pub fn extract_call_edges(
             }
             parts.join("\n")
         } else {
-            // Brace-delimited scope extraction starting from the definition line's first `{`.
+            // Brace-delimited scope extraction tracking paren/bracket/inline-type-brace depth
+            // so Rust `[T; N]` array params and TS/Go inline `{ ... }` types do not end the scan.
             let mut parts = Vec::new();
             let mut depth = 0i32;
             let mut started = false;
+            let mut paren_depth = 0i32;
+            let mut bracket_depth = 0i32;
+            let mut skip_type_brace_depth = 0i32;
+            let mut prev_non_ws: Option<u8> = None;
+            let mut cur_word = String::new();
+            let mut prev_word = String::new();
             'scan: for l in lines.iter().skip(*start_line) {
                 if !started {
-                    if let Some(brace_pos) = l.find('{') {
+                    let mut body_start_col: Option<usize> = None;
+                    for (bi, ch) in l.char_indices() {
+                        if skip_type_brace_depth > 0 {
+                            if ch == '{' {
+                                skip_type_brace_depth += 1;
+                            } else if ch == '}' {
+                                skip_type_brace_depth -= 1;
+                                if skip_type_brace_depth == 0 {
+                                    prev_non_ws = Some(b'}');
+                                    cur_word.clear();
+                                    prev_word.clear();
+                                }
+                            }
+                            continue;
+                        }
+                        if ch.is_ascii_alphanumeric() || ch == '_' {
+                            cur_word.push(ch);
+                            prev_non_ws = Some(ch as u8);
+                            continue;
+                        } else if !cur_word.is_empty() {
+                            prev_word = std::mem::take(&mut cur_word);
+                        }
+                        match ch {
+                            '(' => {
+                                paren_depth += 1;
+                                prev_non_ws = Some(b'(');
+                                prev_word.clear();
+                            }
+                            ')' => {
+                                paren_depth = (paren_depth - 1).max(0);
+                                prev_non_ws = Some(b')');
+                                prev_word.clear();
+                            }
+                            '[' => {
+                                bracket_depth += 1;
+                                prev_non_ws = Some(b'[');
+                                prev_word.clear();
+                            }
+                            ']' => {
+                                bracket_depth = (bracket_depth - 1).max(0);
+                                prev_non_ws = Some(b']');
+                                prev_word.clear();
+                            }
+                            ';' if paren_depth == 0 && bracket_depth == 0 => {
+                                // Declaration without body (e.g. trait method signature).
+                                break 'scan;
+                            }
+                            '{' if paren_depth == 0 && bracket_depth == 0 => {
+                                let is_inline_ts_type = is_ts
+                                    && matches!(
+                                        prev_non_ws,
+                                        Some(b':') | Some(b'<') | Some(b'|') | Some(b'&')
+                                    );
+                                let is_inline_go_type = is_go
+                                    && (prev_word == "struct" || prev_word == "interface");
+                                if is_inline_ts_type || is_inline_go_type {
+                                    skip_type_brace_depth = 1;
+                                } else {
+                                    body_start_col = Some(bi);
+                                    break;
+                                }
+                            }
+                            c if !c.is_whitespace() => {
+                                prev_non_ws = Some(if c.is_ascii() { c as u8 } else { b'?' });
+                                prev_word.clear();
+                            }
+                            _ => {}
+                        }
+                    }
+                    if !cur_word.is_empty() {
+                        prev_word = std::mem::take(&mut cur_word);
+                    }
+                    if let Some(brace_pos) = body_start_col {
                         started = true;
                         let tail = &l[brace_pos..];
                         let mut seg_end = tail.len();
@@ -2183,9 +2322,6 @@ pub fn extract_call_edges(
                         if depth == 0 {
                             break 'scan;
                         }
-                    } else if l.contains(';') {
-                        // Declaration without body (e.g. trait method signature).
-                        break 'scan;
                     }
                 } else {
                     let mut seg_end = l.len();
@@ -2612,6 +2748,134 @@ mod tests {
         assert_eq!(d3.deleted, vec!["a.py"]);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn enum_variants_handles_non_ascii_prefix_and_no_trailing_comma() {
+        let body = "    日本語 Foo,\n    Alpha,\n    Beta(u32),\n    Gamma";
+        let variants = enum_variants(body);
+        assert_eq!(variants, vec!["Alpha", "Beta", "Gamma"]);
+    }
+
+    #[test]
+    fn rust_atomizer_handles_const_pub_const_fn_braced_use_pub_crate_and_fn_ptr_names() {
+        let src = r#"
+pub(crate) use std::collections::{HashMap, HashSet};
+const PRIVATE_LIMIT: usize = 42;
+pub const PUBLIC_LIMIT: usize = 99;
+pub const fn compute_sum(a: u32, b: u32) -> u32 { a + b }
+const fn private_const_fn(x: u32) -> u32 { x + 1 }
+pub fn apply_cb(f: fn(u32) -> u32, v: u32) -> u32 { f(v) }
+pub static LABEL: &'static str = "ok";
+pub static mut COUNTER: usize = 0;
+
+pub(crate) mod inner {
+    pub enum Mode {
+        Fast,
+        Accurate
+    }
+}
+"#;
+        let out = atomize_rust(
+            &[("src/demo.rs".into(), src.into())],
+            CodeFactOptions::default(),
+        );
+        let stmts: Vec<&str> = out.raws.iter().map(|r| r.statement.as_str()).collect();
+
+        assert!(stmts.iter().any(|s| s.contains("imports std::collections::HashMap.")), "{stmts:?}");
+        assert!(stmts.iter().any(|s| s.contains("imports std::collections::HashSet.")), "{stmts:?}");
+        assert!(stmts.iter().any(|s| s.contains("demo::PRIVATE_LIMIT is defined") && s.contains("as a constant.")), "{stmts:?}");
+        assert!(stmts.iter().any(|s| s.contains("demo::PUBLIC_LIMIT is defined") && s.contains("as a constant.")), "{stmts:?}");
+        assert!(stmts.iter().any(|s| s.contains("demo::compute_sum is defined") && s.contains("as a function.")), "{stmts:?}");
+        assert!(!stmts.iter().any(|s| s.contains("demo::fn is defined")), "{stmts:?}");
+        assert!(stmts.iter().any(|s| s.contains("demo::private_const_fn is defined") && s.contains("as a function.")), "{stmts:?}");
+        assert!(stmts.iter().any(|s| s.contains("demo::apply_cb is defined") && s.contains("as a function.")), "{stmts:?}");
+        assert!(stmts.iter().any(|s| s.contains("demo::LABEL is defined") && s.contains("as a static.")), "{stmts:?}");
+        assert!(stmts.iter().any(|s| s.contains("demo::COUNTER is defined") && s.contains("as a static.")), "{stmts:?}");
+        assert!(stmts.iter().any(|s| s.contains("demo::inner::Mode is defined") && s.contains("as a enum.")), "{stmts:?}");
+        assert!(stmts.iter().any(|s| s.contains("demo::inner::Mode has variant Accurate.")), "{stmts:?}");
+    }
+
+    #[test]
+    fn extract_call_edges_handles_multiline_py_rust_array_ts_go_inline_types_and_go_raw_strings() {
+        let empty = std::collections::HashSet::new();
+
+        // 1) Multiline type-annotated Python signature
+        let py = r#"
+def helper(x: int) -> int:
+    return x + 1
+
+def pipeline(
+    a: int,
+    b: str,
+) -> dict[str, int]:
+    return helper(a)
+"#;
+        let py_edges = extract_call_edges("pipe.py", py, &empty);
+        assert!(
+            py_edges.iter().any(|e| e.caller == "pipeline" && e.callee == "helper"),
+            "{py_edges:?}"
+        );
+
+        // 2) Rust function with `[T; N]` array type parameter across lines
+        let rs = r#"
+fn helper(buf: &[u8; 32]) -> u8 {
+    buf[0]
+}
+
+fn digest(
+    buf: &[u8; 32],
+) -> u8 {
+    helper(buf)
+}
+"#;
+        let rs_edges = extract_call_edges("hash.rs", rs, &empty);
+        assert!(
+            rs_edges.iter().any(|e| e.caller == "digest" && e.callee == "helper"),
+            "{rs_edges:?}"
+        );
+
+        // 3) TypeScript function with inline `{ ... }` param and return types
+        let ts = r#"
+function helper(id: number): boolean {
+    return id > 0;
+}
+
+function handle(opts: { id: number; name: string }): { ok: boolean } {
+    return { ok: helper(opts.id) };
+}
+"#;
+        let ts_edges = extract_call_edges("handler.ts", ts, &empty);
+        assert!(
+            ts_edges.iter().any(|e| e.caller == "handle" && e.callee == "helper"),
+            "{ts_edges:?}"
+        );
+
+        // 4) Go function with inline `struct{...}` / `interface{}` types and raw string ending in `\`
+        let go = "package main
+
+func helper(p int) int {
+	return p
+}
+
+func rawPath() string {
+	return `C:\\windows\\`
+}
+
+func serve(cfg struct{ Port int }, v interface{}) interface{} {
+	return helper(cfg.Port)
+}
+";
+        let go_facts = atomize_go(&[("srv.go".into(), go.into())]);
+        assert!(
+            go_facts.iter().any(|f| f.statement.contains("Go func serve")),
+            "{:?}", go_facts.iter().map(|f| f.statement.as_str()).collect::<Vec<_>>()
+        );
+        let go_edges = extract_call_edges("srv.go", go, &empty);
+        assert!(
+            go_edges.iter().any(|e| e.caller == "serve" && e.callee == "helper"),
+            "{go_edges:?}"
+        );
     }
 
     #[cfg(unix)]
