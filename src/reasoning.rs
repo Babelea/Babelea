@@ -167,13 +167,14 @@ fn is_ascii_acronym(raw: &str) -> bool {
 
 /// Extracts phonological consonant skeletons from both Katakana runs (`>= 2` chars) and
 /// ASCII alphabetic runs (`>= 3` chars, non-stopwords, non-acronyms, plus 2-word adjacent compounds).
+const PHONETIC_EN_STOP: &[&str] = &[
+    "what", "where", "when", "who", "how", "why", "which", "are", "was", "were", "the", "and",
+    "for", "from", "with", "that", "this", "does", "did", "can", "now", "long", "much", "many",
+    "into", "after", "per", "uses", "use", "used", "runs", "run", "located", "stored",
+    "hosted", "served", "listens", "expires", "expire",
+];
+
 pub fn extract_phonetic_tokens(text: &str) -> Vec<PhoneticToken> {
-    const EN_STOP: &[&str] = &[
-        "what", "where", "when", "who", "how", "why", "which", "are", "was", "were", "the", "and",
-        "for", "from", "with", "that", "this", "does", "did", "can", "now", "long", "much", "many",
-        "into", "after", "per", "uses", "use", "used", "runs", "run", "located", "stored",
-        "hosted", "served", "listens", "expires", "expire",
-    ];
 
     let mut out: Vec<PhoneticToken> = Vec::new();
     let mut prev_en_skel: Option<(String, usize)> = None;
@@ -194,7 +195,10 @@ pub fn extract_phonetic_tokens(text: &str) -> Vec<PhoneticToken> {
             }
             let raw_word = &text[start..end];
             let word = raw_word.to_ascii_lowercase();
-            if word.len() >= 3 && !is_ascii_acronym(raw_word) && !EN_STOP.contains(&word.as_str()) {
+            if word.len() >= 3
+                && !is_ascii_acronym(raw_word)
+                && !PHONETIC_EN_STOP.contains(&word.as_str())
+            {
                 let sk = english_to_consonant_skeleton(&word);
                 if sk.len() >= 2 {
                     if let Some((ref p_sk, p_pos)) = prev_en_skel {
@@ -309,8 +313,13 @@ pub fn cross_script_covered_query_stems(
                 }
             }
             let word = &query_text[start..end];
-            if has_ev_kata && word.len() >= 3 && !is_ascii_acronym(word) {
-                let sk = english_to_consonant_skeleton(&word.to_ascii_lowercase());
+            let word_low = word.to_ascii_lowercase();
+            if has_ev_kata
+                && word.len() >= 3
+                && !is_ascii_acronym(word)
+                && !PHONETIC_EN_STOP.contains(&word_low.as_str())
+            {
+                let sk = english_to_consonant_skeleton(&word_low);
                 if sk.len() >= 2 {
                     if ev_phons
                         .iter()
@@ -438,7 +447,8 @@ pub fn katakana_to_consonant_skeleton(word: &str) -> String {
 }
 
 pub fn english_to_consonant_skeleton(word: &str) -> String {
-    let mut w = word.to_ascii_lowercase();
+    let orig = word.to_ascii_lowercase();
+    let mut w = orig.clone();
     if w.ends_with("che") && w.len() >= 5 {
         let trunc = w.len() - 3;
         w.replace_range(trunc.., "se");
@@ -481,10 +491,10 @@ pub fn english_to_consonant_skeleton(word: &str) -> String {
                 let prev = if i > 0 { bytes[i - 1] } else { 0 };
                 let nxt = if i + 1 < n { bytes[i + 1] } else { 0 };
                 let hard_gi = nxt == b'i'
-                    && (w.starts_with("login")
-                        || w.starts_with("plugin")
-                        || w == "git"
-                        || w.starts_with("github"));
+                    && (orig.starts_with("login")
+                        || orig.starts_with("plugin")
+                        || orig == "git"
+                        || orig.starts_with("github"));
                 if (prev == b'n' && (i + 1 == n || !is_vowel(nxt))) || hard_gi {
                     raw.push('g');
                 } else if matches!(nxt, b'e' | b'i' | b'y') {
@@ -1994,14 +2004,42 @@ pub fn synthesize_symbolic_candidates(
     // C. Comma-aware unit-aligned Numeric Sum (`合計` / `総額` / `total`)
     let asks_sum = query.contains("合計") || query.contains("総額") || ql.contains("total ");
     if asks_sum && slot_texts.len() >= 2 {
+        let mut seen_slots: HashSet<&str> = HashSet::new();
         let mut items: Vec<(f64, String)> = Vec::new();
         for s in slot_texts {
+            let norm = s.trim();
+            if !seen_slots.insert(norm) {
+                continue;
+            }
             if let Some(pair) = extract_primary_amount_and_unit(s) {
                 items.push(pair);
             }
         }
         if items.len() >= 2 {
-            let dom_unit = items[0].1.clone();
+            // Count occurrences per unit (case-insensitive), preferring currency units with >= 2 items.
+            let mut unit_counts: Vec<(String, usize, bool)> = Vec::new();
+            for (_, u) in &items {
+                if let Some(entry) = unit_counts
+                    .iter_mut()
+                    .find(|(eu, _, _)| eu.eq_ignore_ascii_case(u))
+                {
+                    entry.1 += 1;
+                } else {
+                    unit_counts.push((u.clone(), 1, is_currency_unit(u)));
+                }
+            }
+            let dom_unit = unit_counts
+                .iter()
+                .filter(|(_, cnt, is_cur)| *cnt >= 2 && *is_cur)
+                .max_by_key(|(_, cnt, _)| *cnt)
+                .or_else(|| {
+                    unit_counts
+                        .iter()
+                        .filter(|(_, cnt, _)| *cnt >= 2)
+                        .max_by_key(|(_, cnt, _)| *cnt)
+                })
+                .map(|(u, _, _)| u.clone())
+                .unwrap_or_else(|| items[0].1.clone());
             let matching: Vec<f64> = items
                 .iter()
                 .filter(|(_, u)| u.eq_ignore_ascii_case(&dom_unit))
@@ -2094,6 +2132,13 @@ fn substitute_ja_interrogative_count(
     s
 }
 
+fn is_currency_unit(u: &str) -> bool {
+    matches!(
+        u.to_ascii_lowercase().as_str(),
+        "円" | "万円" | "ドル" | "dollars" | "dollar" | "usd" | "yen" | "$" | "¥" | "￥"
+    )
+}
+
 fn extract_primary_amount_and_unit(s: &str) -> Option<(f64, String)> {
     let mut cleaned = s.to_string();
     for m in find_dates(&cleaned, 0).into_iter().rev() {
@@ -2111,6 +2156,7 @@ fn extract_primary_amount_and_unit(s: &str) -> Option<(f64, String)> {
         "万円", "円", "ドル", "dollars", "dollar", "USD", "usd", "yen", "件", "個", "人", "台",
     ];
     let chars: Vec<char> = cleaned.chars().collect();
+    let mut first_non_currency: Option<(f64, String)> = None;
     let mut i = 0usize;
     while i < chars.len() {
         if chars[i].is_ascii_digit() {
@@ -2124,13 +2170,43 @@ fn extract_primary_amount_and_unit(s: &str) -> Option<(f64, String)> {
             if let Ok(val) = num_str.parse::<f64>() {
                 let rest: String = chars[i..].iter().collect();
                 let rest_trim = rest.trim_start();
+                let mut matched: Option<(f64, String)> = None;
                 for &u in UNITS {
                     if rest_trim.starts_with(u)
                         || rest_trim
                             .to_ascii_lowercase()
                             .starts_with(&u.to_ascii_lowercase())
                     {
-                        return Some((val, u.to_string()));
+                        matched = Some(if u == "万円" {
+                            (val * 10_000.0, "円".to_string())
+                        } else if u.eq_ignore_ascii_case("usd") {
+                            (val, "USD".to_string())
+                        } else {
+                            (val, u.to_string())
+                        });
+                        break;
+                    }
+                }
+                // Check prefix currency symbols (`$100`, `¥28,000`, `￥28,000`) if no suffix unit matched.
+                if matched.is_none() {
+                    let mut p = st;
+                    while p > 0 && chars[p - 1].is_ascii_whitespace() {
+                        p -= 1;
+                    }
+                    if p > 0 {
+                        match chars[p - 1] {
+                            '¥' | '￥' => matched = Some((val, "円".to_string())),
+                            '$' => matched = Some((val, "USD".to_string())),
+                            _ => {}
+                        }
+                    }
+                }
+                if let Some((norm_val, unit)) = matched {
+                    if is_currency_unit(&unit) {
+                        return Some((norm_val, unit));
+                    }
+                    if first_non_currency.is_none() {
+                        first_non_currency = Some((norm_val, unit));
                     }
                 }
             }
@@ -2138,7 +2214,7 @@ fn extract_primary_amount_and_unit(s: &str) -> Option<(f64, String)> {
             i += 1;
         }
     }
-    None
+    first_non_currency
 }
 
 // ============================================================================
@@ -2413,9 +2489,26 @@ pub fn compute_whitened_span_maxsim(
 
     let total_vecs: usize = q_traj.len() + slot_trajs.iter().map(|s| s.len()).sum::<usize>();
     if total_vecs < 8 {
+        let l2_norm = |v: &[f32]| -> Vec<f32> {
+            let mut out = v.to_vec();
+            let norm_sq: f32 = out.iter().map(|x| x * x).sum();
+            let inv = 1.0f32 / (norm_sq.sqrt() + 1e-6);
+            for x in &mut out {
+                *x *= inv;
+            }
+            out
+        };
+        let q_n: Vec<Vec<f32>> = q_traj.iter().map(|v| l2_norm(v)).collect();
         return slot_trajs
             .iter()
-            .map(|st| raw_span_maxsim(q_traj, st))
+            .map(|st| {
+                if st.is_empty() {
+                    0.0
+                } else {
+                    let s_n: Vec<Vec<f32>> = st.iter().map(|v| l2_norm(v)).collect();
+                    raw_span_maxsim(&q_n, &s_n)
+                }
+            })
             .collect();
     }
 
@@ -3097,6 +3190,89 @@ mod tests {
         assert!(
             r_trap.abstain && r_trap.abstain_reason == Some("missing_possessive_target_attribute"),
             "missing attribute with phonetically matched subject should still abstain"
+        );
+    }
+
+
+    #[test]
+    fn issue_70_symbolic_sum_normalizes_man_yen_prefix_currency_priority_and_dedup() {
+        // 1. Mixed 万円 and 円 + non-currency leading slot + duplicate slot
+        let mixed = vec![
+            "対象件数は3件である。".to_string(),
+            "宿泊費は2万円である。".to_string(),
+            "宿泊費は2万円である。".to_string(),
+            "交通費は5,000円である。".to_string(),
+        ];
+        let res = reason_over_pack("出張費用の合計はいくらですか？", &mixed);
+        let synth = res.best_synthesis.as_deref().unwrap_or("");
+        assert!(
+            synth.contains("25000円"),
+            "expected 2万円 + 5,000円 = 25000円 without double-counting, got: {synth}"
+        );
+
+        // 2. Prefix Yen (¥ / ￥) mixed with suffix 円
+        let yen_prefix = vec![
+            "航空券は¥28,000である。".to_string(),
+            "ホテル代は￥12,000である。".to_string(),
+            "昼食代は1,500円である。".to_string(),
+        ];
+        let res_yen = reason_over_pack("総額はいくらですか？", &yen_prefix);
+        let synth_yen = res_yen.best_synthesis.as_deref().unwrap_or("");
+        assert!(
+            synth_yen.contains("41500円"),
+            "expected ¥28,000 + ￥12,000 + 1,500円 = 41500円, got: {synth_yen}"
+        );
+
+        // 3. Prefix Dollar ($100) + duplicate deduplication
+        let usd_prefix = vec![
+            "Server costs $100.".to_string(),
+            "Server costs $100.".to_string(),
+            "Storage costs $250.".to_string(),
+        ];
+        let res_usd = reason_over_pack("What is the total cost?", &usd_prefix);
+        let synth_usd = res_usd.best_synthesis.as_deref().unwrap_or("");
+        assert!(
+            synth_usd.contains("350 USD"),
+            "expected $100 + $250 = 350 USD without double-counting, got: {synth_usd}"
+        );
+    }
+
+    #[test]
+    fn issue_70_github_hard_gi_and_en_stop_cross_script_coverage() {
+        // "github" must use hard 'g' (not soft 'j') even after "th" -> "s" replacement
+        let sk = english_to_consonant_skeleton("github");
+        assert!(
+            sk.starts_with('g'),
+            "expected hard 'g' skeleton for github, got: {sk}"
+        );
+
+        // English stop words (e.g. "from" -> "frm") must not be counted in cross_script_covered_query_stems
+        let ev_phons = extract_phonetic_tokens("フォーム"); // skeleton "fm" / "frm"
+        let ev_phons_with_frm = vec![PhoneticToken {
+            skeleton: "frm".to_string(),
+            is_katakana: true,
+            byte_pos: 0,
+        }];
+        let covered = cross_script_covered_query_stems("from here", &ev_phons_with_frm);
+        assert!(
+            !covered.contains("from"),
+            "EN_STOP word 'from' must not inflate cross_script_covered_query_stems: {covered:?}"
+        );
+        let _ = ev_phons;
+    }
+
+    #[test]
+    fn issue_70_whitened_span_maxsim_small_batch_l2_normalizes() {
+        // total_vecs = 3 < 8 with unnormalized large vectors:
+        // s_aligned is parallel to q (cos = 1.0), s_angled is 45 deg off (cos ≈ 0.707).
+        // Without L2 normalization both dot products would saturate at 1.0.
+        let q = vec![vec![10.0f32, 0.0, 0.0]];
+        let s_aligned = vec![vec![10.0f32, 0.0, 0.0]];
+        let s_angled = vec![vec![5.0f32, 5.0, 0.0]];
+        let scores = compute_whitened_span_maxsim(&q, &[s_aligned, s_angled]);
+        assert!(
+            scores[0] > 0.99 && scores[1] < 0.75 && scores[1] > 0.65,
+            "expected L2-normalized scores (~1.0 vs ~0.707), got: {scores:?}"
         );
     }
 }
