@@ -20,6 +20,8 @@
   <a href="https://github.com/Babelea/Babelea/actions/workflows/ci.yml"><img src="https://github.com/Babelea/Babelea/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
+<p align="center"><strong>English</strong> | <a href="README.ja.md">日本語</a></p>
+
 ---
 
 **Babelea** moves the work that conventional RAG leaves to query time — fact atomization, entity typing, calendar date resolution, contradiction supersession, and exact-budget packing — to **write time**, performed by deterministic Rust code with zero neural weights and zero LLM calls.
