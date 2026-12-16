@@ -5794,10 +5794,10 @@ impl OverlayEngine {
         }
 
         let total_waves = max_waves.min(crate::reasoning::stigmergy_max_waves_cap()).clamp(1, 5);
-        let search_all_shards = |q: &str, anc: &[String], k: usize| -> Vec<(String, OverlayHit, Vec<TokenId>)> {
+        let search_all_shards = |q: &str, anc: &[String], k: usize| -> Vec<(String, OverlayHit, f64, Vec<TokenId>)> {
             let q_units = crate::reasoning::extract_content_units(q);
             let q_phons = crate::reasoning::extract_phonetic_tokens(q);
-            let score_adjust = |raw_sc: f64, mult: f64, live_docs: usize, dec: &str| -> f64 {
+            let score_adjust = |raw_sc: f64, mult: f64, live_docs: usize, dec: &str| -> (f64, f64) {
                 let scale_norm = (3.0 / ((live_docs.max(1) as f64 + 1.0).log2().max(1.0))).clamp(1.0, 3.0);
                 let dec_low = dec.to_ascii_lowercase();
                 let u_hits = q_units
@@ -5812,7 +5812,13 @@ impl OverlayEngine {
                         &crate::reasoning::extract_phonetic_tokens(dec),
                     )
                 };
-                raw_sc * scale_norm * mult + (u_hits as f64) * 2.5 + (p_hits as f64) * 0.75
+                let boosted = raw_sc * scale_norm * mult + (u_hits as f64) * 2.5 + (p_hits as f64) * 0.75;
+                let gate_sc = if live_docs <= 1 && raw_sc <= 0.0 {
+                    (u_hits as f64) * 1.5
+                } else {
+                    raw_sc
+                };
+                (boosted, gate_sc)
             };
 
             let mut out = Vec::new();
@@ -5823,20 +5829,24 @@ impl OverlayEngine {
             let p_live = self.stats().total_live;
             let (p_hits, _) = self.search(tokenizer, q, anc, None, k);
             for mut h in p_hits {
+                let raw_sc = h.score;
                 let toks = self.hit_tokens(&h);
                 let dec = tokenizer.decode(&toks);
-                h.score = score_adjust(h.score, p_mult, p_live, &dec);
-                out.push(("primary".to_string(), h, toks));
+                let (boosted, gate_sc) = score_adjust(raw_sc, p_mult, p_live, &dec);
+                h.score = boosted;
+                out.push(("primary".to_string(), h, gate_sc, toks));
             }
             for (m_name, m_dom, m_eng) in &self.peer_mounts {
                 let mult = crate::federated::FederatedMount::domain_multiplier(q, *m_dom);
                 let m_live = m_eng.stats().total_live;
                 let (m_hits, _) = m_eng.search(tokenizer, q, anc, None, k);
                 for mut h in m_hits {
+                    let raw_sc = h.score;
                     let toks = m_eng.hit_tokens(&h);
                     let dec = tokenizer.decode(&toks);
-                    h.score = score_adjust(h.score, mult, m_live, &dec);
-                    out.push((m_name.clone(), h, toks));
+                    let (boosted, gate_sc) = score_adjust(raw_sc, mult, m_live, &dec);
+                    h.score = boosted;
+                    out.push((m_name.clone(), h, gate_sc, toks));
                 }
             }
             out.sort_by(|a, b| {
@@ -5851,10 +5861,11 @@ impl OverlayEngine {
         let top1_scored: Vec<(f64, Vec<TokenId>)> = wave1
             .iter()
             .take(1)
-            .map(|(_, h, toks)| (h.score, toks.clone()))
+            .map(|(_, _, raw_sc, toks)| (*raw_sc, toks.clone()))
             .collect();
         let top1_conf = crate::pack::assess_hit_confidence(tokenizer, query, &top1_scored);
         if wave1.is_empty()
+            || top1_conf.level == crate::pack::PackConfidence::Insufficient
             || top1_conf.top_score < 1.5
             || top1_conf.query_coverage < 0.20
         {
@@ -5876,7 +5887,7 @@ impl OverlayEngine {
         let mut coalition: Vec<(String, OverlayHit, Vec<TokenId>, String)> = Vec::new();
         let mut frontier: Vec<(String, String)> = Vec::new();
 
-        for (sh, h, toks) in &wave1 {
+        for (sh, h, _, toks) in &wave1 {
             if frontier.len() < 6 && h.score >= top_w1 * 0.45 {
                 seen_keys.insert((sh.clone(), h.fact_id));
                 let dec = tokenizer.decode(toks);
@@ -5916,7 +5927,7 @@ impl OverlayEngine {
             let decay = 0.88_f64.powi((wave - 1) as i32);
             let mut next_frontier = Vec::new();
 
-            for (sh, mut h, toks) in cands {
+            for (sh, mut h, _, toks) in cands {
                 if seen_keys.contains(&(sh.clone(), h.fact_id)) {
                     continue;
                 }
@@ -7426,6 +7437,89 @@ mod tests {
         if pre.delta_slots.is_empty() {
             assert_eq!(pre.delta_tokens, 0, "empty cleaned slot must not charge delta_tokens");
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+
+    #[test]
+    fn issue_82_overlay_stigmergic_wave1_blocks_attr_trap_u4_trap_and_weak_single_word_boost() {
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_overlay_issue82_{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tok = O200kTokenizer::new();
+
+        let p_primary = make_temp_bpack(
+            &dir,
+            &[
+                "青い折りたたみ傘の在庫は stock_umbrella_01 で管理されている。",
+                "赤いレインコートは雨天用ギアである。",
+                "黒いバックパックは防水仕様である。",
+                "決済APIの担当者は高橋であり、handle_checkout を保守している。",
+                "認証APIの担当者は佐藤である。",
+                "通知APIの担当者は鈴木である。",
+                "共通設定は cfg_loader_01 を呼び出す。",
+                "共通設定のバックアップ手順。",
+                "共通設定の履歴ログ。",
+                "共通設定の監視アラート。",
+            ],
+        );
+
+        let peer_dir = dir.join("peer");
+        std::fs::create_dir_all(&peer_dir).unwrap();
+        let p_peer = make_temp_bpack(
+            &peer_dir,
+            &[
+                "stock_umbrella_01 connects to warehouse-east-03 with 42 units.",
+                "fn handle_checkout calls charge_stripe_gateway.",
+                "fn cfg_loader_01 loads default_timeout_ms from disk.",
+            ],
+        );
+
+        let mut eng = OverlayEngine::open(&p_primary, None).unwrap();
+        eng.add_peer_mount(
+            "downstream",
+            crate::federated::PackDomain::Code,
+            OverlayEngine::open(&p_peer, None).unwrap(),
+        );
+
+        let price_trap = eng.stigmergic_pack(
+            &tok,
+            "青い折りたたみ傘の値段はいくらですか？",
+            &[],
+            200,
+            12,
+            3,
+        );
+        assert!(price_trap.passthrough, "price attr_trap must passthrough");
+        assert_eq!(price_trap.waves_fired, 0, "price attr_trap must not fire waves");
+        assert!(price_trap.slots.is_empty());
+
+        let poss_trap = eng.stigmergic_pack(
+            &tok,
+            "決済APIの担当者の自宅住所はどこですか？",
+            &[],
+            200,
+            12,
+            3,
+        );
+        assert!(poss_trap.passthrough, "U4 possessive trap must passthrough");
+        assert_eq!(poss_trap.waves_fired, 0, "U4 possessive trap must not fire waves");
+        assert!(poss_trap.slots.is_empty());
+
+        let weak_single = eng.stigmergic_pack(&tok, "設定 ランチ 音楽", &[], 200, 12, 3);
+        assert!(
+            weak_single.passthrough,
+            "weak single-word match with raw_sc < 1.5 must passthrough, got: {:?}",
+            weak_single.slots
+        );
+        assert_eq!(
+            weak_single.waves_fired, 0,
+            "weak single-word match must not fire waves"
+        );
+        assert!(weak_single.slots.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
