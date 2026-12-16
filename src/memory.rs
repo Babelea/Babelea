@@ -181,6 +181,21 @@ impl MemoryIndex {
         }
     }
 
+    /// Inserts pre-stemmed alias / domain-lexicon entries without re-running the stemmer
+    /// (prevents double-stemming non-idempotent stems like `"national"` -> `"nation"` -> `"na"`
+    /// when loading or merging `.bmem` shards).
+    pub(crate) fn add_alias_stemmed(&mut self, key: &str, expansions: &[String]) {
+        if key.is_empty() || !expansions.iter().any(|e| !e.is_empty()) {
+            return;
+        }
+        let entry = self.lexicon.entry(key.to_string()).or_default();
+        for es in expansions {
+            if !es.is_empty() && !entry.contains(es) {
+                entry.push(es.clone());
+            }
+        }
+    }
+
     /// Batch-registers optional caller-provided alias / domain-lexicon entries.
     pub fn add_aliases<'a>(
         &mut self,
@@ -1940,8 +1955,7 @@ impl MemoryIndex {
                 idx.add_turn(tokenizer, sid, tid, day, txt);
             }
             for (k, exps) in mapped.lexicon_entries() {
-                let refs: Vec<&str> = exps.iter().map(String::as_str).collect();
-                idx.add_alias(k, &refs);
+                idx.add_alias_stemmed(k, exps);
             }
             return Ok(idx);
         }
@@ -2026,9 +2040,9 @@ impl MemoryIndex {
             }
             let mut exps = Vec::with_capacity(n_exp.min(256));
             for _ in 0..n_exp {
-                exps.push(get_str(payload, &mut pos)?);
+                exps.push(get_str(payload, &mut pos)?.to_string());
             }
-            idx.add_alias(k, &exps);
+            idx.add_alias_stemmed(k, &exps);
         }
         Ok(idx)
     }
@@ -2868,8 +2882,7 @@ pub fn merge_bmem_shards<T: Tokenizer>(
         }
         for sh in shards {
             for (k, exps) in sh.lexicon_entries() {
-                let refs: Vec<&str> = exps.iter().map(String::as_str).collect();
-                combined.add_alias(k, &refs);
+                combined.add_alias_stemmed(k, exps);
             }
         }
         return Ok(match tokenizer {
@@ -4380,6 +4393,58 @@ mod tests {
         let (_, _, tid1, txt1) = merged_tok_pack.turn_view(1).unwrap();
         assert_eq!(tid1, "shared_t1");
         assert!(txt1.contains("latest v2 espresso update"));
+    }
+
+    #[test]
+    fn merge_bmem_shards_v2_fallback_does_not_double_stem_lexicon() {
+        // "national" stems once to "nation", which would double-stem to "na" if re-stemmed.
+        let tok = O200kTokenizer::new();
+        let once_key = light_stem("national");
+        let once_exp = light_stem("functional");
+        assert_ne!(
+            once_key,
+            light_stem(&once_key),
+            "test precondition: key must be non-idempotent under light_stem"
+        );
+        assert_ne!(
+            once_exp,
+            light_stem(&once_exp),
+            "test precondition: expansion must be non-idempotent under light_stem"
+        );
+
+        let mut v3_idx = MemoryIndex::new();
+        v3_idx.add_turn(&tok, "s1", "t1", 19_700, "Alice: policy briefing");
+        v3_idx.add_alias("national", &["functional"]);
+        let v3_pack = MappedMemoryPack::from_bytes(v3_idx.to_bytes_with_tokenizer(&tok)).unwrap();
+
+        let v2_bytes = build_legacy_bmem_v2(
+            &[(19_701, "s2", "t2", "Bob: field report")],
+            &[(once_key.as_str(), &[once_exp.as_str()])],
+        );
+        let v2_pack = MappedMemoryPack::from_bytes(v2_bytes).unwrap();
+
+        let merged = merge_bmem_shards::<O200kTokenizer>(&[&v3_pack, &v2_pack], None).unwrap();
+        let merged_pack = MappedMemoryPack::from_bytes(merged.clone()).unwrap();
+        assert!(
+            merged_pack
+                .lexicon_entries()
+                .iter()
+                .any(|(k, exps)| k == &once_key && exps.contains(&once_exp)),
+            "expected pre-stemmed lexicon entry ({once_key} -> {once_exp}), got {:?}",
+            merged_pack.lexicon_entries()
+        );
+
+        // Reloading via MemoryIndex::from_bytes must also preserve exact stems without double-stemming.
+        let reloaded = MemoryIndex::from_bytes(&merged, &tok).unwrap();
+        let reloaded_pack = MappedMemoryPack::from_bytes(reloaded.to_bytes()).unwrap();
+        assert!(
+            reloaded_pack
+                .lexicon_entries()
+                .iter()
+                .any(|(k, exps)| k == &once_key && exps.contains(&once_exp)),
+            "expected reloaded lexicon entry ({once_key} -> {once_exp}), got {:?}",
+            reloaded_pack.lexicon_entries()
+        );
     }
 }
 
