@@ -1074,17 +1074,14 @@ impl OverlayEngine {
                 let consumed = engine.replay_wal_from_offset(wp, 0, tokenizer)?;
                 let (_, cur_len) = wal_ino_and_len(wp);
                 if consumed < cur_len {
-                    if let Ok(f) = OpenOptions::new().write(true).open(wp) {
-                        let _ = f.set_len(consumed);
-                        let _ = f.sync_data();
-                    }
+                    let _ = truncate_wal_to(wp, consumed);
                 }
                 let (ino, _) = wal_ino_and_len(wp);
                 engine.last_wal_ino = ino;
                 engine.wal_read_offset = consumed;
             }
         }
-        engine.refresh_disk_signatures();
+        engine.refresh_disk_signatures_preserving_wal();
         Ok(engine)
     }
 
@@ -1270,7 +1267,7 @@ impl OverlayEngine {
         self.bpack_path.clone().or_else(|| self.wal_path.clone())
     }
 
-    fn refresh_disk_signatures(&mut self) {
+    fn refresh_disk_signatures_preserving_wal(&mut self) {
         self.last_manifest_sig = self.manifest_path.as_deref().and_then(file_signature);
         self.last_default_bmem_sig = self
             .bpack_path
@@ -1284,6 +1281,10 @@ impl OverlayEngine {
         for ms in &mut self.mem_shards {
             ms.last_bmem_sig = ms.bmem_path.as_deref().and_then(file_signature);
         }
+    }
+
+    fn refresh_disk_signatures(&mut self) {
+        self.refresh_disk_signatures_preserving_wal();
         if let Some(ref wp) = self.wal_path {
             let (ino, len) = wal_ino_and_len(wp);
             self.last_wal_ino = ino;
@@ -1404,6 +1405,10 @@ impl OverlayEngine {
             if let Some(wp) = self.wal_path.clone() {
                 if wp.exists() {
                     let consumed = self.replay_wal_from_offset(&wp, 0, tokenizer)?;
+                    let (_, post_len) = wal_ino_and_len(&wp);
+                    if consumed < post_len {
+                        let _ = truncate_wal_to(&wp, consumed);
+                    }
                     let (ino, _) = wal_ino_and_len(&wp);
                     self.last_wal_ino = ino;
                     self.wal_read_offset = consumed;
@@ -1412,7 +1417,7 @@ impl OverlayEngine {
                     self.wal_read_offset = 0;
                 }
             }
-            self.refresh_disk_signatures();
+            self.refresh_disk_signatures_preserving_wal();
             return Ok(true);
         }
 
@@ -1442,7 +1447,12 @@ impl OverlayEngine {
                     0
                 };
                 let consumed = self.replay_wal_from_offset(&wp, start, tokenizer)?;
-                self.last_wal_ino = cur_wal_ino;
+                let (_, post_len) = wal_ino_and_len(&wp);
+                if consumed < post_len {
+                    let _ = truncate_wal_to(&wp, consumed);
+                }
+                let (ino, _) = wal_ino_and_len(&wp);
+                self.last_wal_ino = ino;
                 self.wal_read_offset = consumed;
                 if let Some(pending) = self.pending_compaction.as_mut() {
                     pending.local_wal_frame_hashes.clear();
@@ -2011,8 +2021,14 @@ impl OverlayEngine {
     ) -> io::Result<u64> {
         let mut buf = Vec::new();
         File::open(wal_path)?.read_to_end(&mut buf)?;
-        if buf.len() < 8 || buf[..8] != BWAL_MAGIC {
-            return Ok(buf.len() as u64);
+        if buf.len() < 8 {
+            return Ok(0);
+        }
+        if buf[..8] != BWAL_MAGIC {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("invalid BWAL magic header in {}", wal_path.display()),
+            ));
         }
         let mut pos = (start_offset as usize).max(8);
         if pos > buf.len() {
@@ -4115,6 +4131,13 @@ fn first_pack_name(facet_mask: u64, bit_to_pack: &HashMap<u8, String>) -> String
         }
     }
     "default".to_string()
+}
+
+fn truncate_wal_to(path: &Path, consumed: u64) -> io::Result<()> {
+    let f = OpenOptions::new().write(true).open(path)?;
+    f.set_len(consumed)?;
+    f.sync_data()?;
+    Ok(())
 }
 
 fn append_wal_record(path: &Path, tag: u8, payload: &[u8]) -> io::Result<()> {
@@ -6511,6 +6534,140 @@ mod tests {
         assert!(zombie_hits.is_empty(), "tombstoned fact must not resurrect after reopen");
         let (living_hits, _) = reopened.search(&tok, "Living jade lantern", &[], None, 4);
         assert!(!living_hits.is_empty(), "non-tombstoned fact must remain searchable");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+
+    #[test]
+    fn wal_short_header_under_8_bytes_truncates_to_zero_and_recovers_writes() {
+        let tok = O200kTokenizer::new();
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_wal_short_hdr_{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bp = make_temp_bpack(&dir, &["Base fact for short WAL header test."]);
+        let wp = dir.join("short.bwal");
+
+        // Simulate crash mid-header leaving 3 bytes (< 8B).
+        std::fs::write(&wp, b"BWA").unwrap();
+        assert_eq!(std::fs::metadata(&wp).unwrap().len(), 3);
+
+        let mut eng = OverlayEngine::open_with_wal(&bp, None, Some(&wp), &tok).unwrap();
+        assert_eq!(std::fs::metadata(&wp).unwrap().len(), 0);
+        assert_eq!(eng.wal_read_offset, 0);
+
+        eng.upsert_fact(
+            &tok,
+            "Recovered fact written after short header truncation.",
+            "live",
+            None,
+            vec![],
+            None,
+        )
+        .unwrap();
+        drop(eng);
+
+        let reopened = OverlayEngine::open_with_wal(&bp, None, Some(&wp), &tok).unwrap();
+        assert_eq!(reopened.stats().delta_facts, 1);
+        let (hits, _) = reopened.search(&tok, "short header truncation", &[], None, 4);
+        assert!(!hits.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wal_corrupt_magic_returns_invalid_data() {
+        let tok = O200kTokenizer::new();
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_wal_bad_magic_{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bp = make_temp_bpack(&dir, &["Base fact for corrupt WAL magic test."]);
+        let wp = dir.join("corrupt.bwal");
+
+        std::fs::write(&wp, b"BADMAGIC1234").unwrap();
+        let err = match OverlayEngine::open_with_wal(&bp, None, Some(&wp), &tok) {
+            Ok(_) => panic!("expected InvalidData for corrupt WAL magic"),
+            Err(e) => e,
+        };
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sync_external_changes_truncates_torn_wal_tail_on_incremental_and_full_reload() {
+        let tok = O200kTokenizer::new();
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_wal_torn_sync_{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bp = dir.join("shared.bpack");
+        let tp = dir.join("shared.btomb");
+        let wp = dir.join("shared.bwal");
+
+        let mut agent_a =
+            OverlayEngine::open_or_create_with_wal(&bp, Some(&tp), Some(&wp), &tok).unwrap();
+        let mut agent_b =
+            OverlayEngine::open_or_create_with_wal(&bp, Some(&tp), Some(&wp), &tok).unwrap();
+
+        // Incremental replay path: valid record from A + torn trailing bytes.
+        agent_a
+            .upsert_fact(&tok, "Incremental valid fact alpha.", "wal", None, vec![], None)
+            .unwrap();
+        let valid_len_1 = std::fs::metadata(&wp).unwrap().len();
+        {
+            let mut f = OpenOptions::new().append(true).open(&wp).unwrap();
+            f.write_all(&[WAL_TAG_UPSERT, 0xFF, 0x00, 0x00, 0x00, 0xDE, 0xAD])
+                .unwrap();
+            f.sync_data().unwrap();
+        }
+        assert!(std::fs::metadata(&wp).unwrap().len() > valid_len_1);
+
+        assert!(agent_b.sync_external_changes(&tok).unwrap());
+        assert_eq!(std::fs::metadata(&wp).unwrap().len(), valid_len_1);
+        assert_eq!(agent_b.wal_read_offset, valid_len_1);
+
+        // Subsequent append after torn-tail truncation must survive restart.
+        agent_b
+            .upsert_fact(&tok, "Post-truncation fact beta.", "wal", None, vec![], None)
+            .unwrap();
+        let reopened_inc =
+            OverlayEngine::open_with_wal(&bp, Some(&tp), Some(&wp), &tok).unwrap();
+        assert_eq!(reopened_inc.stats().delta_facts, 2);
+
+        // Full reload path: A compacts (rotates WAL/bpack), writes a new fact, then torn tail appears.
+        agent_a.sync_external_changes(&tok).unwrap();
+        agent_a.compact_to_path(&tok, &bp).unwrap();
+        agent_a
+            .upsert_fact(&tok, "Post-compact valid fact gamma.", "wal", None, vec![], None)
+            .unwrap();
+        let valid_len_2 = std::fs::metadata(&wp).unwrap().len();
+        {
+            let mut f = OpenOptions::new().append(true).open(&wp).unwrap();
+            f.write_all(&[WAL_TAG_UPSERT, 0x20, 0x00, 0x00, 0x00, 0xBA, 0xAD])
+                .unwrap();
+            f.sync_data().unwrap();
+        }
+        assert!(std::fs::metadata(&wp).unwrap().len() > valid_len_2);
+
+        assert!(agent_b.sync_external_changes(&tok).unwrap());
+        assert_eq!(std::fs::metadata(&wp).unwrap().len(), valid_len_2);
+        assert_eq!(agent_b.wal_read_offset, valid_len_2);
+
+        agent_b
+            .upsert_fact(&tok, "Post-full-reload fact delta.", "wal", None, vec![], None)
+            .unwrap();
+        let reopened_full =
+            OverlayEngine::open_with_wal(&bp, Some(&tp), Some(&wp), &tok).unwrap();
+        assert_eq!(reopened_full.stats().base_live, 2);
+        assert_eq!(reopened_full.stats().delta_facts, 2);
+        let (hits, _) = reopened_full.search(&tok, "Post-full-reload fact delta", &[], None, 4);
+        assert!(!hits.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
