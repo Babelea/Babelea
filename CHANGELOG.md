@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [0.1.1] - 2026-12-15
 
+### Changed
+- **Breaking (MCP JSON-RPC wire format, `src/serve.rs`)**: Emit 64-bit `fact_id` values (and `fact_id` arrays such as `fact_ids` and `superseded_ids`) as V8-safe decimal strings instead of JSON integers in MCP tool responses to prevent IEEE-754 53-bit precision loss in JavaScript/TypeScript clients. Tool request arguments (`babelea_tombstone`, etc.) continue to accept both unsigned 64-bit JSON integers and decimal strings.
+
 ### Security
 - **MCP path confinement (`src/serve.rs`)**: Refuse unbound `repo_dir` and `out_path` filesystem access in `babelea_neveremem_*` and `babelea_compact`, canonicalize non-existent paths via longest existing ancestor, and reject symlink targets in Neveremem writes and index verification.
 - **JSON-RPC / JSON parser hardening (`src/serve.rs`)**: Enforce nesting depth cap (`MAX_JSON_DEPTH = 128`), stdio line-length cap (`MAX_RPC_LINE_BYTES = 16 MiB`), UTF-16 surrogate pair validation, unescaped control-character rejection, trailing-token rejection, finite number checks, and $O(N)$ UTF-8 string parsing.

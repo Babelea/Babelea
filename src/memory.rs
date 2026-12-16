@@ -181,6 +181,21 @@ impl MemoryIndex {
         }
     }
 
+    /// Inserts pre-stemmed alias / domain-lexicon entries without re-running the stemmer
+    /// (prevents double-stemming non-idempotent stems like `"national"` -> `"nation"` -> `"na"`
+    /// when loading or merging `.bmem` shards).
+    pub(crate) fn add_alias_stemmed(&mut self, key: &str, expansions: &[String]) {
+        if key.is_empty() || !expansions.iter().any(|e| !e.is_empty()) {
+            return;
+        }
+        let entry = self.lexicon.entry(key.to_string()).or_default();
+        for es in expansions {
+            if !es.is_empty() && !entry.contains(es) {
+                entry.push(es.clone());
+            }
+        }
+    }
+
     /// Batch-registers optional caller-provided alias / domain-lexicon entries.
     pub fn add_aliases<'a>(
         &mut self,
@@ -1512,6 +1527,19 @@ fn has_temporal_cue(text: &str) -> bool {
 //               Sparse Multi-Shard Conversational Retrieval
 // ============================================================================
 
+/// Truncate a UTF-8 string to at most `max_bytes` bytes on a valid scalar boundary.
+#[inline]
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &[u8] {
+    if s.len() <= max_bytes {
+        return s.as_bytes();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s.as_bytes()[..end]
+}
+
 const BMEM_V2_MAGIC: [u8; 8] = *b"BMEM\x00\x02\x00\x00";
 const BMEM_V2_HEADER_LEN: usize = 40;
 
@@ -1821,16 +1849,27 @@ impl MemoryIndex {
         self.total_stem_len
     }
 
-    /// Serialize this `MemoryIndex` into `.bmem` v3 (`BMEM\x00\x03\x00\x00`) bytes,
-    /// including pre-encoded `u24`/`u32` BPE `TokenArena` when `tokenizer` is provided.
-    pub fn to_bytes_with_tokenizer<T: Tokenizer>(&self, tokenizer: &T) -> Vec<u8> {
+    /// Fallibly serialize this `MemoryIndex` into `.bmem` v3 (`BMEM\x00\x03\x00\x00`) bytes,
+    /// including pre-encoded `u24`/`u32` BPE `TokenArena`, returning `Err(InvalidInput)` if any
+    /// string pool offset or turn length exceeds the 4 GiB (`u32::MAX`) format limit.
+    pub fn try_to_bytes_with_tokenizer<T: Tokenizer>(
+        &self,
+        tokenizer: &T,
+    ) -> std::io::Result<Vec<u8>> {
         let enc = |turn: &MemoryTurn| -> Vec<TokenId> { turn.tokens(tokenizer).to_vec() };
         self.encode_bmem_v3(Some(&enc))
     }
 
-    /// Serialize this `MemoryIndex` into `.bmem` v3 (`BMEM\x00\x03\x00\x00`) bytes
-    /// (`O(1)` header CRC, 48-byte `TurnMetaV3`, 64-Kbit `ShardBloom`, sorted stem directory, and phonetic postings).
-    pub fn to_bytes(&self) -> Vec<u8> {
+    /// Serialize this `MemoryIndex` into `.bmem` v3 (`BMEM\x00\x03\x00\x00`) bytes,
+    /// including pre-encoded `u24`/`u32` BPE `TokenArena` when `tokenizer` is provided.
+    pub fn to_bytes_with_tokenizer<T: Tokenizer>(&self, tokenizer: &T) -> Vec<u8> {
+        self.try_to_bytes_with_tokenizer(tokenizer)
+            .expect(".bmem v3 serialization exceeded 4 GiB string_pool limit")
+    }
+
+    /// Fallibly serialize this `MemoryIndex` into `.bmem` v3 (`BMEM\x00\x03\x00\x00`) bytes,
+    /// returning `Err(InvalidInput)` if any string pool offset or turn length exceeds 4 GiB.
+    pub fn try_to_bytes(&self) -> std::io::Result<Vec<u8>> {
         let cached_enc = |turn: &MemoryTurn| -> Vec<TokenId> {
             turn.tokens_cache.get().cloned().unwrap_or_default()
         };
@@ -1843,8 +1882,18 @@ impl MemoryIndex {
         }
     }
 
+    /// Serialize this `MemoryIndex` into `.bmem` v3 (`BMEM\x00\x03\x00\x00`) bytes
+    /// (`O(1)` header CRC, 48-byte `TurnMetaV3`, 64-Kbit `ShardBloom`, sorted stem directory, and phonetic postings).
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.try_to_bytes()
+            .expect(".bmem v3 serialization exceeded 4 GiB string_pool limit")
+    }
+
     #[allow(clippy::type_complexity)]
-    fn encode_bmem_v3(&self, token_fn: Option<&dyn Fn(&MemoryTurn) -> Vec<TokenId>>) -> Vec<u8> {
+    fn encode_bmem_v3(
+        &self,
+        token_fn: Option<&dyn Fn(&MemoryTurn) -> Vec<TokenId>>,
+    ) -> std::io::Result<Vec<u8>> {
         let mut bloom = [0u8; BMEM_SHARD_BLOOM_BYTES];
         let mut turn_metas = Vec::with_capacity(self.turns.len() * BMEM_TURN_META_BYTES);
         let mut string_pool = Vec::with_capacity(self.turns.len() * 64);
@@ -1880,19 +1929,28 @@ impl MemoryIndex {
                     o
                 });
 
-            let sid_off = u32::try_from(string_pool.len()).unwrap_or(u32::MAX);
-            let sid_bytes = t.session_id.as_bytes();
-            let sid_len = sid_bytes.len().min(u16::MAX as usize);
-            string_pool.extend_from_slice(&sid_bytes[..sid_len]);
+            let sid_off = u32::try_from(string_pool.len()).map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    ".bmem v3 string_pool offset exceeds u32::MAX (4 GiB)",
+                )
+            })?;
+            let sid_bytes = truncate_utf8_bytes(&t.session_id, u16::MAX as usize);
+            let sid_len = sid_bytes.len();
+            string_pool.extend_from_slice(sid_bytes);
 
-            let tid_bytes = t.turn_id.as_bytes();
-            let tid_len = tid_bytes.len().min(TURN_TID_LEN_MASK as usize);
-            string_pool.extend_from_slice(&tid_bytes[..tid_len]);
+            let tid_bytes = truncate_utf8_bytes(&t.turn_id, TURN_TID_LEN_MASK as usize);
+            let tid_len = tid_bytes.len();
+            string_pool.extend_from_slice(tid_bytes);
 
             let text_off = string_pool.len() as u64;
-            let txt_bytes = t.norm_text.as_bytes();
-            let text_len = u32::try_from(txt_bytes.len()).unwrap_or(u32::MAX);
-            string_pool.extend_from_slice(&txt_bytes[..text_len as usize]);
+            let text_len = u32::try_from(t.norm_text.len()).map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    ".bmem v3 turn text length exceeds u32::MAX (4 GiB)",
+                )
+            })?;
+            string_pool.extend_from_slice(t.norm_text.as_bytes());
 
             let (tok_off, tok_len) = if has_tokens {
                 let tv = &token_vecs[i];
@@ -2017,7 +2075,7 @@ impl MemoryIndex {
         }
         let total_stem_len_x100 = (self.total_stem_len * 100.0).round().max(0.0) as u64;
 
-        assemble_bmem_v3_file(
+        Ok(assemble_bmem_v3_file(
             self.turns.len() as u32,
             stems.len() as u32,
             next_sess_ord,
@@ -2033,12 +2091,12 @@ impl MemoryIndex {
                 &bloom,
                 &aux_sec,
             ],
-        )
+        ))
     }
 
     /// Atomically save this `MemoryIndex` to a `.bmem` v3 file on disk.
     pub fn save_to_path(&self, path: &std::path::Path) -> std::io::Result<usize> {
-        let bytes = self.to_bytes();
+        let bytes = self.try_to_bytes()?;
         crate::bpack::write_atomic_bytes(path, &bytes)?;
         Ok(bytes.len())
     }
@@ -2049,7 +2107,7 @@ impl MemoryIndex {
         path: &std::path::Path,
         tokenizer: &T,
     ) -> std::io::Result<usize> {
-        let bytes = self.to_bytes_with_tokenizer(tokenizer);
+        let bytes = self.try_to_bytes_with_tokenizer(tokenizer)?;
         crate::bpack::write_atomic_bytes(path, &bytes)?;
         Ok(bytes.len())
     }
@@ -2072,8 +2130,7 @@ impl MemoryIndex {
                 idx.add_turn(tokenizer, sid, tid, day, txt);
             }
             for (k, exps) in mapped.lexicon_entries() {
-                let refs: Vec<&str> = exps.iter().map(String::as_str).collect();
-                idx.add_alias(k, &refs);
+                idx.add_alias_stemmed(k, exps);
             }
             return Ok(idx);
         }
@@ -2158,9 +2215,9 @@ impl MemoryIndex {
             }
             let mut exps = Vec::with_capacity(n_exp.min(256));
             for _ in 0..n_exp {
-                exps.push(get_str(payload, &mut pos)?);
+                exps.push(get_str(payload, &mut pos)?.to_string());
             }
-            idx.add_alias(k, &exps);
+            idx.add_alias_stemmed(k, &exps);
         }
         Ok(idx)
     }
@@ -2390,7 +2447,14 @@ impl MappedMemoryPack {
     fn from_backing_v2(backing: crate::bpack::Backing) -> std::io::Result<Self> {
         let mut v2_turn_offsets = Vec::new();
         let mut v2_turn_stem_lens = Vec::new();
-        let (num_turns, num_stems, stem_dir_offset, total_stem_len) = {
+        let (
+            num_turns,
+            num_stems,
+            stem_dir_offset,
+            total_stem_len,
+            speaker_stems_cache,
+            lexicon_cache,
+        ) = {
             let bytes = backing.as_slice();
             if bytes.len() < BMEM_V2_HEADER_LEN || bytes[..8] != BMEM_V2_MAGIC {
                 return Err(std::io::Error::new(
@@ -2423,6 +2487,8 @@ impl MappedMemoryPack {
             v2_turn_offsets.reserve(n_hint);
             v2_turn_stem_lens.reserve(n_hint);
             let mut total_dl = 0.0f64;
+            let mut speaker_stems_set: std::collections::BTreeSet<String> =
+                std::collections::BTreeSet::new();
             let mut pos = BMEM_V2_HEADER_LEN;
             let n = usize::try_from(get_varint(bytes, &mut pos)?).map_err(|_| {
                 std::io::Error::new(std::io::ErrorKind::InvalidData, "turn count overflow in .bmem")
@@ -2451,7 +2517,10 @@ impl MappedMemoryPack {
                 let _ = get_str(bytes, &mut pos)?;
                 let _ = get_str(bytes, &mut pos)?;
                 let norm_text = get_str(bytes, &mut pos)?;
-                let (_, body) = split_speaker(norm_text);
+                let (speaker, body) = split_speaker(norm_text);
+                if let Some(ref sp) = speaker {
+                    speaker_stems_set.insert(light_stem(sp));
+                }
                 let dl = (content_stems(body).len() + 2).max(1) as f64;
                 v2_turn_stem_lens.push(dl);
                 total_dl += dl;
@@ -2464,7 +2533,78 @@ impl MappedMemoryPack {
                 }
                 pos += 1;
             }
-            (num_turns, num_stems, stem_dir_offset, total_dl)
+            let mut lexicon_cache: Vec<(String, Vec<String>)> = Vec::new();
+            if pos < stem_dir_offset {
+                let pre_dir = &bytes[..stem_dir_offset];
+                let n_stems_sec = usize::try_from(get_varint(pre_dir, &mut pos)?).map_err(|_| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "stem count overflow in .bmem",
+                    )
+                })?;
+                for _ in 0..n_stems_sec {
+                    let _stem = get_str(pre_dir, &mut pos)?;
+                    let count =
+                        usize::try_from(get_varint(pre_dir, &mut pos)?).map_err(|_| {
+                            std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "posting count overflow in .bmem",
+                            )
+                        })?;
+                    for _ in 0..count {
+                        let _delta = get_varint(pre_dir, &mut pos)?;
+                        let _tf = get_varint(pre_dir, &mut pos)?;
+                    }
+                }
+                if pos < stem_dir_offset {
+                    let n_aliases =
+                        usize::try_from(get_varint(pre_dir, &mut pos)?).map_err(|_| {
+                            std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "alias count overflow in .bmem",
+                            )
+                        })?;
+                    let remaining_aliases = stem_dir_offset.saturating_sub(pos);
+                    if n_aliases > remaining_aliases {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "truncated alias list in .bmem",
+                        ));
+                    }
+                    lexicon_cache.reserve(n_aliases.min(4096));
+                    for _ in 0..n_aliases {
+                        let k = get_str(pre_dir, &mut pos)?.to_string();
+                        let n_exp =
+                            usize::try_from(get_varint(pre_dir, &mut pos)?).map_err(|_| {
+                                std::io::Error::new(
+                                    std::io::ErrorKind::InvalidData,
+                                    "alias expansion count overflow in .bmem",
+                                )
+                            })?;
+                        let remaining = stem_dir_offset.saturating_sub(pos);
+                        if n_exp > remaining {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "truncated alias expansion list in .bmem",
+                            ));
+                        }
+                        let mut exps = Vec::with_capacity(n_exp.min(256));
+                        for _ in 0..n_exp {
+                            exps.push(get_str(pre_dir, &mut pos)?.to_string());
+                        }
+                        lexicon_cache.push((k, exps));
+                    }
+                }
+            }
+            let speaker_stems_cache: Vec<String> = speaker_stems_set.into_iter().collect();
+            (
+                num_turns,
+                num_stems,
+                stem_dir_offset,
+                total_dl,
+                speaker_stems_cache,
+                lexicon_cache,
+            )
         };
 
         Ok(Self {
@@ -2476,8 +2616,8 @@ impl MappedMemoryPack {
             num_sessions: num_turns,
             total_stem_len,
             sections: [(0, 0); BMEM_V3_NUM_SECTIONS],
-            speaker_stems_cache: Vec::new(),
-            lexicon_cache: Vec::new(),
+            speaker_stems_cache,
+            lexicon_cache,
             v2_stem_dir_offset: stem_dir_offset,
             v2_turn_offsets,
             v2_turn_stem_lens,
@@ -2935,36 +3075,35 @@ pub fn merge_bmem_shards<T: Tokenizer>(
     if shards.is_empty() {
         return Ok(MemoryIndex::new().to_bytes());
     }
-    // Fallback if any legacy v2 shard is included: upgrade cleanly via MemoryIndex if tokenizer is available.
+    // Fallback if any legacy v2 shard is included: upgrade cleanly to `.bmem` v3 via `MemoryIndex`,
+    // preserving all v2/v3 turns (with latest-wins deduplication) whether or not a tokenizer is provided.
     if shards.iter().any(|s| s.version() < 3) {
-        if let Some(tok) = tokenizer {
-            let mut combined = MemoryIndex::new();
-            let mut seen_turns: HashSet<(String, String)> = HashSet::new();
-            let mut staged: Vec<(Day, String, String, String)> = Vec::new();
-            for sh in shards.iter().rev() {
-                let mut local = Vec::new();
-                for ti in 0..sh.num_turns() {
-                    if let Some((day, sid, tid, txt)) = sh.turn_view(ti) {
-                        let key = (sid.to_string(), tid.to_string());
-                        if tid.is_empty() || seen_turns.insert(key) {
-                            local.push((day, sid.to_string(), tid.to_string(), txt.to_string()));
-                        }
+        let mut combined = MemoryIndex::new();
+        let mut seen_turns: HashSet<(String, String)> = HashSet::new();
+        let mut staged: Vec<(Day, String, String, String)> = Vec::new();
+        for sh in shards.iter().rev() {
+            for ti in (0..sh.num_turns()).rev() {
+                if let Some((day, sid, tid, txt)) = sh.turn_view(ti) {
+                    let key = (sid.to_string(), tid.to_string());
+                    if tid.is_empty() || seen_turns.insert(key) {
+                        staged.push((day, sid.to_string(), tid.to_string(), txt.to_string()));
                     }
                 }
-                staged.extend(local.into_iter().rev());
             }
-            staged.reverse();
-            for (day, sid, tid, txt) in staged {
-                combined.add_turn(tok, sid, tid, day, &txt);
-            }
-            for sh in shards {
-                for (k, exps) in sh.lexicon_entries() {
-                    let refs: Vec<&str> = exps.iter().map(String::as_str).collect();
-                    combined.add_alias(k, &refs);
-                }
-            }
-            return Ok(combined.to_bytes_with_tokenizer(tok));
         }
+        staged.reverse();
+        for (day, sid, tid, txt) in staged {
+            combined.add_turn_raw(sid, tid, day, &txt);
+        }
+        for sh in shards {
+            for (k, exps) in sh.lexicon_entries() {
+                combined.add_alias_stemmed(k, exps);
+            }
+        }
+        return match tokenizer {
+            Some(tok) => combined.try_to_bytes_with_tokenizer(tok),
+            None => combined.try_to_bytes(),
+        };
     }
 
     // Pure `.bmem` v3 binary merge: zero re-stemming, zero `normalize_text`, zero BPE re-tokenization!
@@ -2987,7 +3126,7 @@ pub fn merge_bmem_shards<T: Tokenizer>(
         .iter()
         .all(|s| s.num_turns() == 0 || s.has_preencoded_tokens());
     let emit_tokens = all_have_tokens || tokenizer.is_some();
-    let use_u24 = shards
+    let mut use_u24 = shards
         .iter()
         .all(|s| s.num_turns() == 0 || !s.has_preencoded_tokens() || s.is_u24_token_arena());
 
@@ -3033,38 +3172,168 @@ pub fn merge_bmem_shards<T: Tokenizer>(
                 });
 
             // Copy sid + tid bytes verbatim from src_pool
-            let new_sid_off = u32::try_from(string_pool.len()).unwrap_or(u32::MAX);
+            let new_sid_off = u32::try_from(string_pool.len()).map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    ".bmem v3 merged string_pool offset exceeds u32::MAX (4 GiB)",
+                )
+            })?;
             let sid_s = meta.sid_off as usize;
-            let sid_tid_end = sid_s + (meta.sid_len as usize) + meta.tid_len();
-            string_pool.extend_from_slice(&src_pool[sid_s..sid_tid_end]);
+            let sid_tid_end = sid_s
+                .checked_add(meta.sid_len as usize)
+                .and_then(|v| v.checked_add(meta.tid_len()))
+                .ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "overflow in .bmem v3 sid/tid bounds",
+                    )
+                })?;
+            let sid_tid_slice = src_pool.get(sid_s..sid_tid_end).ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "out-of-bounds .bmem v3 sid/tid slice",
+                )
+            })?;
+            string_pool.extend_from_slice(sid_tid_slice);
 
             // Copy norm_text bytes verbatim from src_pool
             let new_text_off = string_pool.len() as u64;
-            let txt_s = meta.text_off as usize;
-            let txt_e = txt_s + (meta.text_len as usize);
-            string_pool.extend_from_slice(&src_pool[txt_s..txt_e]);
+            let txt_s = usize::try_from(meta.text_off).map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "overflow in .bmem v3 text offset",
+                )
+            })?;
+            let txt_e = txt_s.checked_add(meta.text_len as usize).ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "overflow in .bmem v3 text bounds",
+                )
+            })?;
+            let txt_slice = src_pool.get(txt_s..txt_e).ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "out-of-bounds .bmem v3 text slice",
+                )
+            })?;
+            string_pool.extend_from_slice(txt_slice);
 
-            // Copy u24 / u32 BPE token slice verbatim without re-tokenizing!
+            // Copy (or widen u24 -> u32) BPE token slice with bounds verification without panicking!
             let (new_tok_off, new_tok_len) = if emit_tokens {
                 if use_u24 && sh_has_u24 {
                     let cnt = meta.tok_len as usize;
-                    let bs = (meta.tok_off as usize) * 3;
-                    let be = bs + cnt * 3;
-                    token_arena.extend_from_slice(&src_arena[bs..be]);
+                    let bs = usize::try_from(meta.tok_off)
+                        .ok()
+                        .and_then(|o| o.checked_mul(3))
+                        .ok_or_else(|| {
+                            std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "overflow in .bmem v3 u24 token offset",
+                            )
+                        })?;
+                    let byte_len = cnt.checked_mul(3).ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "overflow in .bmem v3 u24 token length",
+                        )
+                    })?;
+                    let be = bs.checked_add(byte_len).ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "overflow in .bmem v3 u24 token bounds",
+                        )
+                    })?;
+                    let tok_slice = src_arena.get(bs..be).ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "out-of-bounds .bmem v3 u24 token slice",
+                        )
+                    })?;
+                    token_arena.extend_from_slice(tok_slice);
                     let off = cur_tok_off;
                     cur_tok_off += cnt as u64;
                     (off, meta.tok_len)
                 } else if !use_u24 && sh_has_u32 {
                     let cnt = meta.tok_len as usize;
-                    let bs = (meta.tok_off as usize) * 4;
-                    let be = bs + cnt * 4;
-                    token_arena.extend_from_slice(&src_arena[bs..be]);
+                    let bs = usize::try_from(meta.tok_off)
+                        .ok()
+                        .and_then(|o| o.checked_mul(4))
+                        .ok_or_else(|| {
+                            std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "overflow in .bmem v3 u32 token offset",
+                            )
+                        })?;
+                    let byte_len = cnt.checked_mul(4).ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "overflow in .bmem v3 u32 token length",
+                        )
+                    })?;
+                    let be = bs.checked_add(byte_len).ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "overflow in .bmem v3 u32 token bounds",
+                        )
+                    })?;
+                    let tok_slice = src_arena.get(bs..be).ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "out-of-bounds .bmem v3 u32 token slice",
+                        )
+                    })?;
+                    token_arena.extend_from_slice(tok_slice);
+                    let off = cur_tok_off;
+                    cur_tok_off += cnt as u64;
+                    (off, meta.tok_len)
+                } else if !use_u24 && sh_has_u24 {
+                    let cnt = meta.tok_len as usize;
+                    let bs = usize::try_from(meta.tok_off)
+                        .ok()
+                        .and_then(|o| o.checked_mul(3))
+                        .ok_or_else(|| {
+                            std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "overflow in .bmem v3 u24 token offset",
+                            )
+                        })?;
+                    let byte_len = cnt.checked_mul(3).ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "overflow in .bmem v3 u24 token length",
+                        )
+                    })?;
+                    let be = bs.checked_add(byte_len).ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "overflow in .bmem v3 u24 token bounds",
+                        )
+                    })?;
+                    let tok_slice = src_arena.get(bs..be).ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "out-of-bounds .bmem v3 u24 token slice",
+                        )
+                    })?;
+                    token_arena.reserve(cnt * 4);
+                    for chunk in tok_slice.chunks_exact(3) {
+                        token_arena.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 0]);
+                    }
                     let off = cur_tok_off;
                     cur_tok_off += cnt as u64;
                     (off, meta.tok_len)
                 } else if let Some(tok) = tokenizer {
                     let tv = sh.turn_tokens_or_encode(ti, tok);
                     let tlen = tv.len().min(u16::MAX as usize);
+                    if use_u24 && tv[..tlen].iter().any(|&t_id| t_id >= (1u32 << 24)) {
+                        // Dynamically widen already-emitted u24 arena entries to u32 without changing token-count offsets.
+                        let mut widened = Vec::with_capacity((token_arena.len() / 3) * 4);
+                        for chunk in token_arena.chunks_exact(3) {
+                            widened.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 0]);
+                        }
+                        token_arena = widened;
+                        use_u24 = false;
+                    }
                     let off = cur_tok_off;
                     if use_u24 {
                         for &t_id in &tv[..tlen] {
@@ -4316,6 +4585,344 @@ mod tests {
     }
 
     #[test]
+    fn memory_index_from_bytes_preserves_stemmed_and_cjk_lexicon_without_double_stemming() {
+        let tok = O200kTokenizer::new();
+        let mut idx = MemoryIndex::new();
+        idx.add_turn(&tok, "s1", "t1", 19_800, "Alice: I visited the college campus in Kyoto.");
+        idx.add_alias("university", &["college", "大学"]);
+        idx.add_alias("大学のキャンパス", &["university"]);
+
+        let expected_lex = idx.lexicon_clone();
+        assert!(expected_lex.contains_key("univers"));
+
+        // Roundtrip twice through `.bmem` v3 and ensure zero double-stemming or CJK key drift.
+        let bytes1 = idx.try_to_bytes_with_tokenizer(&tok).unwrap();
+        let restored1 = MemoryIndex::from_bytes(&bytes1, &tok).unwrap();
+        assert_eq!(restored1.lexicon_clone(), expected_lex);
+
+        let bytes2 = restored1.try_to_bytes_with_tokenizer(&tok).unwrap();
+        let restored2 = MemoryIndex::from_bytes(&bytes2, &tok).unwrap();
+        assert_eq!(restored2.lexicon_clone(), expected_lex);
+        assert!(restored2.lexicon_clone().contains_key("univers"));
+        assert!(!restored2.lexicon_clone().contains_key("univ"));
+    }
+
+    #[test]
+    fn encode_bmem_v3_truncates_overlong_multibyte_utf8_on_char_boundary() {
+        let tok = O200kTokenizer::new();
+        let mut idx = MemoryIndex::new();
+        // Both exceed their byte caps with a 3-byte UTF-8 char straddling the raw byte limit.
+        let long_sid = format!("a{}", "あ".repeat(22_000));
+        let long_tid = format!("a{}", "あ".repeat(1_400));
+        assert!(long_sid.len() > u16::MAX as usize);
+        assert!(long_tid.len() > TURN_TID_LEN_MASK as usize);
+        assert!(!long_sid.is_char_boundary(u16::MAX as usize));
+        assert!(!long_tid.is_char_boundary(TURN_TID_LEN_MASK as usize));
+
+        idx.add_turn(&tok, long_sid, long_tid, 19_800, "Alice: multibyte boundary test");
+        let bytes = idx.try_to_bytes().unwrap();
+        let mapped = MappedMemoryPack::from_bytes(bytes).unwrap();
+        assert!(mapped.verify_integrity());
+
+        let (_, sid, tid, txt) = mapped.turn_view(0).expect("truncated sid/tid must remain valid UTF-8");
+        assert!(sid.len() <= u16::MAX as usize);
+        assert!(tid.len() <= TURN_TID_LEN_MASK as usize);
+        assert!(sid.starts_with("aあ"));
+        assert!(tid.starts_with("aあ"));
+        assert!(txt.contains("multibyte boundary test"));
+    }
+
+    struct HighIdTokenizer;
+    impl Tokenizer for HighIdTokenizer {
+        fn id(&self) -> &str {
+            "test-high-u32"
+        }
+        fn encode_fact(&self, text: &str) -> crate::fact::TokenBlock {
+            crate::fact::TokenBlock { tokens: self.encode_text(text) }
+        }
+        fn encode_text(&self, text: &str) -> Vec<TokenId> {
+            vec![0x01_02_03_04, 0x02_00_00_00 + (text.len() as u32)]
+        }
+        fn decode(&self, _tokens: &[TokenId]) -> String {
+            String::new()
+        }
+        fn delimiter(&self) -> TokenId {
+            0x01_FF_FF_FF
+        }
+    }
+
+    #[test]
+    fn merge_bmem_shards_widens_u24_to_u32_and_rejects_corrupt_token_arena() {
+        let o200k = O200kTokenizer::new();
+        let high_tok = HighIdTokenizer;
+
+        // Shard 1: u24 pre-encoded tokens
+        let mut idx_u24 = MemoryIndex::new();
+        idx_u24.add_turn(&o200k, "s1", "t_u24", 19_800, "Alice: espresso grinder");
+        let sh_u24 = MappedMemoryPack::from_bytes(idx_u24.to_bytes_with_tokenizer(&o200k)).unwrap();
+        assert!(sh_u24.has_preencoded_tokens() && sh_u24.is_u24_token_arena());
+        let expected_u24_tokens = sh_u24.turn_tokens_or_encode(0, &o200k);
+        assert!(!expected_u24_tokens.is_empty());
+
+        // Shard 2: u32 pre-encoded tokens (IDs >= 1<<24)
+        let mut idx_u32 = MemoryIndex::new();
+        idx_u32.add_turn(&high_tok, "s2", "t_u32", 19_801, "Bob: telescope mirror");
+        let sh_u32 = MappedMemoryPack::from_bytes(idx_u32.to_bytes_with_tokenizer(&high_tok)).unwrap();
+        assert!(sh_u32.has_preencoded_tokens() && !sh_u32.is_u24_token_arena());
+        let expected_u32_tokens = sh_u32.turn_tokens_or_encode(0, &high_tok);
+        assert!(expected_u32_tokens.iter().all(|&id| id >= (1u32 << 24)));
+
+        // A) Mixed u24 + u32 with tokenizer: None widens u24 -> u32 without dropping tokens.
+        let merged_mixed =
+            merge_bmem_shards::<O200kTokenizer>(&[&sh_u24, &sh_u32], None).unwrap();
+        let merged_mixed_pack = MappedMemoryPack::from_bytes(merged_mixed).unwrap();
+        assert!(merged_mixed_pack.has_preencoded_tokens());
+        assert!(!merged_mixed_pack.is_u24_token_arena());
+        assert_eq!(merged_mixed_pack.num_turns(), 2);
+        // Pass HighIdTokenizer so any accidental fallback re-encode would mismatch expected_u24_tokens.
+        assert_eq!(merged_mixed_pack.turn_tokens_or_encode(0, &high_tok), expected_u24_tokens);
+        assert_eq!(merged_mixed_pack.turn_tokens_or_encode(1, &o200k), expected_u32_tokens);
+
+        // B) u24 shard + tokenless shard re-encoded with HighIdTokenizer widens dynamically without truncating high bits.
+        let mut idx_no_tok = MemoryIndex::new();
+        idx_no_tok.add_turn(&o200k, "s3", "t_reenc", 19_802, "Carol: pottery wheel");
+        let sh_no_tok = MappedMemoryPack::from_bytes(idx_no_tok.to_bytes()).unwrap();
+        assert!(!sh_no_tok.has_preencoded_tokens());
+
+        let merged_reenc = merge_bmem_shards(&[&sh_u24, &sh_no_tok], Some(&high_tok)).unwrap();
+        let merged_reenc_pack = MappedMemoryPack::from_bytes(merged_reenc).unwrap();
+        assert!(merged_reenc_pack.has_preencoded_tokens());
+        assert!(!merged_reenc_pack.is_u24_token_arena());
+        assert_eq!(merged_reenc_pack.turn_tokens_or_encode(0, &high_tok), expected_u24_tokens);
+        let reenc_tokens = merged_reenc_pack.turn_tokens_or_encode(1, &o200k);
+        assert_eq!(reenc_tokens[0], 0x01_02_03_04);
+        assert!(reenc_tokens[1] >= 0x02_00_00_00);
+
+        // C) Corrupt TurnMetaV3 tok_len exceeding SEC_MEM_TOKEN_ARENA returns Err(InvalidData) instead of panicking.
+        let mut corrupt_bytes = idx_u24.to_bytes_with_tokenizer(&o200k);
+        let meta_off = u64::from_le_bytes(
+            corrupt_bytes[BMEM_V3_HEADER_LEN..BMEM_V3_HEADER_LEN + 8]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        // tok_packed is at byte offset 28..36 inside TurnMetaV3; tok_len is in its top 16 bits (34..36).
+        corrupt_bytes[meta_off + 34..meta_off + 36].copy_from_slice(&u16::MAX.to_le_bytes());
+        let new_hdr_crc = compute_bmem_v3_header_crc(&corrupt_bytes);
+        corrupt_bytes[48..56].copy_from_slice(&new_hdr_crc.to_le_bytes());
+        let corrupt_shard = MappedMemoryPack::from_bytes(corrupt_bytes).unwrap();
+        let err = merge_bmem_shards::<O200kTokenizer>(&[&corrupt_shard], None)
+            .expect_err("corrupt token arena slice must return Err instead of panicking");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    fn build_legacy_bmem_v2(
+        turns: &[(Day, &str, &str, &str)],
+        aliases: &[(&str, &[&str])],
+    ) -> Vec<u8> {
+        let mut payload = Vec::new();
+        put_varint(&mut payload, turns.len() as u64);
+        for (pos_in_session, &(day, sid, tid, text)) in turns.iter().enumerate() {
+            payload.extend_from_slice(&day.to_le_bytes());
+            put_str(&mut payload, sid);
+            put_str(&mut payload, tid);
+            put_str(&mut payload, text);
+            put_varint(&mut payload, pos_in_session as u64);
+            payload.push(0);
+        }
+
+        let mut postings: std::collections::BTreeMap<String, Vec<(u64, u64)>> =
+            std::collections::BTreeMap::new();
+        for (ti, &(_, _, _, text)) in turns.iter().enumerate() {
+            let (_, body) = split_speaker(text);
+            let mut tf_map: HashMap<String, u64> = HashMap::new();
+            for st in content_stems(body) {
+                *tf_map.entry(st).or_insert(0) += 1;
+            }
+            for (st, tf) in tf_map {
+                postings.entry(st).or_default().push((ti as u64, tf));
+            }
+        }
+
+        let post_off = payload.len() as u64;
+        put_varint(&mut payload, postings.len() as u64);
+        let mut stem_offs = Vec::with_capacity(postings.len());
+        for (stem, docs) in &postings {
+            stem_offs.push(payload.len() as u64);
+            put_str(&mut payload, stem);
+            put_varint(&mut payload, docs.len() as u64);
+            let mut prev = 0u64;
+            for &(doc_id, tf) in docs {
+                put_varint(&mut payload, doc_id - prev);
+                put_varint(&mut payload, tf);
+                prev = doc_id;
+            }
+        }
+
+        put_varint(&mut payload, aliases.len() as u64);
+        for &(k, exps) in aliases {
+            put_str(&mut payload, k);
+            put_varint(&mut payload, exps.len() as u64);
+            for &e in exps {
+                put_str(&mut payload, e);
+            }
+        }
+
+        let stem_dir_off = payload.len() as u64;
+        for off in &stem_offs {
+            payload.extend_from_slice(&off.to_le_bytes());
+        }
+
+        let crc = bmem_fnv1a(&payload);
+        let mut out = Vec::with_capacity(BMEM_V2_HEADER_LEN + payload.len());
+        out.extend_from_slice(&BMEM_V2_MAGIC);
+        out.extend_from_slice(&(turns.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(postings.len() as u32).to_le_bytes());
+        out.extend_from_slice(&post_off.to_le_bytes());
+        out.extend_from_slice(&stem_dir_off.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&payload);
+        out
+    }
+
+    #[test]
+    fn bmem_v2_from_backing_restores_speaker_stems_and_lexicon() {
+        let v2_bytes = build_legacy_bmem_v2(
+            &[
+                (19_700, "s1", "t1", "Alice: vintage espresso grinder"),
+                (19_701, "s1", "t2", "Bob: repaired the road bicycle"),
+                (19_702, "s1", "t3", "Alice: brewed a second cup"),
+            ],
+            &[("bike", &["bicycle"]), ("coffee", &["espresso"])],
+        );
+        let mapped = MappedMemoryPack::from_bytes(v2_bytes).unwrap();
+        assert_eq!(mapped.version(), 2);
+        assert_eq!(mapped.num_turns(), 3);
+        assert_eq!(
+            mapped.speaker_stems(),
+            &[light_stem("alice"), light_stem("bob")]
+        );
+        assert_eq!(
+            mapped.lexicon_entries(),
+            &[
+                ("bike".to_string(), vec!["bicycle".to_string()]),
+                ("coffee".to_string(), vec!["espresso".to_string()]),
+            ]
+        );
+    }
+
+    #[test]
+    fn merge_bmem_shards_v2_with_none_tokenizer_preserves_turns_dedup_and_lexicon() {
+        let tok = O200kTokenizer::new();
+        let mut old_v3_idx = MemoryIndex::new();
+        old_v3_idx.add_turn(&tok, "s1", "shared_t1", 19_690, "Alice: old v3 version");
+        old_v3_idx.add_turn(&tok, "s1", "v3_only", 19_691, "Carol: unique v3 nebula note");
+        let old_v3 = MappedMemoryPack::from_bytes(old_v3_idx.to_bytes_with_tokenizer(&tok)).unwrap();
+
+        let v2_bytes = build_legacy_bmem_v2(
+            &[
+                (19_700, "s1", "shared_t1", "Alice: superseded v2 draft"),
+                (19_701, "s1", "shared_t1", "Alice: latest v2 espresso update"),
+                (19_702, "s2", "v2_only", "Bob: ceramic kiln temperature"),
+            ],
+            &[("java", &["espresso"])],
+        );
+        let new_v2 = MappedMemoryPack::from_bytes(v2_bytes).unwrap();
+
+        // Merging v3 + v2 with tokenizer: None must NOT drop v2 turns and must apply latest-wins dedup.
+        let merged_none =
+            merge_bmem_shards::<O200kTokenizer>(&[&old_v3, &new_v2], None).unwrap();
+        let merged_pack = MappedMemoryPack::from_bytes(merged_none).unwrap();
+        assert_eq!(merged_pack.version(), BMEM_VERSION);
+        assert!(merged_pack.verify_integrity());
+        assert_eq!(merged_pack.num_turns(), 3);
+
+        let turns: Vec<(String, String, String)> = (0..merged_pack.num_turns())
+            .map(|i| {
+                let (_, sid, tid, txt) = merged_pack.turn_view(i).unwrap();
+                (sid.to_string(), tid.to_string(), txt.to_string())
+            })
+            .collect();
+        assert_eq!(turns[0].1, "v3_only");
+        assert!(turns[0].2.contains("nebula"));
+        assert_eq!(turns[1].1, "shared_t1");
+        assert!(turns[1].2.contains("latest v2 espresso update"));
+        assert_eq!(turns[2].1, "v2_only");
+        assert!(turns[2].2.contains("ceramic kiln"));
+
+        assert!(merged_pack.speaker_stems().contains(&light_stem("alice")));
+        assert!(merged_pack.speaker_stems().contains(&light_stem("bob")));
+        assert!(merged_pack.speaker_stems().contains(&light_stem("carol")));
+        assert!(merged_pack
+            .lexicon_entries()
+            .iter()
+            .any(|(k, exps)| k == &light_stem("java") && exps.contains(&light_stem("espresso"))));
+        assert!(!merged_pack.search_bm25("espresso", 2).is_empty());
+
+        // Merging v2 with tokenizer: Some(&tok) also applies latest-wins within-shard dedup and preserves lexicon.
+        let merged_tok = merge_bmem_shards(&[&old_v3, &new_v2], Some(&tok)).unwrap();
+        let merged_tok_pack = MappedMemoryPack::from_bytes(merged_tok).unwrap();
+        assert_eq!(merged_tok_pack.version(), BMEM_VERSION);
+        assert!(merged_tok_pack.has_preencoded_tokens());
+        assert_eq!(merged_tok_pack.num_turns(), 3);
+        let (_, _, tid1, txt1) = merged_tok_pack.turn_view(1).unwrap();
+        assert_eq!(tid1, "shared_t1");
+        assert!(txt1.contains("latest v2 espresso update"));
+    }
+
+    #[test]
+    fn merge_bmem_shards_v2_fallback_does_not_double_stem_lexicon() {
+        // "national" stems once to "nation", which would double-stem to "na" if re-stemmed.
+        let tok = O200kTokenizer::new();
+        let once_key = light_stem("national");
+        let once_exp = light_stem("functional");
+        assert_ne!(
+            once_key,
+            light_stem(&once_key),
+            "test precondition: key must be non-idempotent under light_stem"
+        );
+        assert_ne!(
+            once_exp,
+            light_stem(&once_exp),
+            "test precondition: expansion must be non-idempotent under light_stem"
+        );
+
+        let mut v3_idx = MemoryIndex::new();
+        v3_idx.add_turn(&tok, "s1", "t1", 19_700, "Alice: policy briefing");
+        v3_idx.add_alias("national", &["functional"]);
+        let v3_pack = MappedMemoryPack::from_bytes(v3_idx.to_bytes_with_tokenizer(&tok)).unwrap();
+
+        let v2_bytes = build_legacy_bmem_v2(
+            &[(19_701, "s2", "t2", "Bob: field report")],
+            &[(once_key.as_str(), &[once_exp.as_str()])],
+        );
+        let v2_pack = MappedMemoryPack::from_bytes(v2_bytes).unwrap();
+
+        let merged = merge_bmem_shards::<O200kTokenizer>(&[&v3_pack, &v2_pack], None).unwrap();
+        let merged_pack = MappedMemoryPack::from_bytes(merged.clone()).unwrap();
+        assert!(
+            merged_pack
+                .lexicon_entries()
+                .iter()
+                .any(|(k, exps)| k == &once_key && exps.contains(&once_exp)),
+            "expected pre-stemmed lexicon entry ({once_key} -> {once_exp}), got {:?}",
+            merged_pack.lexicon_entries()
+        );
+
+        // Reloading via MemoryIndex::from_bytes must also preserve exact stems without double-stemming.
+        let reloaded = MemoryIndex::from_bytes(&merged, &tok).unwrap();
+        let reloaded_pack = MappedMemoryPack::from_bytes(reloaded.to_bytes()).unwrap();
+        assert!(
+            reloaded_pack
+                .lexicon_entries()
+                .iter()
+                .any(|(k, exps)| k == &once_key && exps.contains(&once_exp)),
+            "expected reloaded lexicon entry ({once_key} -> {once_exp}), got {:?}",
+            reloaded_pack.lexicon_entries()
+        );
+    }
+
+
+    #[test]
     fn japanese_and_multiword_english_speakers_match_queries() {
         // Issue #67: 3+ char Japanese speakers and 2-word English speakers must be
         // indexed in content_stems units and matched as target speakers.
@@ -4519,4 +5126,3 @@ mod tests {
         assert!(score_of("s2_t1").is_none(), "other session must not resonate");
     }
 }
-
