@@ -40,7 +40,8 @@ cargo install babelea   # CLI / MCPサーバー
 cargo add babelea       # Rustライブラリ
 ```
 
-Rust1.85以降。インストールはソースビルドです。未リリースの最新 `main` 反映は`cargo install --git https://github.com/Babelea/Babelea`
+Rust1.85以降。インストールはソースビルドです。
+未リリースの最新 `main` 反映は`cargo install --git https://github.com/Babelea/Babelea`
 
 ## 使い方
 
