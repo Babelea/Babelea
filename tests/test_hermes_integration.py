@@ -399,7 +399,7 @@ class HermesIssue83RegressionTests(unittest.TestCase):
             exe = home / "babelea" / "bin" / "babelea.exe"
             exe.parent.mkdir(parents=True, exist_ok=True)
             exe.write_bytes(b"MZ")
-            with mock.patch.object(hermes, "_is_windows", return_value=True):
+            with mock.patch.dict(os.environ, {"BABELEA_BIN": ""}, clear=False), mock.patch.object(hermes, "_is_windows", return_value=True):
                 found = resolve_babelea_binary(None, home)
                 self.assertEqual(found, str(exe))
 
