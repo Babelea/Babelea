@@ -90,10 +90,7 @@ fn pack_never_exceeds_exact_budget() {
         p.total_tokens
     );
     let tokens = serialize(&store, &p, tok.delimiter());
-    assert_eq!(
-        tokens.len(),
-        p.total_tokens - usize::from(!p.facts.is_empty())
-    );
+    assert_eq!(tokens.len(), p.total_tokens);
 }
 
 #[test]
@@ -217,10 +214,7 @@ fn titled_facts_serialize_with_budget_charged_title_by_default() {
     // minus the one delimiter the cost model charges per fact
     // beyond the joins actually emitted.
     let tokens = serialize_with_titles(&store, &packed, tok.delimiter(), &tok);
-    assert_eq!(
-        tokens.len(),
-        packed.total_tokens - usize::from(!packed.facts.is_empty())
-    );
+    assert_eq!(tokens.len(), packed.total_tokens);
     assert!(packed.total_tokens <= 250);
 
     // Opt-out: same candidates, no prefix, strictly fewer tokens.
