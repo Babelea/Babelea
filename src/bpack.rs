@@ -538,7 +538,8 @@ impl Backing {
                 if *len == 0 {
                     &[]
                 } else {
-                    // Safety: ptr was mapped for `len` bytes and stays valid until Drop.
+                    // Safety: ptr was mapped for `len` bytes (validated `1..=isize::MAX as usize`
+                    // in `validate_mmap_len`) and stays valid until Drop.
                     unsafe { std::slice::from_raw_parts(*ptr as *const u8, *len) }
                 }
             }
@@ -614,15 +615,8 @@ fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &[u8] {
     &s.as_bytes()[..end]
 }
 
-#[cfg(unix)]
-pub(crate) fn mmap_readonly(path: &Path) -> io::Result<Backing> {
-    use core::ffi::{c_int, c_void};
-    use std::os::unix::io::AsRawFd;
-    const PROT_READ: c_int = 1;
-    const MAP_PRIVATE: c_int = 2;
-
-    let file = File::open(path)?;
-    let raw_len = file.metadata()?.len();
+#[cfg(any(unix, test))]
+fn validate_mmap_len(raw_len: u64) -> io::Result<usize> {
     let len = usize::try_from(raw_len).map_err(|_| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -635,12 +629,32 @@ pub(crate) fn mmap_readonly(path: &Path) -> io::Result<Backing> {
             "empty .bpack file",
         ));
     }
+    if len > isize::MAX as usize {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            ".bpack file exceeds isize::MAX slice limit",
+        ));
+    }
+    Ok(len)
+}
 
-    // Use the exact target ABI `off_t` width for `mmap` (avoiding 32-bit Unix
-    // `mmap` vs `mmap64` stack ABI mismatches).
+#[cfg(unix)]
+pub(crate) fn mmap_readonly(path: &Path) -> io::Result<Backing> {
+    use core::ffi::{c_int, c_void};
+    use std::os::unix::io::AsRawFd;
+    const PROT_READ: c_int = 1;
+    const MAP_PRIVATE: c_int = 2;
+
+    let file = File::open(path)?;
+    let raw_len = file.metadata()?.len();
+    let len = validate_mmap_len(raw_len)?;
+
+    // Use the exact target ABI 64-bit `off_t` (`i64`) for `mmap`:
+    // - 32-bit Linux (non-musl, e.g. glibc) and 32-bit Android expose `mmap64(..., i64)`.
+    // - 64-bit Unix, 32-bit BSD/Darwin, and 32-bit musl all use 64-bit `off_t` (`i64`) in `mmap`.
     #[cfg(all(
         target_pointer_width = "32",
-        any(target_os = "linux", target_os = "android")
+        any(all(target_os = "linux", not(target_env = "musl")), target_os = "android")
     ))]
     let ptr: *mut u8 = {
         extern "C" {
@@ -665,34 +679,10 @@ pub(crate) fn mmap_readonly(path: &Path) -> io::Result<Backing> {
         }
     };
 
-    #[cfg(all(
+    #[cfg(not(all(
         target_pointer_width = "32",
-        not(any(target_os = "linux", target_os = "android"))
-    ))]
-    let ptr: *mut u8 = {
-        extern "C" {
-            fn mmap(
-                addr: *mut c_void,
-                length: usize,
-                prot: c_int,
-                flags: c_int,
-                fd: c_int,
-                offset: isize,
-            ) -> *mut c_void;
-        }
-        unsafe {
-            mmap(
-                std::ptr::null_mut(),
-                len,
-                PROT_READ,
-                MAP_PRIVATE,
-                file.as_raw_fd(),
-                0,
-            ) as *mut u8
-        }
-    };
-
-    #[cfg(not(target_pointer_width = "32"))]
+        any(all(target_os = "linux", not(target_env = "musl")), target_os = "android")
+    )))]
     let ptr: *mut u8 = {
         extern "C" {
             fn mmap(
@@ -5193,5 +5183,42 @@ mod u3_tests {
         bad_bmem[..8].copy_from_slice(b"BMEM\x00\x02\x00\x00");
         bad_bmem[24..32].copy_from_slice(&u64::MAX.to_le_bytes());
         assert!(crate::memory::MappedMemoryPack::from_bytes(bad_bmem).is_err());
+    }
+
+    #[test]
+    fn validate_mmap_len_enforces_nonzero_and_isize_max_bound() {
+        let empty = validate_mmap_len(0).unwrap_err();
+        assert_eq!(empty.kind(), io::ErrorKind::InvalidData);
+
+        assert_eq!(validate_mmap_len(1).unwrap(), 1);
+        assert_eq!(
+            validate_mmap_len(isize::MAX as u64).unwrap(),
+            isize::MAX as usize
+        );
+
+        let too_large = validate_mmap_len((isize::MAX as u64) + 1).unwrap_err();
+        assert_eq!(too_large.kind(), io::ErrorKind::InvalidData);
+
+        let max_u64 = validate_mmap_len(u64::MAX).unwrap_err();
+        assert_eq!(max_u64.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mmap_readonly_rejects_empty_and_maps_valid_file() {
+        let dir = std::env::temp_dir().join(format!("babelea_issue62_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+
+        let empty_path = dir.join("empty.bpack");
+        std::fs::write(&empty_path, b"").unwrap();
+        let err = mmap_readonly(&empty_path).err().expect("empty file must fail");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        let valid_path = dir.join("valid.bpack");
+        std::fs::write(&valid_path, b"BPACK-TEST").unwrap();
+        let backing = mmap_readonly(&valid_path).unwrap();
+        assert_eq!(backing.as_slice(), b"BPACK-TEST");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
