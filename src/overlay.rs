@@ -1565,12 +1565,30 @@ impl OverlayEngine {
         aliases: Vec<(String, String)>,
         supersede_base_fact_id: Option<FactId>,
     ) -> io::Result<Vec<FactId>> {
+        let raw = RawFact {
+            statement: text.to_string(),
+            source_span: (0, 0),
+            aliases,
+            title: title.map(str::to_string),
+        };
+        self.upsert_raw_fact_locked(tokenizer, raw, pack, supersede_base_fact_id)
+    }
+
+    fn upsert_raw_fact_locked<T: Tokenizer>(
+        &mut self,
+        tokenizer: &T,
+        raw: RawFact,
+        pack: &str,
+        supersede_base_fact_id: Option<FactId>,
+    ) -> io::Result<Vec<FactId>> {
         if let Some(old_id) = supersede_base_fact_id {
             self.tombstone_fact_locked(old_id)?;
         }
         let day = today_day();
-        let wal_aliases = aliases.clone();
-        let ids = self.upsert_fact_internal(tokenizer, text, pack, title, aliases, day);
+        let wal_text = raw.statement.clone();
+        let wal_title = raw.title.clone();
+        let wal_aliases = raw.aliases.clone();
+        let ids = self.upsert_raw_fact_internal(tokenizer, raw, pack, day);
         if let Some(pending) = self.pending_compaction.as_mut() {
             // Re-inserting an ID during background compaction (e.g. `refresh_file_facts`)
             // supersedes any earlier frozen snapshot or tombstone for that ID.
@@ -1584,11 +1602,11 @@ impl OverlayEngine {
                 ids: Vec::new(),
                 day,
                 pack: pack.to_string(),
-                title: title.map(str::to_string),
+                title: wal_title.clone(),
                 aliases: wal_aliases.clone(),
-                text: text.to_string(),
+                text: wal_text.clone(),
             };
-            append_wal_upsert(&wp, day, pack, title, text, &wal_aliases)?;
+            append_wal_upsert(&wp, day, pack, wal_title.as_deref(), &wal_text, &wal_aliases)?;
             if let Some(pending) = self.pending_compaction.as_mut() {
                 let h = fnv1a(&build_upsert_wal_frame(&wal_entry));
                 *pending.local_wal_frame_hashes.entry(h).or_insert(0) += 1;
@@ -1610,13 +1628,25 @@ impl OverlayEngine {
         aliases: Vec<(String, String)>,
         day: Day,
     ) -> Vec<FactId> {
-        let saved_aliases = aliases.clone();
         let raw = RawFact {
             statement: text.to_string(),
             source_span: (0, 0),
             aliases,
             title: title.map(str::to_string),
         };
+        self.upsert_raw_fact_internal(tokenizer, raw, pack, day)
+    }
+
+    fn upsert_raw_fact_internal<T: Tokenizer>(
+        &mut self,
+        tokenizer: &T,
+        raw: RawFact,
+        pack: &str,
+        day: Day,
+    ) -> Vec<FactId> {
+        let saved_title = raw.title.clone();
+        let saved_aliases = raw.aliases.clone();
+        let saved_text = raw.statement.clone();
         let ids = ingest_raw_facts(
             &mut self.delta_store,
             &mut self.delta_index,
@@ -1634,9 +1664,9 @@ impl OverlayEngine {
                 ids: ids.clone(),
                 day,
                 pack: pack.to_string(),
-                title: title.map(str::to_string),
+                title: saved_title,
                 aliases: saved_aliases,
-                text: text.to_string(),
+                text: saved_text,
             });
         }
         self.next_delta_salt = self.next_delta_salt.wrapping_add(1);
@@ -2108,6 +2138,27 @@ impl OverlayEngine {
         pack: &str,
         new_facts: &[String],
     ) -> io::Result<(usize, usize)> {
+        let raws: Vec<RawFact> = new_facts
+            .iter()
+            .map(|text| RawFact {
+                statement: text.clone(),
+                source_span: (0, 0),
+                aliases: Vec::new(),
+                title: Some(file_path.to_string()),
+            })
+            .collect();
+        self.refresh_file_raw_facts(tokenizer, file_path, pack, &raws)
+    }
+
+    /// File-level incremental AST/source refresh across all `.bpack` shards and live delta,
+    /// preserving each [`RawFact`]'s `aliases`, `title`, and `source_span` metadata.
+    pub fn refresh_file_raw_facts<T: Tokenizer>(
+        &mut self,
+        tokenizer: &T,
+        file_path: &str,
+        pack: &str,
+        new_facts: &[RawFact],
+    ) -> io::Result<(usize, usize)> {
         let _lock = StoreLockGuard::acquire(self.lock_anchor_path().as_deref())?;
         let _ = self.sync_external_changes_locked(tokenizer)?;
         let mut to_remove: Vec<FactId> = Vec::new();
@@ -2132,15 +2183,14 @@ impl OverlayEngine {
             }
         }
         let mut inserted = 0usize;
-        for text in new_facts {
-            let ids = self.upsert_fact_locked(
-                tokenizer,
-                text,
-                pack,
-                Some(file_path),
-                Vec::new(),
-                None,
-            )?;
+        for raw in new_facts {
+            let owned = RawFact {
+                statement: raw.statement.clone(),
+                source_span: raw.source_span,
+                aliases: raw.aliases.clone(),
+                title: raw.title.clone().or_else(|| Some(file_path.to_string())),
+            };
+            let ids = self.upsert_raw_fact_locked(tokenizer, owned, pack, None)?;
             inserted += ids.len();
         }
         Ok((removed, inserted))
@@ -3218,6 +3268,9 @@ impl OverlayEngine {
     /// `.bmem` v3 shard without rewriting large `L2` `.bmem` base shards, running logarithmic
     /// Size-Tiered Merge in binary space and removing all flushed turns from `.bwal`.
     pub fn flush_memory_shard<T: Tokenizer>(&mut self, tokenizer: &T) -> io::Result<OverlayStats> {
+        if self.pending_compaction.is_some() {
+            let _ = self.finish_compaction()?;
+        }
         let Some(anchor) = self.bpack_path.clone() else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -3372,6 +3425,9 @@ impl OverlayEngine {
     /// `.bpack` / `.bmem` v3 shards + `.bmanifest` without rewriting large `L2` base shards, shrinking
     /// `.bwal` to its 8-byte header.
     pub fn flush_delta_shard<T: Tokenizer>(&mut self, tokenizer: &T) -> io::Result<OverlayStats> {
+        if self.pending_compaction.is_some() {
+            let _ = self.finish_compaction()?;
+        }
         let Some(anchor) = self.bpack_path.clone() else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -3559,13 +3615,15 @@ impl OverlayEngine {
         let fanout = self.lsm_config.tier_merge_fanout.max(2);
         let ratio = self.lsm_config.size_tier_ratio.max(1);
         let max_shard_facts = self.lsm_config.max_shard_facts.max(1);
+        const MAX_TIER_MERGE_ITERS: usize = 256;
         let dir = anchor_parent_dir(anchor_path);
         let mut retired_files: Vec<PathBuf> = Vec::new();
 
-        loop {
+        for _ in 0..MAX_TIER_MERGE_ITERS {
             if self.shards.len() <= 1 {
                 break;
             }
+            let prev_shard_count = self.shards.len();
             let tail_level = self.shards.last().unwrap().level;
             let mut run_start = self.shards.len() - 1;
             while run_start > 1 && self.shards[run_start - 1].level == tail_level {
@@ -3663,7 +3721,14 @@ impl OverlayEngine {
                     }
                 }
             }
+            let new_shard_count = new_shards.len();
             self.shards.extend(new_shards);
+
+            if (promoted_level == tail_level && new_shard_count >= fanout)
+                || self.shards.len() >= prev_shard_count
+            {
+                break;
+            }
         }
 
         Ok(retired_files)
@@ -5825,6 +5890,318 @@ mod tests {
     }
 
     #[test]
+    fn tiered_merge_terminates_when_tail_level_saturates_at_u8_max() {
+        let tok = O200kTokenizer::new();
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_tier_sat_{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bp = make_temp_bpack(
+            &dir,
+            &[
+                "Base shard fact zero.",
+                "Base shard fact one.",
+                "Base shard fact two.",
+                "Base shard fact three.",
+                "Base shard fact four.",
+                "Base shard fact five.",
+                "Base shard fact six.",
+                "Base shard fact seven.",
+                "Base shard fact eight.",
+                "Base shard fact nine.",
+            ],
+        );
+
+        let mut eng = OverlayEngine::open(&bp, None).unwrap();
+        // Start with a high fanout so flushing 3 shards does not trigger a merge yet.
+        eng.set_lsm_config(LsmConfig {
+            tier_merge_fanout: 8,
+            size_tier_ratio: 1,
+            max_shard_facts: 2,
+        });
+
+        for i in 0..3usize {
+            eng.upsert_fact(
+                &tok,
+                &format!("Saturated shard {i} first fact."),
+                "sat",
+                None,
+                vec![],
+                None,
+            )
+            .unwrap();
+            eng.upsert_fact(
+                &tok,
+                &format!("Saturated shard {i} second fact."),
+                "sat",
+                None,
+                vec![],
+                None,
+            )
+            .unwrap();
+            eng.flush_delta_shard(&tok).unwrap();
+        }
+        assert_eq!(eng.shards.len(), 4);
+
+        // Force all trailing shards to saturated level u8::MAX (255), with
+        // combined_live (6) > max_shard_facts * (fanout - 1) (2 * 1 = 2).
+        for sh in &mut eng.shards[1..] {
+            sh.level = u8::MAX;
+        }
+        eng.set_lsm_config(LsmConfig {
+            tier_merge_fanout: 2,
+            size_tier_ratio: 1,
+            max_shard_facts: 2,
+        });
+
+        let shard_id_before = eng.next_shard_id;
+        let retired = eng
+            .maybe_merge_tiered_shards_locked(&tok, &bp, &BuildOptions::default())
+            .unwrap();
+        for f in retired {
+            let _ = std::fs::remove_file(f);
+        }
+
+        // Must terminate after a single pass without infinite loop or runaway shard creation.
+        assert_eq!(eng.shards.len(), 4);
+        assert!(eng.shards[1..].iter().all(|s| s.level == u8::MAX));
+        assert_eq!(eng.next_shard_id - shard_id_before, 3);
+        assert_eq!(eng.stats().base_live, 16);
+
+        let (hits, _) = eng.search(&tok, "Saturated shard 2 second fact", &[], None, 4);
+        assert!(!hits.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tiered_merge_terminates_when_partitioning_does_not_reduce_shard_count() {
+        let tok = O200kTokenizer::new();
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_tier_nonshrink_{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bp = make_temp_bpack(
+            &dir,
+            &[
+                "Anchor fact A.",
+                "Anchor fact B.",
+                "Anchor fact C.",
+                "Anchor fact D.",
+                "Anchor fact E.",
+                "Anchor fact F.",
+            ],
+        );
+
+        let mut eng = OverlayEngine::open(&bp, None).unwrap();
+        eng.set_lsm_config(LsmConfig {
+            tier_merge_fanout: 2,
+            size_tier_ratio: 1,
+            max_shard_facts: 1,
+        });
+
+        // Two flushes of 2 facts each trigger a merge of 2 L1 shards -> 4 L2 shards
+        // (shard count increases rather than decreases). Must break immediately after L2
+        // instead of cascading through L3..L255.
+        for i in 0..2usize {
+            eng.upsert_fact(
+                &tok,
+                &format!("Nonshrinking batch {i} item alpha."),
+                "ns",
+                None,
+                vec![],
+                None,
+            )
+            .unwrap();
+            eng.upsert_fact(
+                &tok,
+                &format!("Nonshrinking batch {i} item beta."),
+                "ns",
+                None,
+                vec![],
+                None,
+            )
+            .unwrap();
+            eng.flush_delta_shard(&tok).unwrap();
+        }
+
+        assert!(eng.shards[1..].iter().all(|s| s.level <= 2));
+        assert_eq!(eng.stats().base_live, 10);
+
+        let (hits, _) = eng.search(&tok, "Nonshrinking batch 1 item beta", &[], None, 4);
+        assert!(!hits.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+
+    #[test]
+    fn flush_memory_shard_waits_for_pending_compaction_without_data_loss() {
+        let tok = std::sync::Arc::new(O200kTokenizer::new());
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_issue55_mem_{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let base_path = dir.join("base.bpack");
+        let tomb_path = dir.join("base.btomb");
+        let wal_path = dir.join("base.bwal");
+
+        let mut st = Store::new();
+        let mut ix = Index::new();
+        crate::ingest::ingest(
+            &mut st,
+            &mut ix,
+            &crate::atomize::SentenceAtomizer,
+            tok.as_ref(),
+            "Base fact alpha.",
+            "base",
+            10,
+        );
+        write_bpack(&base_path, &st, &ix, tok.as_ref(), &BuildOptions::default()).unwrap();
+
+        let mut eng = OverlayEngine::open_with_wal(
+            &base_path,
+            Some(&tomb_path),
+            Some(&wal_path),
+            tok.as_ref(),
+        )
+        .unwrap();
+        eng.append_memory_turn(tok.as_ref(), "s1", "t1", 19810, "Bob: Keep the porcelain mug.")
+            .unwrap();
+        eng.upsert_fact(tok.as_ref(), "Delta fact beta.", "live", None, vec![], None)
+            .unwrap();
+
+        assert!(eng
+            .start_async_compaction(std::sync::Arc::clone(&tok), base_path.clone())
+            .unwrap());
+        assert!(eng.is_compacting());
+
+        // Write concurrent memory turn and fact while async compaction is in flight.
+        eng.append_memory_turn(
+            tok.as_ref(),
+            "s1",
+            "t2",
+            19811,
+            "Alice: Hide the emerald compass in the oak drawer.",
+        )
+        .unwrap();
+        eng.upsert_fact(tok.as_ref(), "Concurrent fact gamma.", "live", None, vec![], None)
+            .unwrap();
+
+        // Flushing memory shard during pending compaction must finish compaction first
+        // so WAL truncation + subsequent wait_compaction cannot lose concurrent data.
+        eng.flush_memory_shard(tok.as_ref()).unwrap();
+        assert!(!eng.is_compacting());
+        assert!(eng.wait_compaction().unwrap().is_none());
+        drop(eng);
+
+        let reopened = OverlayEngine::open_with_wal(
+            &base_path,
+            Some(&tomb_path),
+            Some(&wal_path),
+            tok.as_ref(),
+        )
+        .unwrap();
+        assert_eq!(reopened.stats().memory_turns, 2);
+        let mp1 = reopened.memory_pack(tok.as_ref(), "porcelain mug", None, &MemoryConfig::default());
+        assert!(mp1.hits.iter().any(|h| h.turn_id == "t1"), "pre-compaction turn t1 lost");
+        let mp2 = reopened.memory_pack(tok.as_ref(), "emerald compass", None, &MemoryConfig::default());
+        assert!(mp2.hits.iter().any(|h| h.turn_id == "t2"), "concurrent turn t2 lost");
+        let (hits, _) = reopened.search(tok.as_ref(), "Concurrent fact gamma", &[], None, 4);
+        assert!(!hits.is_empty(), "concurrent delta fact gamma lost");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flush_delta_shard_waits_for_pending_compaction_without_data_loss() {
+        let tok = std::sync::Arc::new(O200kTokenizer::new());
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_issue55_delta_{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let base_path = dir.join("base.bpack");
+        let tomb_path = dir.join("base.btomb");
+        let wal_path = dir.join("base.bwal");
+
+        let mut st = Store::new();
+        let mut ix = Index::new();
+        crate::ingest::ingest(
+            &mut st,
+            &mut ix,
+            &crate::atomize::SentenceAtomizer,
+            tok.as_ref(),
+            "Base fact alpha.",
+            "base",
+            10,
+        );
+        write_bpack(&base_path, &st, &ix, tok.as_ref(), &BuildOptions::default()).unwrap();
+
+        let mut eng = OverlayEngine::open_with_wal(
+            &base_path,
+            Some(&tomb_path),
+            Some(&wal_path),
+            tok.as_ref(),
+        )
+        .unwrap();
+        eng.append_memory_turn(tok.as_ref(), "s1", "t1", 19810, "Bob: Keep the porcelain mug.")
+            .unwrap();
+        eng.upsert_fact(tok.as_ref(), "Delta fact beta.", "live", None, vec![], None)
+            .unwrap();
+
+        assert!(eng
+            .start_async_compaction(std::sync::Arc::clone(&tok), base_path.clone())
+            .unwrap());
+        assert!(eng.is_compacting());
+
+        // Write concurrent fact and memory turn while async compaction is in flight.
+        eng.upsert_fact(
+            tok.as_ref(),
+            "Concurrent delta obsidian lantern.",
+            "live",
+            None,
+            vec![],
+            None,
+        )
+        .unwrap();
+        eng.append_memory_turn(
+            tok.as_ref(),
+            "s1",
+            "t2",
+            19811,
+            "Alice: Hide the emerald compass in the oak drawer.",
+        )
+        .unwrap();
+
+        // Flushing delta shard during pending compaction must finish compaction first.
+        eng.flush_delta_shard(tok.as_ref()).unwrap();
+        assert!(!eng.is_compacting());
+        assert!(eng.wait_compaction().unwrap().is_none());
+        drop(eng);
+
+        let reopened = OverlayEngine::open_with_wal(
+            &base_path,
+            Some(&tomb_path),
+            Some(&wal_path),
+            tok.as_ref(),
+        )
+        .unwrap();
+        let (hits_beta, _) = reopened.search(tok.as_ref(), "Delta fact beta", &[], None, 4);
+        assert!(!hits_beta.is_empty(), "pre-compaction fact beta lost");
+        let (hits_gamma, _) = reopened.search(tok.as_ref(), "obsidian lantern", &[], None, 4);
+        assert!(!hits_gamma.is_empty(), "concurrent fact obsidian lantern lost");
+        let mp2 = reopened.memory_pack(tok.as_ref(), "emerald compass", None, &MemoryConfig::default());
+        assert!(mp2.hits.iter().any(|h| h.turn_id == "t2"), "concurrent turn t2 lost");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+
+    #[test]
     fn tombstone_fact_reloads_shards_after_sibling_compaction_without_corrupting_btomb() {
         let tok = O200kTokenizer::new();
         let dir = std::env::temp_dir().join(format!(
@@ -6006,4 +6383,3 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
-

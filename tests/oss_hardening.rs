@@ -147,7 +147,7 @@ fn bpack_merge_isolates_facets_and_lsm_shadows_tombstones() {
     );
     write_bpack(&p1, &s1, &i1, &tok, &BuildOptions::default()).unwrap();
 
-    // Shard 2: pack "beta" has one new fact + a superseded copy of shard 1's first fact.
+    // Shard 2: pack "beta" has one new fact + a superseded copy of shard 1's first fact (same pack "alpha" -> same FactId).
     let mut s2 = Store::new();
     let mut i2 = Index::new();
     ingest(
@@ -155,7 +155,16 @@ fn bpack_merge_isolates_facets_and_lsm_shadows_tombstones() {
         &mut i2,
         &SentenceAtomizer,
         &tok,
-        "Alpha service runs on port 8081. Beta service runs on port 9090.",
+        "Alpha service runs on port 8081.",
+        "alpha",
+        20_001,
+    );
+    ingest(
+        &mut s2,
+        &mut i2,
+        &SentenceAtomizer,
+        &tok,
+        "Beta service runs on port 9090.",
         "beta",
         20_001,
     );
@@ -1054,4 +1063,93 @@ fn issue_45_eval_smoke_passes_and_blocks_regressions() {
     let _ = std::fs::remove_file(&bp);
     let _ = std::fs::remove_file(&cases_ok);
     let _ = std::fs::remove_file(&cases_fail);
+}
+
+#[test]
+fn issue_75_pipe_and_mcp_unknown_facet_fail_closed() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let tok = O200kTokenizer::new();
+    let mut store = Store::new();
+    let mut index = Index::new();
+    ingest(
+        &mut store,
+        &mut index,
+        &SentenceAtomizer,
+        &tok,
+        "Tenant alpha secret token is ALPHA-SECRET-75.",
+        "alpha",
+        20_100,
+    );
+    ingest(
+        &mut store,
+        &mut index,
+        &SentenceAtomizer,
+        &tok,
+        "Tenant beta secret token is BETA-SECRET-75.",
+        "beta",
+        20_100,
+    );
+
+    let bp = std::env::temp_dir().join(format!("babelea_issue75_{}.bpack", std::process::id()));
+    write_bpack(&bp, &store, &index, &tok, &BuildOptions::default()).unwrap();
+
+    // 1) CLI `babelea pipe`: unknown facet and non-string facet must return 0 hits (fail-closed),
+    //    while known facet returns only its own data and empty facet returns unfiltered hits.
+    let bin = env!("CARGO_BIN_EXE_babelea");
+    let mut child = Command::new(bin)
+        .args(["pipe", bp.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        writeln!(stdin, r#"{{"id":"known","query":"secret token","facet":"alpha"}}"#).unwrap();
+        writeln!(stdin, r#"{{"id":"unknown","query":"secret token","facet":"does-not-exist"}}"#).unwrap();
+        writeln!(stdin, r#"{{"id":"badtype","query":"secret token","facet":42}}"#).unwrap();
+        writeln!(stdin, r#"{{"id":"empty","query":"secret token","facet":""}}"#).unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "babelea pipe failed: stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 4, "expected 4 NDJSON responses, got stdout={stdout}");
+
+    assert!(lines[0].contains("ALPHA-SECRET-75") && !lines[0].contains("BETA-SECRET-75"), "known={}", lines[0]);
+    assert!(
+        !lines[1].contains("ALPHA-SECRET-75") && !lines[1].contains("BETA-SECRET-75") && lines[1].contains(r#""hits":0"#),
+        "unknown facet must fail-closed in pipe: {}",
+        lines[1]
+    );
+    assert!(
+        !lines[2].contains("ALPHA-SECRET-75") && !lines[2].contains("BETA-SECRET-75") && lines[2].contains(r#""hits":0"#),
+        "non-string facet must fail-closed in pipe: {}",
+        lines[2]
+    );
+    assert!(lines[3].contains("ALPHA-SECRET-75") && lines[3].contains("BETA-SECRET-75"), "empty={}", lines[3]);
+
+    // 2) MCP serve: unknown facet fails closed on query/reason/repack/hybrid_pack.
+    let mut eng = OverlayEngine::from_bpack(Bpack::open(&bp).unwrap());
+    for (tool, args_json) in [
+        ("babelea_query", r#"{"query":"secret token","facet":"ghost"}"#),
+        ("babelea_reason", r#"{"query":"secret token","facet":"ghost"}"#),
+        ("babelea_repack", r#"{"original_request":"secret token","facet":"ghost"}"#),
+        ("babelea_hybrid_pack", r#"{"query":"secret token","facet":"ghost"}"#),
+    ] {
+        let req = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"{tool}","arguments":{args_json}}}}}"#
+        );
+        let resp = babelea::serve::handle_rpc_line(&mut eng, &tok, &req).unwrap();
+        assert!(!resp.contains("ALPHA-SECRET-75"), "{tool} leaked alpha: {resp}");
+        assert!(!resp.contains("BETA-SECRET-75"), "{tool} leaked beta: {resp}");
+    }
+
+    let _ = std::fs::remove_file(&bp);
 }

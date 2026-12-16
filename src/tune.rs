@@ -53,6 +53,7 @@ fn json_as_f64(v: &crate::serve::JsonVal) -> Option<f64> {
         crate::serve::JsonVal::Str(s) => s.parse::<f64>().ok(),
         _ => None,
     }
+    .filter(|x| x.is_finite())
 }
 
 fn json_as_bool(v: &crate::serve::JsonVal) -> Option<bool> {
@@ -301,15 +302,15 @@ pub fn pack_bpack_with_profile<T: Tokenizer>(
     }
 
     let gated = conf.level == PackConfidence::Insufficient;
-    let raw_text = tokenizer.decode(&out_tokens);
-    let final_text = if gate_insufficient && gated {
-        INSUFFICIENT_EVIDENCE_SENTINEL.to_string()
+    let (final_tokens, final_text) = if gate_insufficient && gated {
+        (Vec::new(), INSUFFICIENT_EVIDENCE_SENTINEL.to_string())
     } else {
-        raw_text
+        let raw_text = tokenizer.decode(&out_tokens);
+        (out_tokens, raw_text)
     };
 
     TunedPackOutput {
-        tokens: out_tokens,
+        tokens: final_tokens,
         text: final_text,
         hit_count: hits.len(),
         confidence: conf,
@@ -857,5 +858,73 @@ mod tests {
         let rep_fed = run_bpack_benchmark(vec![f1, f2], &tok, &[], 12, 128, 16, None);
         assert_eq!(rep_fed.shards, 2);
         assert_eq!(rep_fed.queries_executed, 12);
+    }
+
+    #[test]
+    fn tuning_profile_rejects_nan_and_inf_and_gated_pack_clears_tokens() {
+        // Issue #81: NaN / inf strings must not bypass clamp() and disable U4 gates.
+        let raw = r#"{
+            "coverage_weight": "NaN",
+            "saturation_gamma": "inf",
+            "gain_length_exponent": "-inf",
+            "dedup_threshold": "NaN",
+            "u4_min_top_score": "NaN",
+            "u4_min_query_coverage": "infinity"
+        }"#;
+        let p = BpackTuningProfile::from_json_str(raw).unwrap();
+        let def = BpackTuningProfile::default();
+        assert_eq!(p.coverage_weight, def.coverage_weight);
+        assert_eq!(p.saturation_gamma, def.saturation_gamma);
+        assert_eq!(p.gain_length_exponent, def.gain_length_exponent);
+        assert_eq!(p.dedup_threshold, def.dedup_threshold);
+        assert_eq!(p.u4_min_top_score, def.u4_min_top_score);
+        assert_eq!(p.u4_min_query_coverage, def.u4_min_query_coverage);
+
+        // Issue #81: when gate_insufficient && gated, tokens must be cleared.
+        let tok = O200kTokenizer::new();
+        let mut store = Store::new();
+        let mut index = Index::new();
+        let stmt = "Production database runs in the Tokyo region on port 5432.";
+        ingest_raw_facts(
+            &mut store,
+            &mut index,
+            &tok,
+            &[RawFact {
+                statement: stmt.to_string(),
+                source_span: (0, stmt.len()),
+                aliases: Vec::new(),
+                title: None,
+            }],
+            "ops",
+            19800,
+        );
+        let bpack = Bpack::from_bytes(compile_to_bytes(
+            &store,
+            &index,
+            &tok,
+            &BuildOptions::default(),
+        ))
+        .unwrap();
+        let strict = BpackTuningProfile {
+            u4_min_top_score: 50.0,
+            ..BpackTuningProfile::default()
+        };
+        let out = pack_bpack_with_profile(
+            &bpack,
+            &tok,
+            "Tokyo region",
+            128,
+            None,
+            None,
+            None,
+            &strict,
+            true,
+        );
+        assert!(out.gated);
+        assert_eq!(out.text, INSUFFICIENT_EVIDENCE_SENTINEL);
+        assert!(
+            out.tokens.is_empty(),
+            "gated output must not leak rejected tokens"
+        );
     }
 }
