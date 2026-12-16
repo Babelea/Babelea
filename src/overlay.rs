@@ -2810,7 +2810,27 @@ impl OverlayEngine {
         }
 
         // 3) Zero-dictionary Cross-Script Katakana <-> ASCII Metaphone Bridge with Shard Bloom pruning.
-        let q_phon = crate::reasoning::extract_phonetic_tokens(query_text);
+        // Suppress phonetic fallback for query terms that already have exact lexical matches in top hits.
+        let raw_q_phon = crate::reasoning::extract_phonetic_tokens(query_text);
+        let q_phon = if !raw_q_phon.is_empty()
+            && !merged.is_empty()
+            && !crate::reasoning::phonetic_bridge_disabled()
+        {
+            let mut lex_top: Vec<&OverlayHit> = merged.values().collect();
+            lex_top.sort_by(|a, b| b.score.total_cmp(&a.score));
+            let lex_texts: Vec<String> = lex_top
+                .into_iter()
+                .take(top_k.max(8))
+                .map(|h| self.hit_text(tokenizer, h))
+                .collect();
+            crate::reasoning::filter_phonetic_tokens_for_lexical_matches(
+                query_text,
+                &raw_q_phon,
+                &lex_texts,
+            )
+        } else {
+            raw_q_phon
+        };
         if !q_phon.is_empty() && !crate::reasoning::phonetic_bridge_disabled() {
             if self.shards.iter().all(|s| s.bpack.has_phonetic_index()) {
                 for ph in search_multi_shard_phonetic_cross_script(
@@ -5807,8 +5827,14 @@ impl OverlayEngine {
                 let p_hits = if q_phons.is_empty() {
                     0
                 } else {
+                    let active_phons =
+                        crate::reasoning::filter_phonetic_tokens_for_lexical_matches(
+                            q,
+                            &q_phons,
+                            &[dec.to_string()],
+                        );
                     crate::reasoning::count_cross_script_phonetic_hits(
-                        &q_phons,
+                        &active_phons,
                         &crate::reasoning::extract_phonetic_tokens(dec),
                     )
                 };
@@ -7520,6 +7546,90 @@ mod tests {
             "weak single-word match must not fire waves"
         );
         assert!(weak_single.slots.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+
+    #[test]
+    fn issue_84_overlay_suppresses_phonetic_fallback_on_exact_lexical_match_and_dedups_delta() {
+        let tok = O200kTokenizer::new();
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_issue84_phon_{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bp = dir.join("base.bpack");
+
+        let mut store = Store::new();
+        let mut index = Index::new();
+        for stmt in [
+            "Stripe billing webhook verifies signatures before dispatch.",
+            "カメラのストラップを新しいものに交換しました。",
+            "EDINET提出書類の全角数字を正規化します。",
+            "アイデンティティ管理システムを更新しました。",
+        ] {
+            ingest_raw_facts(
+                &mut store,
+                &mut index,
+                &tok,
+                &[RawFact {
+                    statement: stmt.to_string(),
+                    source_span: (0, stmt.len()),
+                    aliases: Vec::new(),
+                    title: None,
+                }],
+                "docs",
+                20_100,
+            );
+        }
+        write_bpack(&bp, &store, &index, &tok, &BuildOptions::default()).unwrap();
+
+        let mut eng = OverlayEngine::open(&bp, None).unwrap();
+
+        // 1) Exact lexical match for "Stripe" must suppress cross-script phonetic fallback to "ストラップ".
+        let (hits_stripe, _) = eng.search(&tok, "Stripe billing webhook", &[], None, 10);
+        assert!(
+            hits_stripe
+                .iter()
+                .any(|h| eng.hit_text(&tok, h).contains("Stripe billing webhook")),
+            "exact English match must be returned"
+        );
+        assert!(
+            !hits_stripe
+                .iter()
+                .any(|h| eng.hit_text(&tok, h).contains("ストラップ")),
+            "phonetic fallback must be suppressed when Stripe has an exact lexical match"
+        );
+
+        // 2) Lowercase "edinet" must not phonetically drag in "アイデンティティ".
+        let (hits_edinet, _) = eng.search(&tok, "edinet 全角数字", &[], None, 10);
+        assert!(
+            !hits_edinet
+                .iter()
+                .any(|h| eng.hit_text(&tok, h).contains("アイデンティティ")),
+            "lowercase edinet must not match アイデンティティ"
+        );
+
+        // 3) L0 delta_store cross-script phonetic scoring must not double-count a single target skeleton.
+        eng.upsert_fact(&tok, "バックアップを毎晩実行します。", "ops", None, vec![], None)
+            .unwrap();
+        let (h_single, _) = eng.search(&tok, "backup", &[], None, 5);
+        let (h_multi, _) = eng.search(&tok, "backup backups", &[], None, 5);
+        let sc_single = h_single
+            .iter()
+            .find(|h| eng.hit_text(&tok, h).contains("バックアップ"))
+            .map(|h| h.score)
+            .unwrap();
+        let sc_multi = h_multi
+            .iter()
+            .find(|h| eng.hit_text(&tok, h).contains("バックアップ"))
+            .map(|h| h.score)
+            .unwrap();
+        assert!(
+            (sc_single - sc_multi).abs() < 1e-9,
+            "L0 delta phonetic hit must not double-count same target skeleton: single={sc_single} vs multi={sc_multi}"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

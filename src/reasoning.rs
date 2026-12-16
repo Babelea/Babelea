@@ -157,12 +157,67 @@ pub fn stigmergy_max_waves_cap() -> usize {
     5
 }
 
-/// Returns `true` for all-uppercase ASCII acronyms (e.g. `EDINET`, `API`, `VNC`, `SQL`)
-/// whose consonant-only skeletons collide heavily with unrelated Katakana loanwords
-/// (such as `EDINET` -> `dnt` colliding with `アイデンティティ` -> `dnt`).
+/// Returns `true` for ASCII acronyms / short technical abbreviations — both all-uppercase
+/// (e.g. `EDINET`, `API`, `VNC`, `SQL`) and lowercase/mixed-case (e.g. `edinet`, `api`, `sql`, `vnc`) —
+/// whose short consonant skeletons collide heavily with unrelated Katakana loanwords
+/// (such as `EDINET`/`edinet` -> `dnt` colliding with `アイデンティティ` -> `dnt`).
 #[inline]
 fn is_ascii_acronym(raw: &str) -> bool {
-    raw.len() >= 2 && raw.bytes().all(|b| b.is_ascii_uppercase())
+    if raw.len() < 2 {
+        return false;
+    }
+    if raw.bytes().all(|b| b.is_ascii_uppercase()) {
+        return true;
+    }
+    let low = raw.to_ascii_lowercase();
+    // Vowel-less short ASCII tokens (2..=5 chars, e.g. `sql`, `vnc`, `jwt`, `cpu`, `tls`, `http`, `https`, `grpc`).
+    if low.len() <= 5
+        && !low
+            .bytes()
+            .any(|b| matches!(b, b'a' | b'e' | b'i' | b'o' | b'u' | b'y'))
+    {
+        return true;
+    }
+    matches!(
+        low.as_str(),
+        "edinet"
+            | "api"
+            | "apis"
+            | "aws"
+            | "gcp"
+            | "iam"
+            | "sso"
+            | "ocr"
+            | "rag"
+            | "wal"
+            | "url"
+            | "uri"
+            | "uuid"
+            | "json"
+            | "yaml"
+            | "toml"
+            | "cors"
+            | "oidc"
+            | "saml"
+            | "oauth"
+            | "cidr"
+            | "abac"
+            | "crud"
+            | "rest"
+            | "ascii"
+            | "utf"
+            | "iso"
+            | "eof"
+            | "ram"
+            | "rom"
+            | "ide"
+            | "gui"
+            | "tui"
+            | "abi"
+            | "ffi"
+            | "jit"
+            | "aot"
+    )
 }
 
 /// Extracts phonological consonant skeletons from both Katakana runs (`>= 2` chars) and
@@ -263,21 +318,108 @@ pub fn extract_phonetic_tokens(text: &str) -> Vec<PhoneticToken> {
     out
 }
 
-/// Counts strictly cross-script (`Katakana <-> ASCII`) phonological matches between query tokens and candidate tokens.
+/// Counts strictly cross-script (`Katakana <-> ASCII`) phonological matches between query tokens
+/// and candidate tokens, deduplicated per target `(is_katakana, skeleton)` so multiple overlapping
+/// query tokens cannot double-count the same candidate skeleton.
 pub fn count_cross_script_phonetic_hits(
     q_phon: &[PhoneticToken],
     s_phon: &[PhoneticToken],
 ) -> usize {
-    let mut hits = 0usize;
-    for qt in q_phon {
-        if s_phon.iter().any(|st| {
-            st.is_katakana != qt.is_katakana
+    let mut seen_targets: HashSet<(bool, &str)> = HashSet::new();
+    for st in s_phon {
+        if seen_targets.contains(&(st.is_katakana, st.skeleton.as_str())) {
+            continue;
+        }
+        if q_phon.iter().any(|qt| {
+            qt.is_katakana != st.is_katakana
                 && phonetic_skeletons_match(&qt.skeleton, &st.skeleton)
         }) {
-            hits += 1;
+            seen_targets.insert((st.is_katakana, st.skeleton.as_str()));
         }
     }
-    hits
+    seen_targets.len()
+}
+
+/// Filters out query [`PhoneticToken`]s whose source surface in `query_text` already has an exact
+/// lexical match in `lexical_texts`, suppressing unnecessary cross-script phonetic fallback/boost
+/// when exact lexical evidence is already present.
+pub fn filter_phonetic_tokens_for_lexical_matches(
+    query_text: &str,
+    q_phon: &[PhoneticToken],
+    lexical_texts: &[String],
+) -> Vec<PhoneticToken> {
+    if q_phon.is_empty() || lexical_texts.is_empty() {
+        return q_phon.to_vec();
+    }
+    let lexical_lows: Vec<String> = lexical_texts
+        .iter()
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    let mut out = Vec::with_capacity(q_phon.len());
+    for qt in q_phon {
+        if qt.byte_pos >= query_text.len() || !query_text.is_char_boundary(qt.byte_pos) {
+            out.push(qt.clone());
+            continue;
+        }
+        let tail = &query_text[qt.byte_pos..];
+        if qt.is_katakana {
+            let end = tail
+                .char_indices()
+                .take_while(|(_, c)| is_katakana(*c))
+                .last()
+                .map(|(i, c)| i + c.len_utf8())
+                .unwrap_or(0);
+            let kata_run = &tail[..end];
+            if !kata_run.is_empty() && lexical_texts.iter().any(|t| t.contains(kata_run)) {
+                continue;
+            }
+            out.push(qt.clone());
+        } else {
+            let end1 = tail
+                .char_indices()
+                .take_while(|(_, c)| c.is_ascii_alphabetic())
+                .last()
+                .map(|(i, c)| i + c.len_utf8())
+                .unwrap_or(0);
+            if end1 == 0 {
+                out.push(qt.clone());
+                continue;
+            }
+            let w1 = tail[..end1].to_ascii_lowercase();
+            let sk1 = english_to_consonant_skeleton(&w1);
+            if sk1 == qt.skeleton {
+                if lexical_lows
+                    .iter()
+                    .any(|tl| crate::retrieve::contains_at_word_boundary(tl, &w1))
+                {
+                    continue;
+                }
+                out.push(qt.clone());
+            } else {
+                // 2-word adjacent English compound: suppress only when both words match lexically.
+                let after1 = tail[end1..].trim_start_matches(|c: char| {
+                    c.is_whitespace() || c == '-' || c == '_'
+                });
+                let end2 = after1
+                    .char_indices()
+                    .take_while(|(_, c)| c.is_ascii_alphabetic())
+                    .last()
+                    .map(|(i, c)| i + c.len_utf8())
+                    .unwrap_or(0);
+                if end2 > 0 {
+                    let w2 = after1[..end2].to_ascii_lowercase();
+                    if lexical_lows.iter().any(|tl| {
+                        crate::retrieve::contains_at_word_boundary(tl, &w1)
+                            && crate::retrieve::contains_at_word_boundary(tl, &w2)
+                    }) {
+                        continue;
+                    }
+                }
+                out.push(qt.clone());
+            }
+        }
+    }
+    out
 }
 
 /// Returns the exact set of [`content_stems`] from `query_text` (including all 2-char Katakana
@@ -398,10 +540,15 @@ pub fn phonetic_skeletons_match(a: &str, b: &str) -> bool {
         return true;
     }
     let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
-    // Allow at most 1 trailing consonant difference (e.g. plural `-s` or trailing `-r`:
-    // `bkp`/`bkps`, `rdbrns`/`rdbrnsr`), without unbounded prefix or suffix (`ends_with`)
-    // substring matches that conflate unrelated Katakana words (`strt` vs `kstrt`/`rstrt`/`tstrt`).
-    if short.len() >= 3 && long.len() == short.len() + 1 && long.starts_with(short) {
+    // For short skeletons (len == 3), only allow exact match or plural `-s` (`bkp`/`bkps`),
+    // preventing arbitrary 4th-consonant collisions (`dnt` vs `dntr`/`dntk`).
+    if short.len() == 3 && long.len() == 4 && long.starts_with(short) && long.ends_with('s') {
+        return true;
+    }
+    // For longer skeletons (len >= 4), allow at most 1 trailing consonant difference
+    // (e.g. plural `-s` or trailing `-r`: `rdbrns`/`rdbrnsr`), without unbounded prefix or
+    // suffix (`ends_with`) substring matches (`strt` vs `kstrt`/`rstrt`/`tstrt`).
+    if short.len() >= 4 && long.len() == short.len() + 1 && long.starts_with(short) {
         return true;
     }
     if short.len() >= 5 && long.len() - short.len() <= 1 && edit_distance_le_1(short, long) {
@@ -2960,6 +3107,54 @@ mod tests {
             count_cross_script_phonetic_hits(&edinet, &identity),
             0,
             "acronym EDINET must not phonetically match アイデンティティ"
+        );
+
+        // Issue #84: lowercase acronyms (edinet, api, sql, vnc) and short <=3 skeletons must also be strict.
+        for low_acro in ["edinet", "Edinet", "api", "sql", "vnc"] {
+            let toks = extract_phonetic_tokens(low_acro);
+            assert!(
+                toks.is_empty(),
+                "lowercase/short tech acronym `{low_acro}` must not emit phonetic skeleton: {toks:?}"
+            );
+        }
+        assert!(!phonetic_skeletons_match("dnt", "dntr"));
+        assert!(!phonetic_skeletons_match("rgn", "rgnk"));
+        assert!(phonetic_skeletons_match("bkp", "bkps"));
+
+        // Issue #84: count_cross_script_phonetic_hits must deduplicate by target skeleton.
+        let q_multi = extract_phonetic_tokens("backup backups");
+        let target_single = extract_phonetic_tokens("バックアップ");
+        assert_eq!(
+            count_cross_script_phonetic_hits(&q_multi, &target_single),
+            1,
+            "multiple query tokens matching the same target skeleton must count once"
+        );
+
+        // Issue #84: filter_phonetic_tokens_for_lexical_matches suppresses lexically covered terms
+        // while preserving uncovered cross-script terms.
+        let q_en = "Stripe billing webhook";
+        let q_en_phon = extract_phonetic_tokens(q_en);
+        let filtered_en = filter_phonetic_tokens_for_lexical_matches(
+            q_en,
+            &q_en_phon,
+            &["Stripe billing webhook handler verifies signatures.".to_string()],
+        );
+        assert!(
+            filtered_en.is_empty(),
+            "lexically covered ASCII terms should suppress phonetic fallback: {filtered_en:?}"
+        );
+
+        let q_ja = "キャッシュの設定は？";
+        let q_ja_phon = extract_phonetic_tokens(q_ja);
+        let filtered_ja = filter_phonetic_tokens_for_lexical_matches(
+            q_ja,
+            &q_ja_phon,
+            &["ユーザー設定ファイルは config.toml です。".to_string()],
+        );
+        assert_eq!(
+            filtered_ja.len(),
+            1,
+            "uncovered Katakana term must remain active for cross-script phonetic fallback"
         );
     }
 
