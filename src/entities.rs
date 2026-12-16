@@ -192,10 +192,13 @@ fn japanese_candidates(text: &str) -> Vec<Candidate> {
     let mut out = Vec::new();
 
     // Suffix rules: (suffix, kind, include suffix in surface).
-    const SUFFIXES: [(&str, EntityKind, bool); 12] = [
+    const SUFFIXES: [(&str, EntityKind, bool); 15] = [
         ("さん", EntityKind::Person, false),
         ("先生", EntityKind::Person, false),
         ("氏", EntityKind::Person, false),
+        ("都", EntityKind::Place, true),
+        ("道", EntityKind::Place, true),
+        ("府", EntityKind::Place, true),
         ("県", EntityKind::Place, true),
         ("市", EntityKind::Place, true),
         ("区", EntityKind::Place, true),
@@ -220,11 +223,20 @@ fn japanese_candidates(text: &str) -> Vec<Candidate> {
 
     let mut barriers: Vec<(usize, usize)> = Vec::new();
     for (pos, suffix, kind, include) in occurrences {
-        if hits_barrier(&barriers, pos, pos + suffix.len()) {
+        let full_end = pos + suffix.len();
+        if hits_barrier(&barriers, pos, full_end) {
+            continue;
+        }
+        // Right-boundary check: prevent splitting inside Kanji compounds (e.g. "東京市場" -> "東京市").
+        if suffix.chars().last().is_some_and(crate::text_norm::is_kanji)
+            && text[full_end..]
+                .chars()
+                .next()
+                .is_some_and(crate::text_norm::is_kanji)
+        {
             continue;
         }
         if let Some((start, stem)) = cjk_run_before(&chars, text, pos, &barriers) {
-            let full_end = pos + suffix.len();
             barriers.push((start, full_end));
             if include {
                 out.push(Candidate {
@@ -355,6 +367,9 @@ fn english_candidates(text: &str) -> Vec<Candidate> {
             if core.len() >= 2
                 && core.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false)
                 && core.chars().any(|c| c.is_ascii_alphabetic())
+                && core
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '\'' | '\u{2019}'))
                 && !MONTH_WORDS.contains(&core)
             {
                 Some(core.to_string())
@@ -724,5 +739,36 @@ mod tests {
         let tok = NaiveTokenizer;
         let es = extract_entities("Isaac Newton's occupation is physicist.", &tok);
         assert!(kinds(&es).contains(&("Isaac Newton", EntityKind::Person)));
+    }
+
+    #[test]
+    fn issue_74_mixed_en_ja_does_not_swallow_japanese_entities_and_prefectures_work() {
+        let tok = NaiveTokenizer;
+        // Mixed English-Japanese without spaces must not swallow the whole sentence as one Person.
+        let es = extract_entities("APIの担当者は高橋さんである。", &tok);
+        let ks = kinds(&es);
+        assert!(
+            ks.contains(&("高橋", EntityKind::Person)),
+            "expected 高橋 Person, got: {ks:?}"
+        );
+        assert!(
+            !ks.iter().any(|(s, _)| s.contains("APIの担当者")),
+            "mixed sentence must not be swallowed as English Person: {ks:?}"
+        );
+
+        // 都 / 道 / 府 place suffixes must be recognized.
+        let es_pref = extract_entities("東京都と北海道と大阪府を訪れた。", &tok);
+        let ks_pref = kinds(&es_pref);
+        assert!(ks_pref.contains(&("東京都", EntityKind::Place)), "{ks_pref:?}");
+        assert!(ks_pref.contains(&("北海道", EntityKind::Place)), "{ks_pref:?}");
+        assert!(ks_pref.contains(&("大阪府", EntityKind::Place)), "{ks_pref:?}");
+
+        // Kanji compound right-boundary check: "東京市場" must NOT yield "東京市".
+        let es_mkt = extract_entities("東京市場の株価が上昇した。", &tok);
+        let ks_mkt = kinds(&es_mkt);
+        assert!(
+            !ks_mkt.contains(&("東京市", EntityKind::Place)),
+            "compound 東京市場 must not falsely emit 東京市: {ks_mkt:?}"
+        );
     }
 }

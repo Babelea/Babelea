@@ -551,21 +551,79 @@ fn retain_anchor_bands<T: Tokenizer>(
     };
     let score_of: std::collections::HashMap<crate::fact::FactId, f64> =
         scored.iter().copied().collect();
-    let cost = |id: &crate::fact::FactId| {
+    let dedupe_titles =
+        cfg.serialize_fact_titles && crate::serialize::title_dedupe_enabled(store.len());
+    let title_prefix_len: std::collections::HashMap<crate::fact::FactId, usize> =
+        if cfg.serialize_fact_titles {
+            scored
+                .iter()
+                .map(|(id, _)| *id)
+                .chain(base.facts.iter().copied())
+                .filter_map(|id| {
+                    let f = store.get(id)?;
+                    let len = crate::serialize::title_prefix(f, tokenizer)
+                        .map(|p| tokenizer.encode_text(&p).len())
+                        .unwrap_or(0);
+                    Some((id, len))
+                })
+                .collect()
+        } else {
+            std::collections::HashMap::new()
+        };
+    let pack_cost = |pack_facts: &[crate::fact::FactId]| -> usize {
+        let mut total = 0usize;
+        let mut seen_titles: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for id in pack_facts {
+            let Some(f) = store.get(*id) else {
+                total += 1;
+                continue;
+            };
+            total += f.token_len() + 1;
+            if cfg.serialize_fact_titles {
+                let extra = title_prefix_len.get(id).copied().unwrap_or(0);
+                if extra > 0 {
+                    let title = f.source.title.as_deref().unwrap_or("");
+                    if !dedupe_titles || seen_titles.insert(title) {
+                        total += extra;
+                    }
+                }
+            }
+        }
+        total
+    };
+    let eviction_cost = |id: &crate::fact::FactId, pack_facts: &[crate::fact::FactId]| -> usize {
         let Some(f) = store.get(*id) else {
             return 1;
         };
-        let title_extra = if cfg.serialize_fact_titles {
-            crate::serialize::title_prefix(f, tokenizer)
-                .map(|p| tokenizer.encode_text(&p).len())
-                .unwrap_or(0)
-        } else {
-            0
-        };
-        f.token_len() + 1 + title_extra
+        let mut c = f.token_len() + 1;
+        if cfg.serialize_fact_titles {
+            let extra = title_prefix_len.get(id).copied().unwrap_or(0);
+            if extra > 0 {
+                let charge_title = if !dedupe_titles {
+                    true
+                } else {
+                    let title = f.source.title.as_deref().unwrap_or("");
+                    pack_facts
+                        .iter()
+                        .filter(|other| {
+                            *other != id
+                                && store.get(**other).is_some_and(|of| {
+                                    of.source.title.as_deref().unwrap_or("") == title
+                                        && title_prefix_len.get(other).copied().unwrap_or(0) > 0
+                                })
+                        })
+                        .count()
+                        == 0
+                };
+                if charge_title {
+                    c += extra;
+                }
+            }
+        }
+        c.max(1)
     };
     let mut facts: Vec<crate::fact::FactId> = base.facts.clone();
-    let mut used = base.total_tokens;
+    let mut used = pack_cost(&facts);
     let mut changed = false;
     // Rival reference: identifiers the base pack and the named
     // anchors already establish, plus each retained fact's.
@@ -612,10 +670,13 @@ fn retain_anchor_bands<T: Tokenizer>(
                     .unwrap_or(std::cmp::Ordering::Equal)
             })
             .expect("base pack non-empty");
-        while *used + cost(&best) > cfg.budget_tokens {
+        let mut trial_facts = facts.clone();
+        let mut trial_with_best = trial_facts.clone();
+        trial_with_best.push(best);
+        while pack_cost(&trial_with_best) > cfg.budget_tokens {
             let sole: std::collections::HashSet<crate::fact::FactId> = (0..anchors.len())
                 .filter_map(|i| {
-                    let reps: Vec<crate::fact::FactId> = facts
+                    let reps: Vec<crate::fact::FactId> = trial_facts
                         .iter()
                         .copied()
                         .filter(|id| {
@@ -629,26 +690,26 @@ fn retain_anchor_bands<T: Tokenizer>(
                     }
                 })
                 .collect();
-            let evict = facts
+            let evict = trial_facts
                 .iter()
                 .copied()
                 .filter(|id| {
                     *id != top_id && !sole.contains(id) && !protected.contains(id)
                 })
                 .min_by(|a, b| {
-                    (score_of[a] / cost(a) as f64)
-                        .partial_cmp(&(score_of[b] / cost(b) as f64))
+                    (score_of[a] / eviction_cost(a, &trial_facts) as f64)
+                        .partial_cmp(&(score_of[b] / eviction_cost(b, &trial_facts) as f64))
                         .unwrap_or(std::cmp::Ordering::Equal)
                         .then(b.cmp(a))
                 });
             let Some(evict) = evict else { break };
-            facts.retain(|id| *id != evict);
-            *used -= cost(&evict);
-            *changed = true;
+            trial_facts.retain(|id| *id != evict);
+            trial_with_best.retain(|id| *id != evict);
         }
-        if *used + cost(&best) <= cfg.budget_tokens {
-            facts.push(best);
-            *used += cost(&best);
+        let final_used = pack_cost(&trial_with_best);
+        if final_used <= cfg.budget_tokens {
+            *facts = trial_with_best;
+            *used = final_used;
             *changed = true;
             for ident in fact_identifiers(store, tokenizer, best) {
                 if !reference.contains(&ident) {
@@ -1061,5 +1122,139 @@ mod tests {
         };
         assert_eq!(kept.query_text(), no_spec.query_text());
         assert_eq!(kept.anchor_texts(), no_spec.anchor_texts());
+    }
+
+    #[test]
+    fn retain_anchor_bands_rolls_back_evictions_when_candidate_cannot_fit() {
+        use crate::ingest::{ingest_raw_facts, RawFact};
+        use crate::tokenizer::O200kTokenizer;
+
+        let tok = O200kTokenizer::new();
+        let mut store = Store::new();
+        let mut index = Index::new();
+        let raw = |statement: &str| RawFact {
+            statement: statement.into(),
+            source_span: (0, 0),
+            aliases: Vec::new(),
+            title: None,
+        };
+        ingest_raw_facts(
+            &mut store,
+            &mut index,
+            &tok,
+            &[
+                raw("alpha_fn handles primary input."),
+                raw("alpha_fn supports secondary option."),
+                raw("beta_fn computes a very long detailed explanation that definitely exceeds the tiny token budget available after retaining the top scored alpha fact in the pack."),
+            ],
+            "test",
+            0,
+        );
+        let find_fact = |needle: &str| {
+            store
+                .active_facts()
+                .find(|f| tok.decode(&f.block.tokens).contains(needle))
+                .expect("expected fact")
+                .id
+        };
+        let f_top = find_fact("primary input");
+        let f_evictable = find_fact("secondary option");
+        let f_huge_beta = find_fact("beta_fn computes");
+
+        let top_cost = store.get(f_top).unwrap().token_len() + 1;
+        let evict_cost = store.get(f_evictable).unwrap().token_len() + 1;
+        let huge_cost = store.get(f_huge_beta).unwrap().token_len() + 1;
+        // Budget fits top + evictable, but NOT top + huge_beta even if evictable is removed.
+        let budget = top_cost + evict_cost;
+        assert!(top_cost + huge_cost > budget);
+
+        let scored = vec![(f_top, 10.0), (f_evictable, 5.0), (f_huge_beta, 4.0)];
+        let base = Pack {
+            facts: vec![f_top, f_evictable],
+            total_tokens: budget,
+        };
+        let req = RepackRequest {
+            original_request: "use alpha_fn and beta_fn".into(),
+            state_texts: vec!["alpha_fn(); beta_fn();".into()],
+            next_task: None,
+            checkpoint: Checkpoint::StageBoundary,
+            spec_texts: Vec::new(),
+        };
+        let cfg = PackConfig {
+            budget_tokens: budget,
+            anchor_retention_floor_ratio: 0.1,
+            serialize_fact_titles: false,
+            ..PackConfig::default()
+        };
+
+        let out = retain_anchor_bands(&store, &tok, &req, &cfg, &scored, base);
+        // Because f_huge_beta could not fit, f_evictable must be rolled back (not lost).
+        assert_eq!(out.facts.len(), 2);
+        assert!(out.facts.contains(&f_top));
+        assert!(out.facts.contains(&f_evictable));
+        assert_eq!(out.total_tokens, budget);
+    }
+
+    #[test]
+    fn retain_anchor_bands_respects_budget_with_duplicate_titles() {
+        use crate::ingest::{ingest_raw_facts, RawFact};
+        use crate::tokenizer::O200kTokenizer;
+
+        let tok = O200kTokenizer::new();
+        let mut store = Store::new();
+        let mut index = Index::new();
+        let shared_title = "VeryLongSharedDocumentTitleForBudgetAccountingTest".to_string();
+        let raw = |statement: &str| RawFact {
+            statement: statement.into(),
+            source_span: (0, 0),
+            aliases: Vec::new(),
+            title: Some(shared_title.clone()),
+        };
+        ingest_raw_facts(
+            &mut store,
+            &mut index,
+            &tok,
+            &[
+                raw("alpha_fn handles primary input."),
+                raw("alpha_fn note one."),
+                raw("alpha_fn note two."),
+                raw("beta_fn handles output."),
+            ],
+            "test",
+            0,
+        );
+        let find_fact = |needle: &str| {
+            store
+                .active_facts()
+                .find(|f| tok.decode(&f.block.tokens).contains(needle))
+                .expect("expected fact")
+                .id
+        };
+        let f0 = find_fact("primary input");
+        let f1 = find_fact("note one");
+        let f2 = find_fact("note two");
+        let f3 = find_fact("beta_fn handles");
+        let scored = vec![(f0, 10.0), (f1, 6.0), (f2, 5.0), (f3, 4.0)];
+
+        // Compute true starting cost via base pack with a tight budget forcing eviction.
+        let req = RepackRequest {
+            original_request: "use alpha_fn and beta_fn".into(),
+            state_texts: vec!["alpha_fn(); beta_fn();".into()],
+            next_task: None,
+            checkpoint: Checkpoint::StageBoundary,
+            spec_texts: Vec::new(),
+        };
+        let cfg = PackConfig {
+            budget_tokens: 45,
+            anchor_retention_floor_ratio: 0.1,
+            serialize_fact_titles: true,
+            ..PackConfig::default()
+        };
+        let base = Pack {
+            facts: vec![f0, f1, f2],
+            total_tokens: 40,
+        };
+        let out = retain_anchor_bands(&store, &tok, &req, &cfg, &scored, base);
+        assert!(out.total_tokens <= cfg.budget_tokens);
     }
 }

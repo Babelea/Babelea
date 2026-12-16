@@ -671,7 +671,7 @@ fn phase2_zero_tokenizer_k_way_merge_bpacks_across_shards_tombstones_and_collisi
     write_bpack(&p_b, &st_b, &ix_b, &tok, &BuildOptions::default()).unwrap();
     let pack_b = Bpack::open(&p_b).unwrap();
 
-    // Shard C (newest): collides on "Shared cache cluster uses allkeys-lru eviction." with updated title & recorded_at
+    // Shard C (newest): collides on "Shared cache cluster uses allkeys-lru eviction." (same pack & title -> same FactId) with updated span & recorded_at
     let mut st_c = Store::new();
     let mut ix_c = Index::new();
     ingest_raw_facts(
@@ -682,9 +682,9 @@ fn phase2_zero_tokenizer_k_way_merge_bpacks_across_shards_tombstones_and_collisi
             statement: "Shared cache cluster uses allkeys-lru eviction.".to_string(),
             source_span: (500, 547),
             aliases: vec![],
-            title: Some("TitleV2Newest".to_string()),
+            title: Some("TitleV1".to_string()),
         }],
-        "pack_c_new",
+        "pack_a",
         20_200,
     );
     let p_c = temp_path("p2_shard_c.bpack");
@@ -716,12 +716,12 @@ fn phase2_zero_tokenizer_k_way_merge_bpacks_across_shards_tombstones_and_collisi
         assert!(!tok.decode(&merged.fact_tokens(h.dense_id)).contains("8080"));
     }
 
-    // FactId collision must retain Shard C's newest title, pack name, span, and recorded_at.
+    // FactId collision must retain Shard C's newest span and recorded_at while preserving title and pack name.
     let (cache_hits, _) = merged.search_block_max_wand(&tok.encode_text("allkeys-lru eviction"), None, None, 3);
     assert!(!cache_hits.is_empty());
     let top_d = cache_hits[0].dense_id;
-    assert_eq!(merged.fact_title(top_d), Some("TitleV2Newest"));
-    assert_eq!(merged.fact_pack_name(top_d), Some("pack_c_new"));
+    assert_eq!(merged.fact_title(top_d), Some("TitleV1"));
+    assert_eq!(merged.fact_pack_name(top_d), Some("pack_a"));
     assert_eq!(merged.fact_recorded_day(top_d), Some(20_200));
     assert_eq!(merged.fact_span(top_d), Some((500, 547)));
 
@@ -2002,4 +2002,565 @@ fn issue_33_exact_lexical_match_outranks_cross_script_phonetic_match_and_no_doub
     );
 
     let _ = std::fs::remove_file(&bp);
+}
+
+#[test]
+fn issue_64_multi_shard_wand_tombstone_symmetry_preserves_idf() {
+    use babelea::bpack::{compile_to_bytes, search_multi_shard_block_max_wand};
+
+    let tok = NaiveTokenizer;
+
+    // Shard 0: 20 facts all containing `rarequantum`, all 20 tombstoned (all-dead shard).
+    let mut s0 = Store::new();
+    let mut i0 = Index::new();
+    for k in 0..20usize {
+        ingest(
+            &mut s0,
+            &mut i0,
+            &SentenceAtomizer,
+            &tok,
+            &format!("legacy shard0 entry{k} rarequantum payload"),
+            "old",
+            20_000,
+        );
+    }
+    let bp0 = Bpack::from_bytes(compile_to_bytes(&s0, &i0, &tok, &BuildOptions::default())).unwrap();
+    let mut tomb0 = Tombstone::new(bp0.num_facts());
+    for d in 0..bp0.num_facts() {
+        tomb0.mark_dead(d);
+    }
+    assert_eq!(tomb0.dead_count(), 20);
+
+    // Shard 1: 10 live facts, only 1 containing `rarequantum`.
+    let mut s1 = Store::new();
+    let mut i1 = Index::new();
+    ingest(
+        &mut s1,
+        &mut i1,
+        &SentenceAtomizer,
+        &tok,
+        "fresh shard1 target rarequantum signal",
+        "live",
+        20_001,
+    );
+    for k in 1..10usize {
+        ingest(
+            &mut s1,
+            &mut i1,
+            &SentenceAtomizer,
+            &tok,
+            &format!("fresh shard1 filler{k} routine note"),
+            "live",
+            20_001,
+        );
+    }
+    let bp1 = Bpack::from_bytes(compile_to_bytes(&s1, &i1, &tok, &BuildOptions::default())).unwrap();
+
+    let q_toks = tok.encode_text("rarequantum");
+    let (single_hits, _) = bp1.search_block_max_wand(&q_toks, None, None, 5);
+    assert_eq!(single_hits.len(), 1);
+    assert!(single_hits[0].score > 3.0, "single-shard IDF should be >3.0, got {}", single_hits[0].score);
+
+    // All-dead shard 0 must not inflate global_df or collapse rarequantum's IDF to 0.0.
+    let (multi_hits, _) = search_multi_shard_block_max_wand(
+        &[(&bp0, Some(&tomb0)), (&bp1, None)],
+        &q_toks,
+        None,
+        5,
+    );
+    assert_eq!(multi_hits.len(), 1);
+    assert_eq!(multi_hits[0].fact_id, single_hits[0].fact_id);
+    assert!(
+        (multi_hits[0].score - single_hits[0].score).abs() < 1e-9,
+        "all-dead shard must not distort global IDF: multi={} vs single={}",
+        multi_hits[0].score,
+        single_hits[0].score
+    );
+
+    // Partially dead shard 0 (19 dead, 1 live): global_df must stay <= global_doc_count (11)
+    // and rarequantum's IDF must remain strongly positive (not collapse to 0.0).
+    tomb0.revive(0);
+    let (partial_hits, _) = search_multi_shard_block_max_wand(
+        &[(&bp0, Some(&tomb0)), (&bp1, None)],
+        &q_toks,
+        None,
+        5,
+    );
+    assert_eq!(partial_hits.len(), 2);
+    assert!(
+        partial_hits[0].score > 2.0,
+        "heavily tombstoned shard must not collapse IDF to 0.0: score={}",
+        partial_hits[0].score
+    );
+}
+
+#[test]
+fn issue_64_wand_pivot_tiebreak_and_high_score_rounding() {
+    use babelea::bpack::{compile_to_bytes, search_multi_shard_block_max_wand};
+
+    let tok = NaiveTokenizer;
+
+    // 1) Equal-score tie-break: create 32 facts that all match `tiekey` with identical score
+    //    and verify WAND with top_k=1 returns the strictly smallest fact_id (even if it sits at
+    //    a later dense_id than earlier higher-fact_id documents).
+    let mut store = Store::new();
+    let mut index = Index::new();
+    for k in 0..32usize {
+        ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            &format!("tiekey unique_doc_{k}"),
+            "tie",
+            20_010,
+        );
+    }
+    for k in 0..32usize {
+        ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            &format!("background_noise_{k} unrelated_words"),
+            "tie",
+            20_010,
+        );
+    }
+    let bp = Bpack::from_bytes(compile_to_bytes(&store, &index, &tok, &BuildOptions::default())).unwrap();
+    let q_tie = tok.encode_text("tiekey");
+
+    let (all_hits, _) = bp.search_block_max_wand(&q_tie, None, None, 64);
+    assert_eq!(all_hits.len(), 32);
+    let expected_min_fid = all_hits.iter().map(|h| h.fact_id).min().unwrap();
+
+    let (top1_single, _) = bp.search_block_max_wand(&q_tie, None, None, 1);
+    assert_eq!(top1_single.len(), 1);
+    assert_eq!(
+        top1_single[0].fact_id, expected_min_fid,
+        "single-shard WAND top_k=1 must preserve ascending fact_id tie-break"
+    );
+
+    // Multi-shard tie-break across 2 shards with identical-score candidates.
+    let mut s_b = Store::new();
+    let mut i_b = Index::new();
+    for k in 32..64usize {
+        ingest(
+            &mut s_b,
+            &mut i_b,
+            &SentenceAtomizer,
+            &tok,
+            &format!("tiekey unique_doc_{k}"),
+            "tie2",
+            20_011,
+        );
+    }
+    let bp_b = Bpack::from_bytes(compile_to_bytes(&s_b, &i_b, &tok, &BuildOptions::default())).unwrap();
+    let (all_multi, _) = search_multi_shard_block_max_wand(&[(&bp, None), (&bp_b, None)], &q_tie, None, 128);
+    assert_eq!(all_multi.len(), 64);
+    let expected_multi_min_fid = all_multi.iter().map(|h| h.fact_id).min().unwrap();
+
+    let (top1_multi, _) = search_multi_shard_block_max_wand(&[(&bp, None), (&bp_b, None)], &q_tie, None, 1);
+    assert_eq!(top1_multi.len(), 1);
+    assert_eq!(
+        top1_multi[0].fact_id, expected_multi_min_fid,
+        "multi-shard WAND top_k=1 must preserve ascending fact_id tie-break"
+    );
+
+    // 2) High-score multi-term query (>100.0 score where f32 rounding exceeds 1e-6):
+    //    verify top_k=1 still selects the exact smallest fact_id among tied high-score docs.
+    let mut hs = Store::new();
+    let mut hi = Index::new();
+    let rare_terms: String = (0..25).map(|j| format!("rareterm{j}")).collect::<Vec<_>>().join(" ");
+    for k in 0..8usize {
+        ingest(
+            &mut hs,
+            &mut hi,
+            &SentenceAtomizer,
+            &tok,
+            &format!("{rare_terms} docvar{k}"),
+            "high",
+            20_012,
+        );
+    }
+    for k in 0..200usize {
+        ingest(
+            &mut hs,
+            &mut hi,
+            &SentenceAtomizer,
+            &tok,
+            &format!("filler_doc_{k} common_word"),
+            "high",
+            20_012,
+        );
+    }
+    let bp_hi = Bpack::from_bytes(compile_to_bytes(&hs, &hi, &tok, &BuildOptions::default())).unwrap();
+    let q_hi = tok.encode_text(&rare_terms);
+    let (hi_all, _) = bp_hi.search_block_max_wand(&q_hi, None, None, 16);
+    assert_eq!(hi_all.len(), 8);
+    assert!(hi_all[0].score > 100.0, "expected high score >100, got {}", hi_all[0].score);
+    let hi_min_fid = hi_all.iter().map(|h| h.fact_id).min().unwrap();
+
+    let (hi_top1, _) = bp_hi.search_block_max_wand(&q_hi, None, None, 1);
+    assert_eq!(hi_top1.len(), 1);
+    assert_eq!(hi_top1[0].fact_id, hi_min_fid);
+}
+
+#[test]
+fn issue_64_tombstone_bounds_and_trailing_padding_mask() {
+
+    let mut tomb = Tombstone::new(5);
+    // Out-of-bounds dense_ids within the same 64-bit word and beyond must be ignored.
+    tomb.mark_dead(5);
+    tomb.mark_dead(63);
+    tomb.mark_dead(128);
+    assert!(!tomb.is_dead(5));
+    assert!(!tomb.is_dead(63));
+    assert!(!tomb.is_dead(128));
+    assert_eq!(tomb.dead_count(), 0);
+
+    // Valid dense_ids work normally.
+    tomb.mark_dead(0);
+    tomb.mark_dead(4);
+    assert!(tomb.is_dead(0));
+    assert!(tomb.is_dead(4));
+    assert_eq!(tomb.dead_count(), 2);
+
+    // Save to disk, inject stray high padding bits in the trailing word, and verify
+    // load_from_path masks them off cleanly.
+    let tp = temp_path("issue64_tomb_padding.btomb");
+    tomb.save_to_path(&tp).unwrap();
+    let mut raw = std::fs::read(&tp).unwrap();
+    assert_eq!(raw.len(), 20); // 12-byte header + 1 u64 word
+    let mut word = u64::from_le_bytes(raw[12..20].try_into().unwrap());
+    word |= !((1u64 << 5) - 1); // set all 59 trailing padding bits
+    raw[12..20].copy_from_slice(&word.to_le_bytes());
+    std::fs::write(&tp, &raw).unwrap();
+
+    let loaded = Tombstone::load_from_path(&tp).unwrap();
+    assert_eq!(loaded.dead_count(), 2, "trailing padding bits must be masked on load");
+    assert!(loaded.is_dead(0));
+    assert!(loaded.is_dead(4));
+    assert!(!loaded.is_dead(5));
+    assert!(!loaded.is_dead(63));
+
+    let _ = std::fs::remove_file(&tp);
+}
+
+#[test]
+fn issue_63_merge_v1_without_tokenizer_omits_phonetic_index_and_preserves_recall() {
+    use babelea::bpack::{merge_bpacks, merge_bpacks_with_tokenizer, write_bpack_v1, Tombstone};
+    use babelea::overlay::OverlayEngine;
+    use babelea::reasoning::{extract_phonetic_tokens, PhoneticBpackIndex};
+    use babelea::tokenizer::O200kTokenizer;
+
+    let tok = O200kTokenizer::new();
+    let mut s1 = Store::new();
+    let mut i1 = Index::new();
+    ingest(
+        &mut s1,
+        &mut i1,
+        &SentenceAtomizer,
+        &tok,
+        "Legacy PostgreSQL database listens on port 5432.",
+        "v1_pack",
+        19_900,
+    );
+    let p_v1 = temp_path("issue63_v1.bpack");
+    write_bpack_v1(&p_v1, &s1, &i1, &tok, &BuildOptions::default()).unwrap();
+    let pack_v1 = Bpack::open(&p_v1).unwrap();
+    assert!(!pack_v1.has_phonetic_index());
+
+    let mut s2 = Store::new();
+    let mut i2 = Index::new();
+    ingest(
+        &mut s2,
+        &mut i2,
+        &SentenceAtomizer,
+        &tok,
+        "Modern Redis cache expires keys after 600 seconds.",
+        "v2_pack",
+        20_100,
+    );
+    let p_v2 = temp_path("issue63_v2.bpack");
+    write_bpack(&p_v2, &s2, &i2, &tok, &BuildOptions::default()).unwrap();
+    let pack_v2 = Bpack::open(&p_v2).unwrap();
+    assert!(pack_v2.has_phonetic_index());
+
+    // 1) Merging a live v1 shard with tokenizer: None must omit TAG_PHONETIC_INDEX so fallback runs.
+    let p_notok = temp_path("issue63_notok.bpack");
+    merge_bpacks(
+        &[(&pack_v1, None), (&pack_v2, None)],
+        &p_notok,
+        &BuildOptions::default(),
+    )
+    .unwrap();
+    let m_notok = Bpack::open(&p_notok).unwrap();
+    assert!(
+        !m_notok.has_phonetic_index(),
+        "merged v2 output must not emit empty/incomplete TAG_PHONETIC_INDEX when live v1 facts were merged without tokenizer"
+    );
+
+    let q_phon = extract_phonetic_tokens("データベースのポート");
+    let pidx = PhoneticBpackIndex::build(&m_notok, &tok);
+    assert!(!pidx.is_zero_copy_section());
+    let ph_hits = pidx.search_cross_script(&m_notok, &q_phon, None, None, 4);
+    assert!(
+        ph_hits.iter().any(|h| tok.decode(&m_notok.fact_tokens(h.dense_id)).contains("PostgreSQL")),
+        "PhoneticBpackIndex fallback must recall v1 fact after tokenizer: None merge"
+    );
+
+    let engine = OverlayEngine::open(&p_notok, None).unwrap();
+    let (ov_hits, _) = engine.search(&tok, "データベースのポート", &[], None, 4);
+    assert!(
+        ov_hits.iter().any(|h| engine.hit_text(&tok, h).contains("PostgreSQL")),
+        "OverlayEngine::search must recall v1 fact via phonetic fallback without Shard Bloom false pruning"
+    );
+
+    // 2) Re-merging m_notok without tokenizer still omits TAG_PHONETIC_INDEX; with tokenizer upgrades it.
+    let p_remerge_notok = temp_path("issue63_remerge_notok.bpack");
+    merge_bpacks(&[(&m_notok, None)], &p_remerge_notok, &BuildOptions::default()).unwrap();
+    let m_remerge_notok = Bpack::open(&p_remerge_notok).unwrap();
+    assert!(!m_remerge_notok.has_phonetic_index());
+
+    let p_remerge_tok = temp_path("issue63_remerge_tok.bpack");
+    merge_bpacks_with_tokenizer(
+        &[(&m_notok, None)],
+        &p_remerge_tok,
+        Some(&tok),
+        &BuildOptions::default(),
+    )
+    .unwrap();
+    let m_remerge_tok = Bpack::open(&p_remerge_tok).unwrap();
+    assert!(m_remerge_tok.has_phonetic_index());
+    let pidx_up = PhoneticBpackIndex::build(&m_remerge_tok, &tok);
+    assert!(pidx_up.is_zero_copy_section());
+    let ph_up = pidx_up.search_cross_script(&m_remerge_tok, &q_phon, None, None, 4);
+    assert!(
+        ph_up.iter().any(|h| tok.decode(&m_remerge_tok.fact_tokens(h.dense_id)).contains("PostgreSQL")),
+        "upgrading with tokenizer must populate TAG_PHONETIC_INDEX for previously merged v1 facts"
+    );
+
+    // 3) If all v1 facts are tombstoned, tokenizer: None merge still produces complete TAG_PHONETIC_INDEX.
+    let mut dead_v1 = Tombstone::new(pack_v1.num_facts());
+    for d in 0..pack_v1.num_facts() {
+        dead_v1.mark_dead(d);
+    }
+    let p_dead_v1 = temp_path("issue63_dead_v1.bpack");
+    merge_bpacks(
+        &[(&pack_v1, Some(&dead_v1)), (&pack_v2, None)],
+        &p_dead_v1,
+        &BuildOptions::default(),
+    )
+    .unwrap();
+    let m_dead_v1 = Bpack::open(&p_dead_v1).unwrap();
+    assert!(m_dead_v1.has_phonetic_index());
+
+    for p in [
+        &p_v1,
+        &p_v2,
+        &p_notok,
+        &p_remerge_notok,
+        &p_remerge_tok,
+        &p_dead_v1,
+    ] {
+        let _ = std::fs::remove_file(p);
+    }
+}
+#[test]
+fn issue65_phonetic_index_excludes_superseded_facts() {
+    use babelea::reasoning::extract_phonetic_tokens;
+    use babelea::tokenizer::O200kTokenizer;
+
+    let tok = O200kTokenizer::new();
+    let mut store = Store::new();
+    let mut index = Index::new();
+
+    // Older fact uses Kubernetes, later superseded by Nomad.
+    let old_ids = ingest(
+        &mut store,
+        &mut index,
+        &SentenceAtomizer,
+        &tok,
+        "AlphaCluster runs Kubernetes.",
+        "infra",
+        19_500,
+    );
+    assert_eq!(old_ids.len(), 1);
+    let new_ids = ingest(
+        &mut store,
+        &mut index,
+        &SentenceAtomizer,
+        &tok,
+        "AlphaCluster runs Nomad.",
+        "infra",
+        20_100,
+    );
+    store.apply_supersession(new_ids[0], old_ids[0]);
+    assert!(
+        store.get(old_ids[0]).unwrap().superseded_by.is_some(),
+        "setup: older Kubernetes fact must be marked superseded in Store"
+    );
+
+    let bp = temp_path("issue65_phon_superseded.bpack");
+    write_bpack(&bp, &store, &index, &tok, &BuildOptions::default()).unwrap();
+    let pack = Bpack::open(&bp).unwrap();
+
+    // Superseded fact must still be findable via contains_fact_id (for LSM shadowing),
+    // yet must NOT be returned by phonetic cross-script search.
+    assert!(pack.contains_fact_id(old_ids[0]));
+    assert!(!pack.contains_fact_id(old_ids[0].wrapping_add(1)));
+
+    let q_phon = extract_phonetic_tokens("クバネティス");
+    assert!(
+        !q_phon.is_empty(),
+        "setup: Katakana query must yield phonetic tokens"
+    );
+    let hits = pack.search_phonetic_cross_script(&q_phon, None, None, 10);
+    assert!(
+        hits.iter().all(|h| h.fact_id != old_ids[0]),
+        "superseded fact must never leak into phonetic cross-script search results"
+    );
+
+    let _ = std::fs::remove_file(&bp);
+}
+
+#[test]
+fn issue65_multi_shard_lsm_shadowing_blocks_dead_superseded_and_facet_filtered_resurrection() {
+    use babelea::bpack::{
+        search_multi_shard_block_max_wand, search_multi_shard_phonetic_cross_script, Tombstone,
+    };
+    use babelea::reasoning::extract_phonetic_tokens;
+    use babelea::tokenizer::O200kTokenizer;
+
+    let tok = O200kTokenizer::new();
+    let stmt = "Kubernetes cluster runs in Tokyo.";
+
+    // Older shard (L2 base): contains `stmt` live under pack "ops" (facet bit 0).
+    let mut s_old = Store::new();
+    let mut i_old = Index::new();
+    let old_ids = ingest(&mut s_old, &mut i_old, &SentenceAtomizer, &tok, stmt, "ops", 19_500);
+    assert_eq!(old_ids.len(), 1);
+    let fid = old_ids[0];
+    let mut old_opts = BuildOptions::default();
+    old_opts.pack_facets.insert("ops".to_string(), 0);
+    let p_old = temp_path("issue65_lsm_old.bpack");
+    write_bpack(&p_old, &s_old, &i_old, &tok, &old_opts).unwrap();
+    let shard_old = Bpack::open(&p_old).unwrap();
+
+    let q_toks = tok.encode_text("Kubernetes cluster Tokyo");
+    let q_phon = extract_phonetic_tokens("クバネティス");
+
+    // Sanity check: older shard alone matches both WAND and phonetic search.
+    let (base_wand, _) =
+        search_multi_shard_block_max_wand(&[(&shard_old, None)], &q_toks, None, 8);
+    assert!(base_wand.iter().any(|h| h.fact_id == fid));
+    let base_phon =
+        search_multi_shard_phonetic_cross_script(&[(&shard_old, None)], &q_phon, None, 8);
+    assert!(base_phon.iter().any(|h| h.fact_id == fid));
+
+    // (1) Newer shard tombstones `fid` -> must NOT resurrect from older shard.
+    let mut tomb_new = Tombstone::new(shard_old.num_facts());
+    tomb_new.mark_dead(0);
+    let (wand_dead, _) = search_multi_shard_block_max_wand(
+        &[(&shard_old, None), (&shard_old, Some(&tomb_new))],
+        &q_toks,
+        None,
+        8,
+    );
+    assert!(
+        wand_dead.iter().all(|h| h.fact_id != fid),
+        "WAND must not resurrect tombstoned fact from older shard"
+    );
+    let phon_dead = search_multi_shard_phonetic_cross_script(
+        &[(&shard_old, None), (&shard_old, Some(&tomb_new))],
+        &q_phon,
+        None,
+        8,
+    );
+    assert!(
+        phon_dead.iter().all(|h| h.fact_id != fid),
+        "phonetic search must not resurrect tombstoned fact from older shard"
+    );
+
+    // (2) Newer shard supersedes `fid` -> must NOT resurrect from older shard.
+    let mut s_sup = Store::new();
+    let mut i_sup = Index::new();
+    let sup_old_ids = ingest(&mut s_sup, &mut i_sup, &SentenceAtomizer, &tok, stmt, "ops", 19_500);
+    assert_eq!(sup_old_ids[0], fid);
+    let sup_new_ids = ingest(
+        &mut s_sup,
+        &mut i_sup,
+        &SentenceAtomizer,
+        &tok,
+        "Kubernetes cluster runs in Osaka.",
+        "ops",
+        20_100,
+    );
+    s_sup.apply_supersession(sup_new_ids[0], fid);
+    assert!(s_sup.get(fid).unwrap().superseded_by.is_some());
+    let p_sup = temp_path("issue65_lsm_sup.bpack");
+    write_bpack(&p_sup, &s_sup, &i_sup, &tok, &old_opts).unwrap();
+    let shard_sup = Bpack::open(&p_sup).unwrap();
+    assert!(shard_sup.contains_fact_id(fid));
+
+    let (wand_sup, _) = search_multi_shard_block_max_wand(
+        &[(&shard_old, None), (&shard_sup, None)],
+        &q_toks,
+        None,
+        8,
+    );
+    assert!(
+        wand_sup.iter().all(|h| h.fact_id != fid),
+        "WAND must not resurrect superseded fact from older shard"
+    );
+    let phon_sup = search_multi_shard_phonetic_cross_script(
+        &[(&shard_old, None), (&shard_sup, None)],
+        &q_phon,
+        None,
+        8,
+    );
+    assert!(
+        phon_sup.iter().all(|h| h.fact_id != fid),
+        "phonetic search must not resurrect superseded fact from older shard"
+    );
+
+    // (3) Newer shard moves `fid` to facet bit 1 ("archive") -> filtering by facet bit 0 ("ops")
+    //     must NOT resurrect the older shard's facet-0 copy.
+    let mut s_facet = Store::new();
+    let mut i_facet = Index::new();
+    let facet_ids =
+        ingest(&mut s_facet, &mut i_facet, &SentenceAtomizer, &tok, stmt, "ops", 20_200);
+    assert_eq!(facet_ids[0], fid);
+    let mut facet_opts = BuildOptions::default();
+    facet_opts.pack_facets.insert("ops".to_string(), 1);
+    let p_facet = temp_path("issue65_lsm_facet.bpack");
+    write_bpack(&p_facet, &s_facet, &i_facet, &tok, &facet_opts).unwrap();
+    let shard_facet = Bpack::open(&p_facet).unwrap();
+
+    let ops_mask = Some(1u64 << 0);
+    let (wand_facet, _) = search_multi_shard_block_max_wand(
+        &[(&shard_old, None), (&shard_facet, None)],
+        &q_toks,
+        ops_mask,
+        8,
+    );
+    assert!(
+        wand_facet.iter().all(|h| h.fact_id != fid),
+        "WAND must not resurrect facet-reassigned fact from older shard"
+    );
+    let phon_facet = search_multi_shard_phonetic_cross_script(
+        &[(&shard_old, None), (&shard_facet, None)],
+        &q_phon,
+        ops_mask,
+        8,
+    );
+    assert!(
+        phon_facet.iter().all(|h| h.fact_id != fid),
+        "phonetic search must not resurrect facet-reassigned fact from older shard"
+    );
+
+    let _ = std::fs::remove_file(&p_old);
+    let _ = std::fs::remove_file(&p_sup);
+    let _ = std::fs::remove_file(&p_facet);
 }
