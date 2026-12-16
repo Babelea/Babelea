@@ -428,6 +428,9 @@ impl Tombstone {
 
     #[inline]
     pub fn is_dead(&self, dense_id: u32) -> bool {
+        if dense_id >= self.num_facts {
+            return false;
+        }
         let idx = dense_id as usize;
         let word = idx / 64;
         if word >= self.bits.len() {
@@ -438,6 +441,9 @@ impl Tombstone {
 
     #[inline]
     pub fn mark_dead(&mut self, dense_id: u32) {
+        if dense_id >= self.num_facts {
+            return;
+        }
         let idx = dense_id as usize;
         let word = idx / 64;
         if word < self.bits.len() {
@@ -447,6 +453,9 @@ impl Tombstone {
 
     #[inline]
     pub fn revive(&mut self, dense_id: u32) {
+        if dense_id >= self.num_facts {
+            return;
+        }
         let idx = dense_id as usize;
         let word = idx / 64;
         if word < self.bits.len() {
@@ -509,6 +518,12 @@ impl Tombstone {
         let mut bits = Vec::with_capacity(expected_words);
         for chunk in bytes[12..].chunks_exact(8) {
             bits.push(u64::from_le_bytes(chunk.try_into().unwrap()));
+        }
+        let rem = (num_facts as usize) % 64;
+        if rem != 0 {
+            if let Some(last) = bits.last_mut() {
+                *last &= (1u64 << rem) - 1;
+            }
         }
         Ok(Self { num_facts, bits })
     }
@@ -2960,12 +2975,14 @@ impl Bpack {
             }
             cursors.sort_unstable_by_key(|c| c.cur_doc());
 
-            // 1. Find pivot term where cumulative global upper bound > theta.
+            // 1. Find pivot term where cumulative global upper bound + eps >= theta
+            //    (preserves fact_id tie-break on equal scores and tolerates f32 UB rounding).
+            let eps = wand_score_eps(theta);
             let mut ub_sum = 0.0f64;
             let mut pivot_idx = None;
             for (i, c) in cursors.iter().enumerate() {
                 ub_sum += c.global_max as f64;
-                if ub_sum > theta || heap.len() < top_k {
+                if heap.len() < top_k || (ub_sum > 0.0 && ub_sum + eps >= theta) {
                     pivot_idx = Some(i);
                     break;
                 }
@@ -2993,7 +3010,7 @@ impl Bpack {
                 }
             }
 
-            if heap.len() >= top_k && bm_sum + 1e-6 < theta {
+            if heap.len() >= top_k && bm_sum + eps < theta {
                 let next_after_pivot = if p_end + 1 < cursors.len() {
                     cursors[p_end + 1].cur_doc()
                 } else {
@@ -3109,6 +3126,13 @@ impl Bpack {
 
 /// Min-heap wrapper so `BinaryHeap::peek` returns the lowest-ranked hit
 /// (lowest score, or highest `fact_id` on tie).
+/// Scale-aware tolerance for WAND upper-bound comparisons (`f32` UB vs `f64` theta)
+/// so equal-score `fact_id` tie-breaking and high-score rounding never mis-prune.
+#[inline]
+fn wand_score_eps(theta: f64) -> f64 {
+    1e-6_f64.max(theta.abs() * 1e-5)
+}
+
 #[derive(Clone, Copy, Debug)]
 struct HeapHit {
     dense_id: u32,
@@ -4557,9 +4581,16 @@ pub fn search_multi_shard_block_max_wand(
     uniq.dedup();
 
     let mut global_doc_count: u64 = 0;
+    let mut shard_live_docs: Vec<u64> = Vec::with_capacity(shards.len());
     for &(pack, tomb) in shards {
         let dead = tomb.map_or(0u64, |t| t.dead_count() as u64);
-        global_doc_count = global_doc_count.saturating_add(pack.doc_count().saturating_sub(dead));
+        let live = if pack.num_facts() == 0 || dead >= pack.num_facts() as u64 {
+            0
+        } else {
+            pack.doc_count().saturating_sub(dead)
+        };
+        shard_live_docs.push(live);
+        global_doc_count = global_doc_count.saturating_add(live);
     }
     global_doc_count = global_doc_count.max(1);
 
@@ -4567,8 +4598,9 @@ pub fn search_multi_shard_block_max_wand(
     let mut shard_entries: Vec<Vec<(usize, PostingDictEntryV2)>> =
         Vec::with_capacity(shards.len());
 
-    for &(pack, _) in shards {
-        if pack.num_facts() == 0 {
+    for (s_idx, &(pack, _)) in shards.iter().enumerate() {
+        let live = shard_live_docs[s_idx];
+        if pack.num_facts() == 0 || live == 0 {
             shard_entries.push(Vec::new());
             continue;
         }
@@ -4579,7 +4611,10 @@ pub fn search_multi_shard_block_max_wand(
             }
             if let Some(entry) = pack.lookup_dict(TAG_TOKEN_DICT, tok as u64) {
                 if entry.df > 0 && entry.num_blocks > 0 {
-                    global_df[q_idx] = global_df[q_idx].saturating_add(entry.df as u64);
+                    // Cap each shard's df contribution by its live document count so
+                    // tombstoned shards cannot inflate global_df past global_doc_count.
+                    let df_contrib = (entry.df as u64).min(live);
+                    global_df[q_idx] = global_df[q_idx].saturating_add(df_contrib);
                     matched_terms.push((q_idx, entry));
                 }
             }
@@ -4657,7 +4692,7 @@ pub fn search_multi_shard_block_max_wand(
         if cursors.is_empty() {
             continue;
         }
-        if heap.len() >= top_k && shard_ub_sum + 1e-6 < theta {
+        if heap.len() >= top_k && shard_ub_sum + wand_score_eps(theta) < theta {
             mstats.shards_theta_pruned += 1;
             continue;
         }
@@ -4670,11 +4705,12 @@ pub fn search_multi_shard_block_max_wand(
             }
             cursors.sort_unstable_by_key(|c| c.cur_doc());
 
+            let eps = wand_score_eps(theta);
             let mut ub_sum = 0.0f64;
             let mut pivot_idx = None;
             for (i, c) in cursors.iter().enumerate() {
                 ub_sum += c.global_max as f64;
-                if ub_sum > theta || heap.len() < top_k {
+                if heap.len() < top_k || (ub_sum > 0.0 && ub_sum + eps >= theta) {
                     pivot_idx = Some(i);
                     break;
                 }
@@ -4700,7 +4736,7 @@ pub fn search_multi_shard_block_max_wand(
                 }
             }
 
-            if heap.len() >= top_k && bm_sum + 1e-6 < theta {
+            if heap.len() >= top_k && bm_sum + eps < theta {
                 let next_after_pivot = if p_end + 1 < cursors.len() {
                     cursors[p_end + 1].cur_doc()
                 } else {
