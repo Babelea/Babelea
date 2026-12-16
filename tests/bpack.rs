@@ -2367,3 +2367,200 @@ fn issue_63_merge_v1_without_tokenizer_omits_phonetic_index_and_preserves_recall
         let _ = std::fs::remove_file(p);
     }
 }
+#[test]
+fn issue65_phonetic_index_excludes_superseded_facts() {
+    use babelea::reasoning::extract_phonetic_tokens;
+    use babelea::tokenizer::O200kTokenizer;
+
+    let tok = O200kTokenizer::new();
+    let mut store = Store::new();
+    let mut index = Index::new();
+
+    // Older fact uses Kubernetes, later superseded by Nomad.
+    let old_ids = ingest(
+        &mut store,
+        &mut index,
+        &SentenceAtomizer,
+        &tok,
+        "AlphaCluster runs Kubernetes.",
+        "infra",
+        19_500,
+    );
+    assert_eq!(old_ids.len(), 1);
+    let new_ids = ingest(
+        &mut store,
+        &mut index,
+        &SentenceAtomizer,
+        &tok,
+        "AlphaCluster runs Nomad.",
+        "infra",
+        20_100,
+    );
+    store.apply_supersession(new_ids[0], old_ids[0]);
+    assert!(
+        store.get(old_ids[0]).unwrap().superseded_by.is_some(),
+        "setup: older Kubernetes fact must be marked superseded in Store"
+    );
+
+    let bp = temp_path("issue65_phon_superseded.bpack");
+    write_bpack(&bp, &store, &index, &tok, &BuildOptions::default()).unwrap();
+    let pack = Bpack::open(&bp).unwrap();
+
+    // Superseded fact must still be findable via contains_fact_id (for LSM shadowing),
+    // yet must NOT be returned by phonetic cross-script search.
+    assert!(pack.contains_fact_id(old_ids[0]));
+    assert!(!pack.contains_fact_id(old_ids[0].wrapping_add(1)));
+
+    let q_phon = extract_phonetic_tokens("クバネティス");
+    assert!(
+        !q_phon.is_empty(),
+        "setup: Katakana query must yield phonetic tokens"
+    );
+    let hits = pack.search_phonetic_cross_script(&q_phon, None, None, 10);
+    assert!(
+        hits.iter().all(|h| h.fact_id != old_ids[0]),
+        "superseded fact must never leak into phonetic cross-script search results"
+    );
+
+    let _ = std::fs::remove_file(&bp);
+}
+
+#[test]
+fn issue65_multi_shard_lsm_shadowing_blocks_dead_superseded_and_facet_filtered_resurrection() {
+    use babelea::bpack::{
+        search_multi_shard_block_max_wand, search_multi_shard_phonetic_cross_script, Tombstone,
+    };
+    use babelea::reasoning::extract_phonetic_tokens;
+    use babelea::tokenizer::O200kTokenizer;
+
+    let tok = O200kTokenizer::new();
+    let stmt = "Kubernetes cluster runs in Tokyo.";
+
+    // Older shard (L2 base): contains `stmt` live under pack "ops" (facet bit 0).
+    let mut s_old = Store::new();
+    let mut i_old = Index::new();
+    let old_ids = ingest(&mut s_old, &mut i_old, &SentenceAtomizer, &tok, stmt, "ops", 19_500);
+    assert_eq!(old_ids.len(), 1);
+    let fid = old_ids[0];
+    let mut old_opts = BuildOptions::default();
+    old_opts.pack_facets.insert("ops".to_string(), 0);
+    let p_old = temp_path("issue65_lsm_old.bpack");
+    write_bpack(&p_old, &s_old, &i_old, &tok, &old_opts).unwrap();
+    let shard_old = Bpack::open(&p_old).unwrap();
+
+    let q_toks = tok.encode_text("Kubernetes cluster Tokyo");
+    let q_phon = extract_phonetic_tokens("クバネティス");
+
+    // Sanity check: older shard alone matches both WAND and phonetic search.
+    let (base_wand, _) =
+        search_multi_shard_block_max_wand(&[(&shard_old, None)], &q_toks, None, 8);
+    assert!(base_wand.iter().any(|h| h.fact_id == fid));
+    let base_phon =
+        search_multi_shard_phonetic_cross_script(&[(&shard_old, None)], &q_phon, None, 8);
+    assert!(base_phon.iter().any(|h| h.fact_id == fid));
+
+    // (1) Newer shard tombstones `fid` -> must NOT resurrect from older shard.
+    let mut tomb_new = Tombstone::new(shard_old.num_facts());
+    tomb_new.mark_dead(0);
+    let (wand_dead, _) = search_multi_shard_block_max_wand(
+        &[(&shard_old, None), (&shard_old, Some(&tomb_new))],
+        &q_toks,
+        None,
+        8,
+    );
+    assert!(
+        wand_dead.iter().all(|h| h.fact_id != fid),
+        "WAND must not resurrect tombstoned fact from older shard"
+    );
+    let phon_dead = search_multi_shard_phonetic_cross_script(
+        &[(&shard_old, None), (&shard_old, Some(&tomb_new))],
+        &q_phon,
+        None,
+        8,
+    );
+    assert!(
+        phon_dead.iter().all(|h| h.fact_id != fid),
+        "phonetic search must not resurrect tombstoned fact from older shard"
+    );
+
+    // (2) Newer shard supersedes `fid` -> must NOT resurrect from older shard.
+    let mut s_sup = Store::new();
+    let mut i_sup = Index::new();
+    let sup_old_ids = ingest(&mut s_sup, &mut i_sup, &SentenceAtomizer, &tok, stmt, "ops", 19_500);
+    assert_eq!(sup_old_ids[0], fid);
+    let sup_new_ids = ingest(
+        &mut s_sup,
+        &mut i_sup,
+        &SentenceAtomizer,
+        &tok,
+        "Kubernetes cluster runs in Osaka.",
+        "ops",
+        20_100,
+    );
+    s_sup.apply_supersession(sup_new_ids[0], fid);
+    assert!(s_sup.get(fid).unwrap().superseded_by.is_some());
+    let p_sup = temp_path("issue65_lsm_sup.bpack");
+    write_bpack(&p_sup, &s_sup, &i_sup, &tok, &old_opts).unwrap();
+    let shard_sup = Bpack::open(&p_sup).unwrap();
+    assert!(shard_sup.contains_fact_id(fid));
+
+    let (wand_sup, _) = search_multi_shard_block_max_wand(
+        &[(&shard_old, None), (&shard_sup, None)],
+        &q_toks,
+        None,
+        8,
+    );
+    assert!(
+        wand_sup.iter().all(|h| h.fact_id != fid),
+        "WAND must not resurrect superseded fact from older shard"
+    );
+    let phon_sup = search_multi_shard_phonetic_cross_script(
+        &[(&shard_old, None), (&shard_sup, None)],
+        &q_phon,
+        None,
+        8,
+    );
+    assert!(
+        phon_sup.iter().all(|h| h.fact_id != fid),
+        "phonetic search must not resurrect superseded fact from older shard"
+    );
+
+    // (3) Newer shard moves `fid` to facet bit 1 ("archive") -> filtering by facet bit 0 ("ops")
+    //     must NOT resurrect the older shard's facet-0 copy.
+    let mut s_facet = Store::new();
+    let mut i_facet = Index::new();
+    let facet_ids =
+        ingest(&mut s_facet, &mut i_facet, &SentenceAtomizer, &tok, stmt, "archive", 20_200);
+    assert_eq!(facet_ids[0], fid);
+    let mut facet_opts = BuildOptions::default();
+    facet_opts.pack_facets.insert("archive".to_string(), 1);
+    let p_facet = temp_path("issue65_lsm_facet.bpack");
+    write_bpack(&p_facet, &s_facet, &i_facet, &tok, &facet_opts).unwrap();
+    let shard_facet = Bpack::open(&p_facet).unwrap();
+
+    let ops_mask = Some(1u64 << 0);
+    let (wand_facet, _) = search_multi_shard_block_max_wand(
+        &[(&shard_old, None), (&shard_facet, None)],
+        &q_toks,
+        ops_mask,
+        8,
+    );
+    assert!(
+        wand_facet.iter().all(|h| h.fact_id != fid),
+        "WAND must not resurrect facet-reassigned fact from older shard"
+    );
+    let phon_facet = search_multi_shard_phonetic_cross_script(
+        &[(&shard_old, None), (&shard_facet, None)],
+        &q_phon,
+        ops_mask,
+        8,
+    );
+    assert!(
+        phon_facet.iter().all(|h| h.fact_id != fid),
+        "phonetic search must not resurrect facet-reassigned fact from older shard"
+    );
+
+    let _ = std::fs::remove_file(&p_old);
+    let _ = std::fs::remove_file(&p_sup);
+    let _ = std::fs::remove_file(&p_facet);
+}
