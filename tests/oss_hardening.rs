@@ -147,7 +147,7 @@ fn bpack_merge_isolates_facets_and_lsm_shadows_tombstones() {
     );
     write_bpack(&p1, &s1, &i1, &tok, &BuildOptions::default()).unwrap();
 
-    // Shard 2: pack "beta" has one new fact + a superseded copy of shard 1's first fact.
+    // Shard 2: pack "beta" has one new fact + a superseded copy of shard 1's first fact (same pack "alpha" -> same FactId).
     let mut s2 = Store::new();
     let mut i2 = Index::new();
     ingest(
@@ -155,7 +155,16 @@ fn bpack_merge_isolates_facets_and_lsm_shadows_tombstones() {
         &mut i2,
         &SentenceAtomizer,
         &tok,
-        "Alpha service runs on port 8081. Beta service runs on port 9090.",
+        "Alpha service runs on port 8081.",
+        "alpha",
+        20_001,
+    );
+    ingest(
+        &mut s2,
+        &mut i2,
+        &SentenceAtomizer,
+        &tok,
+        "Beta service runs on port 9090.",
         "beta",
         20_001,
     );

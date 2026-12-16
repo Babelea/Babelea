@@ -300,6 +300,9 @@ fn materialize<T: Tokenizer>(
     recorded_at: Day,
 ) -> Option<FactId> {
     let block = tokenizer.encode_fact(statement);
+    if store.has_active_direct_block(&block) {
+        return None;
+    }
     let id = fact_id_for(&block);
     if let Some(existing) = store.get(id) {
         if !existing.derived_from.is_empty() && existing.superseded_by.is_none() {

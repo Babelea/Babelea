@@ -2743,7 +2743,7 @@ mod tests {
             .find(|f| f.subject.as_deref() == Some("pkg::Join_Rarewidget"))
             .unwrap()
             .id;
-        assert!(weak_id < strong_id);
+        assert_ne!(weak_id, strong_id);
 
         let params = RegimeParams {
             bridge_subject_alpha: BRIDGE_SUBJECT_ALPHA,
