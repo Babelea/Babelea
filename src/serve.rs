@@ -1354,7 +1354,7 @@ fn dispatch_tool<T: Tokenizer>(
                 None => return Err(DispatchError::InvalidParams("missing required integer/string 'fact_id'".to_string())),
             };
             let removed = engine
-                .tombstone_fact(fact_id)
+                .tombstone_fact_synced(tokenizer, fact_id)
                 .map_err(|e| e.to_string())?;
             Ok(obj(vec![
                 ("fact_id", JsonVal::Str(fact_id.to_string())),
