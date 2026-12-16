@@ -671,7 +671,7 @@ fn phase2_zero_tokenizer_k_way_merge_bpacks_across_shards_tombstones_and_collisi
     write_bpack(&p_b, &st_b, &ix_b, &tok, &BuildOptions::default()).unwrap();
     let pack_b = Bpack::open(&p_b).unwrap();
 
-    // Shard C (newest): collides on "Shared cache cluster uses allkeys-lru eviction." with updated title & recorded_at
+    // Shard C (newest): collides on "Shared cache cluster uses allkeys-lru eviction." (same pack & title -> same FactId) with updated span & recorded_at
     let mut st_c = Store::new();
     let mut ix_c = Index::new();
     ingest_raw_facts(
@@ -682,9 +682,9 @@ fn phase2_zero_tokenizer_k_way_merge_bpacks_across_shards_tombstones_and_collisi
             statement: "Shared cache cluster uses allkeys-lru eviction.".to_string(),
             source_span: (500, 547),
             aliases: vec![],
-            title: Some("TitleV2Newest".to_string()),
+            title: Some("TitleV1".to_string()),
         }],
-        "pack_c_new",
+        "pack_a",
         20_200,
     );
     let p_c = temp_path("p2_shard_c.bpack");
@@ -716,12 +716,12 @@ fn phase2_zero_tokenizer_k_way_merge_bpacks_across_shards_tombstones_and_collisi
         assert!(!tok.decode(&merged.fact_tokens(h.dense_id)).contains("8080"));
     }
 
-    // FactId collision must retain Shard C's newest title, pack name, span, and recorded_at.
+    // FactId collision must retain Shard C's newest span and recorded_at while preserving title and pack name.
     let (cache_hits, _) = merged.search_block_max_wand(&tok.encode_text("allkeys-lru eviction"), None, None, 3);
     assert!(!cache_hits.is_empty());
     let top_d = cache_hits[0].dense_id;
-    assert_eq!(merged.fact_title(top_d), Some("TitleV2Newest"));
-    assert_eq!(merged.fact_pack_name(top_d), Some("pack_c_new"));
+    assert_eq!(merged.fact_title(top_d), Some("TitleV1"));
+    assert_eq!(merged.fact_pack_name(top_d), Some("pack_a"));
     assert_eq!(merged.fact_recorded_day(top_d), Some(20_200));
     assert_eq!(merged.fact_span(top_d), Some((500, 547)));
 
@@ -2530,10 +2530,10 @@ fn issue65_multi_shard_lsm_shadowing_blocks_dead_superseded_and_facet_filtered_r
     let mut s_facet = Store::new();
     let mut i_facet = Index::new();
     let facet_ids =
-        ingest(&mut s_facet, &mut i_facet, &SentenceAtomizer, &tok, stmt, "archive", 20_200);
+        ingest(&mut s_facet, &mut i_facet, &SentenceAtomizer, &tok, stmt, "ops", 20_200);
     assert_eq!(facet_ids[0], fid);
     let mut facet_opts = BuildOptions::default();
-    facet_opts.pack_facets.insert("archive".to_string(), 1);
+    facet_opts.pack_facets.insert("ops".to_string(), 1);
     let p_facet = temp_path("issue65_lsm_facet.bpack");
     write_bpack(&p_facet, &s_facet, &i_facet, &tok, &facet_opts).unwrap();
     let shard_facet = Bpack::open(&p_facet).unwrap();
