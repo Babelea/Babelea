@@ -641,7 +641,7 @@ pub fn pack<T: Tokenizer>(
         for (id, score) in candidates.iter_mut() {
             if store.get(*id).is_some_and(|f| {
                 f.predicate.as_deref().is_some_and(|p| {
-                    p.split(' ').any(|w| w == "purpose")
+                    p.split_whitespace().any(|w| w == "purpose")
                 })
             }) {
                 *score *= purpose_boost;
@@ -1401,7 +1401,7 @@ pub fn pack<T: Tokenizer>(
             // improve the ratio. Ties keep the earlier candidate.
             if gain >= 0.0
                 && gain_alpha >= 0.0
-                && best.is_some_and(|(_, r)| gain / (base_cost as f64).powf(gain_alpha) <= r)
+                && best.is_some_and(|(_, r)| gain / (base_cost.max(1) as f64).powf(gain_alpha) <= r)
             {
                 continue;
             }
@@ -1409,7 +1409,7 @@ pub fn pack<T: Tokenizer>(
             if used + cost > cfg.budget_tokens {
                 continue;
             }
-            let ratio = gain / (cost as f64).powf(gain_alpha);
+            let ratio = gain / (cost.max(1) as f64).powf(gain_alpha);
             if best.map(|(_, r)| ratio > r).unwrap_or(true) {
                 best = Some((i, ratio));
             }
@@ -1746,10 +1746,40 @@ fn is_jp_confidence_stop_stem(s: &str) -> bool {
     )
 }
 
+/// Check whether an ASCII word/phrase `needle` appears in `haystack` (both ASCII-lowercased)
+/// without adjacent ASCII letters. Unlike `contains_at_word_boundary`, adjacent CJK characters
+/// or digits (e.g. `"100USDです"`, `"代表TEL:"`, `"5days"`) count as valid boundaries while
+/// English substrings (`"coffee"` for `"fee"`, `"hotel"` for `"tel"`) are still rejected.
+fn contains_ascii_word(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let mut start = 0usize;
+    while let Some(pos) = haystack[start..].find(needle) {
+        let begin = start + pos;
+        let end = begin + needle.len();
+        let before_ok = haystack[..begin]
+            .chars()
+            .next_back()
+            .map(|c| !c.is_ascii_alphabetic())
+            .unwrap_or(true);
+        let after_ok = haystack[end..]
+            .chars()
+            .next()
+            .map(|c| !c.is_ascii_alphabetic())
+            .unwrap_or(true);
+        if before_ok && after_ok {
+            return true;
+        }
+        start = begin + needle.chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+    }
+    false
+}
+
 /// Detect whether `"how much"` in `ql` (already ASCII-lowercased) is asking for a monetary
 /// price/cost rather than a non-monetary quantity (e.g., `"how much memory"` or `"how much time"`).
 fn how_much_asks_price(ql: &str) -> bool {
-    if !contains_at_word_boundary(ql, "how much") {
+    if !contains_ascii_word(ql, "how much") {
         return false;
     }
     const MONEY_CUES: &[&str] = &[
@@ -1783,14 +1813,47 @@ fn how_much_asks_price(ql: &str) -> bool {
         "bill",
         "worth",
     ];
-    if MONEY_CUES.iter().any(|w| contains_at_word_boundary(ql, w)) {
+    if MONEY_CUES.iter().any(|w| contains_ascii_word(ql, w)) {
         return true;
     }
-    if contains_at_word_boundary(ql, "how much is")
-        || contains_at_word_boundary(ql, "how much are")
-        || contains_at_word_boundary(ql, "how much was")
-        || contains_at_word_boundary(ql, "how much were")
-        || contains_at_word_boundary(ql, "how much for")
+    const NON_MONETARY_QUANTITIES: &[&str] = &[
+        "memory",
+        "ram",
+        "disk",
+        "storage",
+        "cpu",
+        "bandwidth",
+        "latency",
+        "time",
+        "duration",
+        "weight",
+        "mass",
+        "distance",
+        "height",
+        "length",
+        "width",
+        "area",
+        "volume",
+        "capacity",
+        "power",
+        "energy",
+        "battery",
+        "calories",
+        "sugar",
+        "water",
+        "temperature",
+    ];
+    if NON_MONETARY_QUANTITIES
+        .iter()
+        .any(|w| contains_ascii_word(ql, w))
+    {
+        return false;
+    }
+    if contains_ascii_word(ql, "how much is")
+        || contains_ascii_word(ql, "how much are")
+        || contains_ascii_word(ql, "how much was")
+        || contains_ascii_word(ql, "how much were")
+        || contains_ascii_word(ql, "how much for")
     {
         return true;
     }
@@ -1800,22 +1863,34 @@ fn how_much_asks_price(ql: &str) -> bool {
 }
 
 /// Detect standalone Japanese interrogative `"いつ"` ("when"), excluding non-interrogative
-/// compounds such as `"いつも"`, `"いつか"`, `"いつでも"`, `"こいつ"`, `"あいつ"`, `"そいつ"`, `"どいつ"`.
+/// compounds such as `"いつも"`, `"いつか"`, `"いつでも"`, `"こいつ"`, `"あいつ"`, `"そいつ"`, `"どいつ"`,
+/// and compound verbs like `"おもいつく"`, `"おいつく"`, `"くいつく"`, `"すいつく"`.
 fn contains_standalone_itsu(query: &str) -> bool {
     let needle = "いつ";
     for (idx, _) in query.match_indices(needle) {
-        if let Some(prev) = query[..idx].chars().next_back() {
-            if matches!(prev, 'こ' | 'そ' | 'あ' | 'ど' | 'い' | 'き' | 'し' | 'ち' | 'に' | 'ひ' | 'み' | 'り') {
+        let prev = query[..idx].chars().next_back();
+        if let Some(p) = prev {
+            if matches!(p, 'こ' | 'そ' | 'あ' | 'ど') {
                 continue;
             }
         }
         let rest = &query[idx + needle.len()..];
+        if let Some(p) = prev {
+            if matches!(p, 'も' | 'お' | 'く' | 'す' | 'ぬ')
+                && rest.starts_with(['く', 'き', 'け', 'か', 'い'])
+            {
+                continue;
+            }
+        }
         if rest.starts_with('も')
             || rest.starts_with("でも")
             || rest.starts_with("しか")
             || rest.starts_with("になく")
             || rest.starts_with("のま")
             || rest.starts_with("の間")
+            || rest.starts_with("わる")
+            || rest.starts_with("わり")
+            || rest.starts_with("わっ")
             || (rest.starts_with('か') && !rest.starts_with("から"))
         {
             continue;
@@ -1833,7 +1908,15 @@ pub fn assess_pack_confidence<T: Tokenizer>(
     scored: &[(FactId, f64)],
     pack: &Pack,
 ) -> ConfidenceReport {
-    let score_map: std::collections::HashMap<FactId, f64> = scored.iter().copied().collect();
+    let mut score_map: std::collections::HashMap<FactId, f64> = std::collections::HashMap::new();
+    for &(id, s) in scored {
+        if s.is_finite() && s >= 0.0 {
+            score_map
+                .entry(id)
+                .and_modify(|cur| *cur = cur.max(s))
+                .or_insert(s);
+        }
+    }
     let hits: Vec<(f64, Vec<TokenId>)> = pack
         .facts
         .iter()
@@ -1870,10 +1953,10 @@ pub fn violates_interrogative_attribute_gate(query: &str, evidence_texts: &[Stri
         || query.contains("コスト")
         || query.contains("費用")
         || how_much_asks_price(&ql)
-        || contains_at_word_boundary(&ql, "monthly cost")
-        || contains_at_word_boundary(&ql, "monthly price")
-        || contains_at_word_boundary(&ql, "price of")
-        || contains_at_word_boundary(&ql, "admission fee");
+        || contains_ascii_word(&ql, "monthly cost")
+        || contains_ascii_word(&ql, "monthly price")
+        || contains_ascii_word(&ql, "price of")
+        || contains_ascii_word(&ql, "admission fee");
     if asks_price {
         let has_money = evidence_texts.iter().any(|s| {
             let sl = s.to_ascii_lowercase();
@@ -1886,24 +1969,23 @@ pub fn violates_interrogative_attribute_gate(query: &str, evidence_texts: &[Stri
                 || s.contains("価格")
                 || s.contains("予算")
                 || s.contains("入館料")
-                || s.contains('$')
-                || s.contains('¥')
-                || contains_at_word_boundary(&sl, "dollar")
-                || contains_at_word_boundary(&sl, "dollars")
-                || contains_at_word_boundary(&sl, "usd")
-                || contains_at_word_boundary(&sl, "yen")
-                || contains_at_word_boundary(&sl, "jpy")
-                || contains_at_word_boundary(&sl, "eur")
-                || contains_at_word_boundary(&sl, "euro")
-                || contains_at_word_boundary(&sl, "euros")
-                || contains_at_word_boundary(&sl, "cost")
-                || contains_at_word_boundary(&sl, "costs")
-                || contains_at_word_boundary(&sl, "price")
-                || contains_at_word_boundary(&sl, "prices")
-                || contains_at_word_boundary(&sl, "priced")
-                || contains_at_word_boundary(&sl, "fee")
-                || contains_at_word_boundary(&sl, "fees")
-                || contains_at_word_boundary(&sl, "free")
+                || s.contains(['$', '¥', '￥', '＄', '€', '£'])
+                || contains_ascii_word(&sl, "dollar")
+                || contains_ascii_word(&sl, "dollars")
+                || contains_ascii_word(&sl, "usd")
+                || contains_ascii_word(&sl, "yen")
+                || contains_ascii_word(&sl, "jpy")
+                || contains_ascii_word(&sl, "eur")
+                || contains_ascii_word(&sl, "euro")
+                || contains_ascii_word(&sl, "euros")
+                || contains_ascii_word(&sl, "cost")
+                || contains_ascii_word(&sl, "costs")
+                || contains_ascii_word(&sl, "price")
+                || contains_ascii_word(&sl, "prices")
+                || contains_ascii_word(&sl, "priced")
+                || contains_ascii_word(&sl, "fee")
+                || contains_ascii_word(&sl, "fees")
+                || contains_ascii_word(&sl, "free")
         });
         if !has_money {
             return true;
@@ -1916,12 +1998,13 @@ pub fn violates_interrogative_attribute_gate(query: &str, evidence_texts: &[Stri
         || query.contains("何曜日")
         || query.contains("有効期限")
         || ql.starts_with("when ")
-        || contains_at_word_boundary(&ql, "what time")
-        || contains_at_word_boundary(&ql, "expiration date");
+        || contains_ascii_word(&ql, "what time")
+        || contains_ascii_word(&ql, "expiration date");
     if asks_time {
         let has_time = evidence_texts.iter().any(|s| {
             let sl = s.to_ascii_lowercase();
-            s.chars().any(|c| c.is_ascii_digit())
+            s.chars()
+                .any(|c| c.is_ascii_digit() || ('０'..='９').contains(&c))
                 || s.contains("曜日")
                 || s.contains("昨日")
                 || s.contains("明日")
@@ -1929,36 +2012,36 @@ pub fn violates_interrogative_attribute_gate(query: &str, evidence_texts: &[Stri
                 || s.contains("深夜")
                 || s.contains("午前")
                 || s.contains("午後")
-                || contains_at_word_boundary(&sl, "monday")
-                || contains_at_word_boundary(&sl, "tuesday")
-                || contains_at_word_boundary(&sl, "wednesday")
-                || contains_at_word_boundary(&sl, "thursday")
-                || contains_at_word_boundary(&sl, "friday")
-                || contains_at_word_boundary(&sl, "saturday")
-                || contains_at_word_boundary(&sl, "sunday")
-                || contains_at_word_boundary(&sl, "today")
-                || contains_at_word_boundary(&sl, "tomorrow")
-                || contains_at_word_boundary(&sl, "yesterday")
-                || contains_at_word_boundary(&sl, "second")
-                || contains_at_word_boundary(&sl, "seconds")
-                || contains_at_word_boundary(&sl, "minute")
-                || contains_at_word_boundary(&sl, "minutes")
-                || contains_at_word_boundary(&sl, "hour")
-                || contains_at_word_boundary(&sl, "hours")
-                || contains_at_word_boundary(&sl, "hourly")
-                || contains_at_word_boundary(&sl, "day")
-                || contains_at_word_boundary(&sl, "days")
-                || contains_at_word_boundary(&sl, "daily")
-                || contains_at_word_boundary(&sl, "week")
-                || contains_at_word_boundary(&sl, "weeks")
-                || contains_at_word_boundary(&sl, "weekly")
-                || contains_at_word_boundary(&sl, "month")
-                || contains_at_word_boundary(&sl, "months")
-                || contains_at_word_boundary(&sl, "monthly")
-                || contains_at_word_boundary(&sl, "year")
-                || contains_at_word_boundary(&sl, "years")
-                || contains_at_word_boundary(&sl, "yearly")
-                || contains_at_word_boundary(&sl, "annual")
+                || contains_ascii_word(&sl, "monday")
+                || contains_ascii_word(&sl, "tuesday")
+                || contains_ascii_word(&sl, "wednesday")
+                || contains_ascii_word(&sl, "thursday")
+                || contains_ascii_word(&sl, "friday")
+                || contains_ascii_word(&sl, "saturday")
+                || contains_ascii_word(&sl, "sunday")
+                || contains_ascii_word(&sl, "today")
+                || contains_ascii_word(&sl, "tomorrow")
+                || contains_ascii_word(&sl, "yesterday")
+                || contains_ascii_word(&sl, "second")
+                || contains_ascii_word(&sl, "seconds")
+                || contains_ascii_word(&sl, "minute")
+                || contains_ascii_word(&sl, "minutes")
+                || contains_ascii_word(&sl, "hour")
+                || contains_ascii_word(&sl, "hours")
+                || contains_ascii_word(&sl, "hourly")
+                || contains_ascii_word(&sl, "day")
+                || contains_ascii_word(&sl, "days")
+                || contains_ascii_word(&sl, "daily")
+                || contains_ascii_word(&sl, "week")
+                || contains_ascii_word(&sl, "weeks")
+                || contains_ascii_word(&sl, "weekly")
+                || contains_ascii_word(&sl, "month")
+                || contains_ascii_word(&sl, "months")
+                || contains_ascii_word(&sl, "monthly")
+                || contains_ascii_word(&sl, "year")
+                || contains_ascii_word(&sl, "years")
+                || contains_ascii_word(&sl, "yearly")
+                || contains_ascii_word(&sl, "annual")
         });
         if !has_time {
             return true;
@@ -1966,15 +2049,15 @@ pub fn violates_interrogative_attribute_gate(query: &str, evidence_texts: &[Stri
     }
 
     let asks_phone = query.contains("電話番号")
-        || contains_at_word_boundary(&ql, "phone number")
-        || contains_at_word_boundary(&ql, "telephone");
+        || contains_ascii_word(&ql, "phone number")
+        || contains_ascii_word(&ql, "telephone");
     if asks_phone {
         let has_phone = evidence_texts.iter().any(|s| {
             let sl = s.to_ascii_lowercase();
             s.contains("電話")
-                || contains_at_word_boundary(&sl, "tel")
-                || contains_at_word_boundary(&sl, "phone")
-                || contains_at_word_boundary(&sl, "telephone")
+                || contains_ascii_word(&sl, "tel")
+                || contains_ascii_word(&sl, "phone")
+                || contains_ascii_word(&sl, "telephone")
         });
         if !has_phone {
             return true;
@@ -3100,6 +3183,68 @@ mod tests {
             apack.facts.contains(&aids[1]),
             "algebra-derived conclusion must remain exempt from marginal floor when subject anchor is disabled"
         );
+    }
+
+    #[test]
+    fn issue_71_counterexamples_jp_en_boundary_itsu_and_dup_nan_scores() {
+        // 1) JP/EN and digit boundaries in interrogative attribute gate.
+        assert!(!violates_interrogative_attribute_gate(
+            "月額料金はいくらですか？",
+            &["プランは100USDです。".to_string()],
+        ));
+        assert!(!violates_interrogative_attribute_gate(
+            "電話番号を教えてください",
+            &["代表TEL: 03-1234-5678".to_string()],
+        ));
+        assert!(!violates_interrogative_attribute_gate(
+            "How much is the memory limit?",
+            &["The memory limit is 512MB.".to_string()],
+        ));
+        assert!(!violates_interrogative_attribute_gate(
+            "開始時刻はいつですか？",
+            &["開始は１０時です。".to_string()],
+        ));
+
+        // 2) Standalone "いつ" after particles/nouns ending in に/り/み/し must trigger time gate,
+        //    while compound verbs ("おもいつく") must not.
+        assert!(violates_interrogative_attribute_gate(
+            "東京にいつ着きますか？",
+            &["東京駅は千代田区にあります。".to_string()],
+        ));
+        assert!(violates_interrogative_attribute_gate(
+            "締め切りいつですか？",
+            &["提出先は事務局です。".to_string()],
+        ));
+        assert!(!violates_interrogative_attribute_gate(
+            "アイデアをおもいつくコツは？",
+            &["散歩すると発想が広がります。".to_string()],
+        ));
+
+        // 3) Duplicate FactId with trailing NaN/negative score must not corrupt assess_pack_confidence.
+        let bpe = crate::tokenizer::O200kTokenizer::new();
+        let (mut store, mut index) = (Store::new(), Index::new());
+        let ids = ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &bpe,
+            "Tokyo Tower is in Minato.",
+            "geo",
+            1,
+        );
+        let p = Pack {
+            facts: vec![ids[0]],
+            total_tokens: 6,
+        };
+        let rep = assess_pack_confidence(
+            &store,
+            &bpe,
+            "Tokyo Tower Minato",
+            &[(ids[0], 3.5), (ids[0], f64::NAN), (ids[0], -1.0)],
+            &p,
+        );
+        assert_eq!(rep.level, PackConfidence::Grounded);
+        assert_eq!(rep.top_score, 3.5);
     }
 }
 
