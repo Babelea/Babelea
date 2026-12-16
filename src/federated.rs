@@ -759,19 +759,27 @@ impl FederatedMount {
         if wave1_all.is_empty() {
             return (Vec::new(), 0, Vec::new(), Vec::new());
         }
-        for fh in &mut wave1_all {
-            let dec = tokenizer.decode(&fh.tokens);
+        let wave1_decoded: Vec<String> = wave1_all
+            .iter()
+            .map(|fh| tokenizer.decode(&fh.tokens))
+            .collect();
+        let active_q_phons = crate::reasoning::filter_phonetic_tokens_for_lexical_matches(
+            query,
+            &q_phons,
+            &wave1_decoded,
+        );
+        for (fh, dec) in wave1_all.iter_mut().zip(wave1_decoded.iter()) {
             let dec_low = dec.to_ascii_lowercase();
             let unit_hits = q_units
                 .iter()
                 .filter(|u| dec.contains(u.as_str()) || dec_low.contains(&u.to_ascii_lowercase()))
                 .count();
-            let phon_hits = if q_phons.is_empty() {
+            let phon_hits = if active_q_phons.is_empty() {
                 0
             } else {
                 crate::reasoning::count_cross_script_phonetic_hits(
-                    &q_phons,
-                    &crate::reasoning::extract_phonetic_tokens(&dec),
+                    &active_q_phons,
+                    &crate::reasoning::extract_phonetic_tokens(dec),
                 )
             };
             fh.routed_score += (unit_hits as f64) * 2.5 + (phon_hits as f64) * 0.75;
