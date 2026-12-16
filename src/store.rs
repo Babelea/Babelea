@@ -44,6 +44,10 @@ pub struct Store {
     /// composition (SPEC §9.6) — capital facts of a citizen's
     /// country, born-in facts of a creator.
     relation_by_subject: HashMap<String, HashSet<FactId>>,
+    /// Active direct-fact content counts keyed by `fact_id_for(&fact.block)` so
+    /// derivation can check in O(1) whether an identical direct statement exists
+    /// even when direct fact ids are scoped by source pack / title.
+    direct_content_counts: HashMap<FactId, usize>,
     version: u64,
 }
 
@@ -101,6 +105,12 @@ impl Store {
                         .insert(fact.id);
                 }
             }
+            if fact.derived_from.is_empty() {
+                *self
+                    .direct_content_counts
+                    .entry(crate::fact::fact_id_for(&fact.block))
+                    .or_insert(0) += 1;
+            }
         }
     }
 
@@ -150,8 +160,27 @@ impl Store {
             if let Some(key) = supersession_key(fact) {
                 self.index_remove(&key, fact.id);
             }
+            if fact.derived_from.is_empty() {
+                let content_id = crate::fact::fact_id_for(&fact.block);
+                if let Some(count) = self.direct_content_counts.get_mut(&content_id) {
+                    *count = count.saturating_sub(1);
+                    if *count == 0 {
+                        self.direct_content_counts.remove(&content_id);
+                    }
+                }
+            }
         }
         self.relation_index_remove(fact);
+    }
+
+    /// Returns whether an active direct (non-derived) fact with the exact same
+    /// token block is currently stored.
+    pub fn has_active_direct_block(&self, block: &crate::fact::TokenBlock) -> bool {
+        self.direct_content_counts
+            .get(&crate::fact::fact_id_for(block))
+            .copied()
+            .unwrap_or(0)
+            > 0
     }
 
     pub fn insert(&mut self, fact: Fact) {
@@ -270,7 +299,8 @@ impl Store {
     pub fn clear_dangling_links(
         &mut self,
         removed: &std::collections::HashMap<FactId, Option<crate::fact::Day>>,
-    ) {
+    ) -> Vec<FactId> {
+        let mut changed = false;
         let mut reactivated: Vec<FactId> = Vec::new();
         for f in self.facts.values_mut() {
             if f.supersedes
@@ -278,6 +308,7 @@ impl Store {
                 .unwrap_or(false)
             {
                 f.supersedes = None;
+                changed = true;
             }
             if let Some(sup) = f.superseded_by {
                 if let Some(sup_from) = removed.get(&sup) {
@@ -286,16 +317,22 @@ impl Store {
                         f.valid_to = None;
                     }
                     reactivated.push(f.id);
+                    changed = true;
                 }
             }
         }
+        reactivated.sort_unstable();
         // Facts whose superseder was removed are active again and
         // rejoin the candidate and relation indexes.
-        for id in reactivated {
+        for &id in &reactivated {
             if let Some(fact) = self.facts.get(&id).cloned() {
                 self.index_add(&fact);
             }
         }
+        if changed {
+            self.version += 1;
+        }
+        reactivated
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -335,5 +372,63 @@ impl Store {
     /// All facts in the store, including superseded ones.
     pub fn all_facts(&self) -> impl Iterator<Item = &Fact> {
         self.facts.values()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fact::{fact_id_for_source, SourceRef, TokenBlock, TokenId};
+
+    fn mk_fact(pack: &str, tok: TokenId, valid_from: Option<crate::fact::Day>) -> Fact {
+        let block = TokenBlock { tokens: vec![tok] };
+        let id = fact_id_for_source(&block, pack, None);
+        Fact {
+            id,
+            surface_tokens: vec![tok],
+            folded_tokens: Vec::new(),
+            word_hashes: Vec::new(),
+            block,
+            entities: Vec::new(),
+            kind: FactKind::Assertion,
+            valid_from,
+            valid_to: None,
+            validity_explicit: false,
+            recorded_at: 0,
+            supersedes: None,
+            superseded_by: None,
+            subject: Some("acme".into()),
+            predicate: Some("ceo".into()),
+            predicate_token_seqs: Vec::new(),
+            predicate_ids: Vec::new(),
+            source: SourceRef {
+                pack: pack.into(),
+                span: (0, 0),
+                title: None,
+            },
+            relation: None,
+            derived_from: Vec::new(),
+            derivation_depth: 0,
+        }
+    }
+
+    #[test]
+    fn clear_dangling_links_bumps_version_and_returns_reactivated_ids() {
+        let mut store = Store::new();
+        let f1 = mk_fact("p1", 1, Some(100));
+        let f2 = mk_fact("p2", 2, Some(200));
+        let f1_id = f1.id;
+        let f2_id = f2.id;
+        store.insert(f1);
+        store.insert(f2);
+        store.apply_supersession(f2_id, f1_id);
+        let removed_f2 = store.remove(f2_id).unwrap();
+        let v_before = store.version();
+        let mut removed = HashMap::new();
+        removed.insert(f2_id, removed_f2.valid_from);
+        let reactivated = store.clear_dangling_links(&removed);
+        assert_eq!(reactivated, vec![f1_id]);
+        assert!(store.version() > v_before);
+        assert!(store.get(f1_id).unwrap().superseded_by.is_none());
     }
 }

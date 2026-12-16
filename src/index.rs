@@ -9,7 +9,7 @@
 //! declares the hierarchy node type.
 
 use crate::fact::{Fact, FactId, TokenId};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Fan-out of the hierarchical index.
 pub const FAN_OUT: usize = 60;
@@ -46,6 +46,9 @@ pub struct Index {
     /// listed (as in the token postings); bridge scoring filters
     /// to active facts, so degrees match the rebuilt map exactly.
     pub entity_postings: HashMap<String, Vec<FactId>>,
+    /// Set of currently indexed fact ids so `add` and `remove` are idempotent
+    /// and `doc_count` / `df` / `word_df` never drift out of sync.
+    pub indexed_ids: HashSet<FactId>,
 }
 
 impl Index {
@@ -54,6 +57,9 @@ impl Index {
     }
 
     pub fn add(&mut self, fact: &Fact) {
+        if !self.indexed_ids.insert(fact.id) {
+            return;
+        }
         self.doc_count += 1;
         let mut seen = std::collections::HashSet::new();
         for &t in &fact.surface_tokens {
@@ -91,7 +97,7 @@ impl Index {
             // Unseen token: maximum surprisal under this store.
             return (self.doc_count as f64 + 1.0).log2();
         }
-        (self.doc_count as f64 / df).log2()
+        (self.doc_count as f64 / df).log2().max(0.0)
     }
 
     /// Remove one fact's contributions (the exact inverse of
@@ -99,6 +105,9 @@ impl Index {
     /// zeroed entries dropped, posting lists lose the id. Used by
     /// patch replacement (`ingest::remove_patch`).
     pub fn remove(&mut self, fact: &Fact) {
+        if !self.indexed_ids.remove(&fact.id) {
+            return;
+        }
         self.doc_count = self.doc_count.saturating_sub(1);
         let mut seen = std::collections::HashSet::new();
         for &t in &fact.surface_tokens {
@@ -158,7 +167,7 @@ impl Index {
         if df <= 0.0 {
             return (self.doc_count as f64 + 1.0).log2();
         }
-        (self.doc_count as f64 / df).log2()
+        (self.doc_count as f64 / df).log2().max(0.0)
     }
 
     /// Candidate facts sharing at least one surface token with the query.
@@ -178,5 +187,76 @@ impl Index {
         out.sort_unstable();
         out.dedup();
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fact::{fact_id_for, FactKind, SourceRef, TokenBlock};
+
+    fn dummy_fact(id: FactId, tokens: Vec<TokenId>, words: Vec<u64>) -> Fact {
+        Fact {
+            id,
+            surface_tokens: tokens.clone(),
+            folded_tokens: Vec::new(),
+            word_hashes: words,
+            block: TokenBlock { tokens },
+            entities: Vec::new(),
+            kind: FactKind::Assertion,
+            valid_from: None,
+            valid_to: None,
+            validity_explicit: false,
+            recorded_at: 0,
+            supersedes: None,
+            superseded_by: None,
+            subject: None,
+            predicate: None,
+            predicate_token_seqs: Vec::new(),
+            predicate_ids: Vec::new(),
+            source: SourceRef {
+                pack: "p".into(),
+                span: (0, 0),
+                title: None,
+            },
+            relation: None,
+            derived_from: Vec::new(),
+            derivation_depth: 0,
+        }
+    }
+
+    #[test]
+    fn index_add_and_remove_are_idempotent_and_keep_surprisal_non_negative() {
+        let mut idx = Index::new();
+        let f1 = dummy_fact(fact_id_for(&TokenBlock { tokens: vec![1, 2] }), vec![1, 2], vec![10]);
+        let f2 = dummy_fact(fact_id_for(&TokenBlock { tokens: vec![2, 3] }), vec![2, 3], vec![10]);
+        let unregistered = dummy_fact(fact_id_for(&TokenBlock { tokens: vec![1, 2, 3] }), vec![1, 2, 3], vec![10]);
+
+        // Duplicate add must not inflate doc_count, df, or postings.
+        idx.add(&f1);
+        idx.add(&f1);
+        assert_eq!(idx.doc_count, 1);
+        assert_eq!(idx.df.get(&1), Some(&1));
+        assert_eq!(idx.postings.get(&1).map(Vec::len), Some(1));
+        assert!(idx.surprisal(1) >= 0.0);
+
+        idx.add(&f2);
+        assert_eq!(idx.doc_count, 2);
+        assert_eq!(idx.df.get(&2), Some(&2));
+
+        // Removing an unregistered fact must be a no-op (no negative surprisal or df drift).
+        idx.remove(&unregistered);
+        assert_eq!(idx.doc_count, 2);
+        assert_eq!(idx.df.get(&2), Some(&2));
+        assert!(idx.surprisal(2) >= 0.0);
+        assert!(idx.word_surprisal(10) >= 0.0);
+
+        // Removing the same fact twice must only decrement once.
+        idx.remove(&f1);
+        idx.remove(&f1);
+        assert_eq!(idx.doc_count, 1);
+        assert_eq!(idx.df.get(&1), None);
+        assert_eq!(idx.df.get(&2), Some(&1));
+        assert!(idx.surprisal(2) >= 0.0);
     }
 }

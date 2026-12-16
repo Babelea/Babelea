@@ -43,7 +43,7 @@
 
 use crate::entities::extract_entities_with_spans;
 use crate::fact::{
-    fact_id_for, Day, Entity, Fact, FactId, FactKind, RelationEdge, RelationKind, SourceRef,
+    fact_id_for_source, Day, Entity, Fact, FactId, FactKind, RelationEdge, RelationKind, SourceRef,
     TokenId,
 };
 use crate::index::Index;
@@ -535,6 +535,56 @@ fn interval_contains_exception(
 /// the surviving patches. `recorded_at` is the day derivation's
 /// current-conclusion gate is evaluated against. Returns the
 /// number of facts removed.
+/// Canonical supersession predicate shared by forward ingest, reverse-order
+/// ingest, and reactivated-fact reconciliation in [`remove_patch`].
+fn should_supersede_fact(newer: &Fact, older: &Fact, allow_same_day: bool) -> bool {
+    if newer.id == older.id
+        || newer.subject.is_none()
+        || newer.subject != older.subject
+        || newer.predicate != older.predicate
+        || newer.kind != older.kind
+    {
+        return false;
+    }
+    let (Some(new_vf), Some(old_vf)) = (newer.valid_from, older.valid_from) else {
+        return false;
+    };
+    let date_ok = if allow_same_day {
+        old_vf <= new_vf
+    } else {
+        old_vf < new_vf
+    };
+    if !date_ok {
+        return false;
+    }
+    if (newer.validity_explicit || older.validity_explicit)
+        && (intervals_disjoint(
+            newer.valid_from,
+            newer.valid_to,
+            older.valid_from,
+            older.valid_to,
+        ) || interval_contains_exception(
+            older.valid_from,
+            older.valid_to,
+            newer.valid_from,
+            newer.valid_to,
+        ))
+    {
+        return false;
+    }
+    if crate::derive::derivation_enabled() {
+        if let (Some(new_rel), Some(old_rel)) = (&newer.relation, &older.relation) {
+            if new_rel.kind.is_multi_valued()
+                && new_rel.kind == old_rel.kind
+                && new_rel.object != old_rel.object
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 pub fn remove_patch<T: Tokenizer>(
     store: &mut Store,
     index: &mut Index,
@@ -542,7 +592,19 @@ pub fn remove_patch<T: Tokenizer>(
     tokenizer: &T,
     recorded_at: Day,
 ) -> usize {
-    let ids = store.pack_fact_ids(pack);
+    // Only delete direct (non-derived) facts owned by `pack`; derived facts are
+    // reconciled by well-founded provenance grounding in `retract_derived` so
+    // conclusions with surviving provenance from other patches are preserved.
+    let ids: Vec<FactId> = store
+        .pack_fact_ids(pack)
+        .into_iter()
+        .filter(|&id| {
+            store
+                .get(id)
+                .map(|f| f.derived_from.is_empty())
+                .unwrap_or(false)
+        })
+        .collect();
     let mut removed_from: std::collections::HashMap<FactId, Option<Day>> =
         std::collections::HashMap::new();
     for id in ids {
@@ -553,12 +615,58 @@ pub fn remove_patch<T: Tokenizer>(
     }
     let removed = removed_from.len();
     if removed > 0 {
-        store.clear_dangling_links(&removed_from);
-        // Derived facts filed under surviving patches whose
-        // premises were in the removed patch are retracted
-        // (SPEC §9.3); derived facts of the removed patch itself
-        // were removed with it above.
-        let dead: std::collections::HashSet<FactId> = removed_from.keys().copied().collect();
+        let reactivated = store.clear_dangling_links(&removed_from);
+        let mut dead: std::collections::HashSet<FactId> = removed_from.keys().copied().collect();
+
+        // Re-evaluate supersession for facts reactivated by removing an intermediate
+        // patch: if a surviving newer fact already covers a reactivated fact, re-link
+        // supersession immediately so the old fact does not coexist or re-derive.
+        for rid in reactivated {
+            let Some(rfact) = store.get(rid).cloned() else {
+                continue;
+            };
+            if rfact.superseded_by.is_some() {
+                continue;
+            }
+            let Some(subj) = rfact.subject.as_deref() else {
+                continue;
+            };
+            let candidates =
+                store.supersession_candidates(subj, rfact.predicate.as_deref(), rfact.kind);
+            let superseder = candidates
+                .iter()
+                .filter_map(|&cid| store.get(cid))
+                .filter(|other| {
+                    should_supersede_fact(other, &rfact, false)
+                        || (should_supersede_fact(other, &rfact, true)
+                            && (other.recorded_at > rfact.recorded_at
+                                || (other.recorded_at == rfact.recorded_at
+                                    && other.id > rfact.id)))
+                })
+                .min_by_key(|other| (other.valid_from, other.id))
+                .map(|other| other.id);
+
+            if let Some(sup_id) = superseder {
+                store.apply_supersession(sup_id, rid);
+                dead.insert(rid);
+            } else {
+                let mut older_ids: Vec<FactId> = candidates
+                    .iter()
+                    .filter_map(|&cid| store.get(cid))
+                    .filter(|other| should_supersede_fact(&rfact, other, false))
+                    .map(|other| other.id)
+                    .collect();
+                older_ids.sort_unstable();
+                for old_id in older_ids {
+                    store.apply_supersession(rid, old_id);
+                    dead.insert(old_id);
+                }
+            }
+        }
+
+        // Derived facts whose premises were removed or re-superseded are
+        // retracted (SPEC §9.3), and any newly unblocked derivations are
+        // materialized.
         crate::derive::retract_derived(store, index, &dead);
         crate::derive::derive_all(store, index, tokenizer, recorded_at);
     }
@@ -650,7 +758,7 @@ pub fn ingest_raw_facts<T: Tokenizer>(
             continue;
         }
         let block = tokenizer.encode_fact(&statement);
-        let id = fact_id_for(&block);
+        let id = fact_id_for_source(&block, source_pack, raw.title.as_deref());
         let with_spans = extract_entities_with_spans(&statement, tokenizer);
         let entity_spans: Vec<(usize, usize)> =
             with_spans.iter().map(|(_, span)| *span).collect();
@@ -771,65 +879,7 @@ pub fn ingest_raw_facts<T: Tokenizer>(
         // + kind), not from a scan of every active fact: the bucket
         // is exactly the set of facts the filter below could ever
         // accept, and the filter itself is unchanged.
-        let mut old_ids: Vec<FactId> = Vec::new();
-        if let (Some(subj), Some(vf)) = (&subject, valid_from) {
-            old_ids = store
-                .supersession_candidates(subj, predicate.as_deref(), kind)
-                .into_iter()
-                .filter_map(|cid| store.get(cid))
-                .filter(|f| {
-                    f.id != id
-                        && f.subject.as_deref() == Some(subj.as_str())
-                        && f.predicate.as_deref() == predicate.as_deref()
-                        && f.kind == kind
-                        && f.valid_from.map(|old| old <= vf).unwrap_or(false)
-                        && !(validity_explicit
-                            && f.validity_explicit
-                            && (intervals_disjoint(
-                                valid_from,
-                                valid_to,
-                                f.valid_from,
-                                f.valid_to,
-                            ) || interval_contains_exception(
-                                f.valid_from,
-                                f.valid_to,
-                                valid_from,
-                                valid_to,
-                            )))
-                        // Relation-typed facts are multi-valued
-                        // containment assertions (SPEC §9.3):
-                        // "London is located in Greater London"
-                        // does not succeed "London is located in
-                        // United Kingdom" — both hold at once, at
-                        // different granularity, and derivation
-                        // needs both edges alive. Same-kind
-                        // relation facts with different objects
-                        // never supersede each other; a restated
-                        // same-object edge still does.
-                        && !(crate::derive::derivation_enabled()
-                            && match (&relation, &f.relation) {
-                                // Multi-valued kinds only
-                                // (place-valued §9.5, emergence
-                                // algebra §12.18): the composition
-                                // kinds (§9.6) keep ordinary
-                                // supersession, or a capital
-                                // succession would leave the old
-                                // capital active and
-                                // current-covering, minting
-                                // conclusions through a dead
-                                // capital.
-                                (Some(new), Some(old)) => {
-                                    new.kind.is_multi_valued()
-                                        && new.kind == old.kind
-                                        && new.object != old.object
-                                }
-                                _ => false,
-                            })
-                })
-                .map(|f| f.id)
-                .collect();
-            old_ids.sort_unstable();
-        }
+
 
         // Index surface: the block's own tokens plus the alias
         // tokens registered above. The block itself is untouched —
@@ -933,24 +983,51 @@ pub fn ingest_raw_facts<T: Tokenizer>(
         // or the same fact arriving in a later patch) replaces the
         // old index entry cleanly so metadata updates (title/aliases/
         // word hashes) stay in sync with the store without double counting.
+        let mut old_ids: Vec<FactId> = Vec::new();
+        let mut superseder_id: Option<FactId> = None;
+        if let (Some(subj), Some(_)) = (fact.subject.as_deref(), fact.valid_from) {
+            let candidates =
+                store.supersession_candidates(subj, fact.predicate.as_deref(), fact.kind);
+            superseder_id = candidates
+                .iter()
+                .filter_map(|&cid| store.get(cid))
+                .filter(|f| should_supersede_fact(f, &fact, false))
+                .min_by_key(|f| (f.valid_from, f.id))
+                .map(|f| f.id);
+            if superseder_id.is_none() {
+                old_ids = candidates
+                    .iter()
+                    .filter_map(|&cid| store.get(cid))
+                    .filter(|f| should_supersede_fact(&fact, f, true))
+                    .map(|f| f.id)
+                    .collect();
+                old_ids.sort_unstable();
+            }
+        }
         if let Some(existing) = store.get(id).cloned() {
             index.remove(&existing);
         }
         index.add(&fact);
         store.insert(fact);
-        for old_id in &old_ids {
-            store.apply_supersession(id, *old_id);
+        if let Some(sup_id) = superseder_id {
+            // Reverse-order date ingestion: an already-stored newer fact
+            // supersedes the incoming older fact immediately.
+            store.apply_supersession(sup_id, id);
+        } else {
+            for old_id in &old_ids {
+                store.apply_supersession(id, *old_id);
+            }
+            // Write-time derivation (SPEC §9.3): conclusions through a
+            // premise this fact just superseded are retracted, then
+            // this fact's own conclusions are materialized — in the
+            // same ingest step, so no query ever sees a derived fact
+            // standing on a dead premise.
+            if !old_ids.is_empty() {
+                let dead: std::collections::HashSet<FactId> = old_ids.iter().copied().collect();
+                crate::derive::retract_derived(store, index, &dead);
+            }
+            crate::derive::derive_from(store, index, tokenizer, id, recorded_at);
         }
-        // Write-time derivation (SPEC §9.3): conclusions through a
-        // premise this fact just superseded are retracted, then
-        // this fact's own conclusions are materialized — in the
-        // same ingest step, so no query ever sees a derived fact
-        // standing on a dead premise.
-        if !old_ids.is_empty() {
-            let dead: std::collections::HashSet<FactId> = old_ids.iter().copied().collect();
-            crate::derive::retract_derived(store, index, &dead);
-        }
-        crate::derive::derive_from(store, index, tokenizer, id, recorded_at);
         ids.push(id);
     }
     ids
@@ -1714,5 +1791,243 @@ mod tests {
         let scored = crate::retrieve::retrieve(&index, &store, &q, 64);
         let p = pack(&store, &index, &tok, &q, &scored, &PackConfig::default());
         assert_eq!(p.facts, vec![id]);
+    }
+
+    #[test]
+    fn remove_patch_middle_patch_re_supersedes_reactivated_old_fact() {
+        let mut store = Store::new();
+        let mut index = Index::new();
+        let tok = NaiveTokenizer;
+        let base = days_from_civil(2025, 1, 1);
+
+        let id1 = ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "Alice Smith works in Kyoto since 2020-01-01.",
+            "patch-1",
+            base,
+        )[0];
+        let id2 = ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "Alice Smith works in Osaka since 2022-01-01.",
+            "patch-2",
+            base,
+        )[0];
+        let id3 = ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "Alice Smith works in Tokyo since 2024-01-01.",
+            "patch-3",
+            base,
+        )[0];
+        assert_eq!(store.get(id1).unwrap().superseded_by, Some(id2));
+        assert_eq!(store.get(id2).unwrap().superseded_by, Some(id3));
+
+        // Removing middle patch-2 must re-supersede reactivated id1 under surviving id3.
+        let removed = remove_patch(&mut store, &mut index, "patch-2", &tok, base);
+        assert_eq!(removed, 1);
+        assert_eq!(store.get(id1).unwrap().superseded_by, Some(id3));
+        assert_eq!(
+            store.get(id1).unwrap().valid_to,
+            Some(days_from_civil(2024, 1, 1))
+        );
+        assert_eq!(store.get(id3).unwrap().superseded_by, None);
+        assert_eq!(store.active_facts().count(), 1);
+    }
+
+    #[test]
+    fn remove_patch_preserves_multi_patch_derived_fact_with_surviving_provenance() {
+        let mut store = Store::new();
+        let mut index = Index::new();
+        let tok = crate::tokenizer::O200kTokenizer::new();
+        let base = days_from_civil(2025, 1, 1);
+
+        // Two distinct derivation paths for "Alice Smith was born in Japan."
+        // Path 1: patch-a ("Alice Smith was born in Shibuya.") + patch-a ("Shibuya is located in Japan.")
+        // Path 2: patch-b ("Shibuya is located in Tokyo.") + patch-b ("Tokyo is located in Japan.")
+        ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "Alice Smith was born in Shibuya.",
+            "patch-base",
+            base,
+        );
+        ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "Shibuya is located in Japan.",
+            "patch-a",
+            base,
+        );
+        ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "Shibuya is located in Tokyo. Tokyo is located in Japan.",
+            "patch-b",
+            base,
+        );
+
+        let has_derived = |s: &Store| {
+            s.active_facts()
+                .any(|f| !f.derived_from.is_empty() && tok.decode(&f.block.tokens) == "Alice Smith was born in Japan.")
+        };
+        assert!(has_derived(&store));
+
+        // Removing patch-a must NOT directly delete the derived fact even if its
+        // `source.pack` was "patch-a", because patch-b still grounds it.
+        remove_patch(&mut store, &mut index, "patch-a", &tok, base);
+        assert!(
+            has_derived(&store),
+            "derived fact grounded by surviving patch-b must remain active after removing patch-a"
+        );
+    }
+
+    #[test]
+    fn identical_statements_across_packs_and_titles_do_not_collide() {
+        let mut store = Store::new();
+        let mut index = Index::new();
+        let tok = NaiveTokenizer;
+        let base = days_from_civil(2025, 1, 1);
+
+        let a = ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "Water boils at 100 degrees Celsius.",
+            "pack-a",
+            base,
+        )[0];
+        let b = ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "Water boils at 100 degrees Celsius.",
+            "pack-b",
+            base,
+        )[0];
+        assert_ne!(a, b, "distinct packs must not collide on identical statements");
+        assert_eq!(store.len(), 2);
+
+        remove_patch(&mut store, &mut index, "pack-b", &tok, base);
+        assert!(store.get(a).is_some());
+        assert!(store.get(b).is_none());
+
+        let t1 = ingest_with_title(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "It was founded in 1998.",
+            "Company Alpha",
+            "pack-shared",
+            base,
+        )[0];
+        let t2 = ingest_with_title(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "It was founded in 1998.",
+            "Company Beta",
+            "pack-shared",
+            base,
+        )[0];
+        assert_ne!(t1, t2, "distinct article titles must not collide");
+        assert_eq!(
+            store.get(t1).unwrap().source.title.as_deref(),
+            Some("Company Alpha")
+        );
+        assert_eq!(
+            store.get(t2).unwrap().source.title.as_deref(),
+            Some("Company Beta")
+        );
+    }
+
+    #[test]
+    fn reverse_order_date_ingestion_supersedes_older_incoming_fact() {
+        let mut store = Store::new();
+        let mut index = Index::new();
+        let tok = NaiveTokenizer;
+        let base = days_from_civil(2025, 1, 1);
+
+        let newer = ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "Alice Smith works in Tokyo since 2024-01-01.",
+            "patch-new",
+            base,
+        )[0];
+        let older = ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "Alice Smith works in Kyoto since 2020-01-01.",
+            "patch-old",
+            base,
+        )[0];
+
+        assert_eq!(store.get(older).unwrap().superseded_by, Some(newer));
+        assert_eq!(
+            store.get(older).unwrap().valid_to,
+            Some(days_from_civil(2024, 1, 1))
+        );
+        assert_eq!(store.get(newer).unwrap().superseded_by, None);
+        assert_eq!(store.active_facts().count(), 1);
+    }
+
+    #[test]
+    fn explicit_closed_interval_guard_protects_against_implicit_newer_fact() {
+        let mut store = Store::new();
+        let mut index = Index::new();
+        let tok = NaiveTokenizer;
+        let base = days_from_civil(2025, 1, 1);
+
+        // Explicit closed interval [2020, 2022]
+        let hist = ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "Alice Smith works in Kyoto (from 2020 to 2022).",
+            "patch-hist",
+            base,
+        )[0];
+        // Implicit statement-date fact (2024, validity_explicit = false)
+        let curr = ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "Alice Smith works in Tokyo on 2024-01-01.",
+            "patch-curr",
+            base,
+        )[0];
+
+        assert!(store.get(hist).unwrap().validity_explicit);
+        assert!(!store.get(curr).unwrap().validity_explicit);
+        assert_eq!(
+            store.get(hist).unwrap().superseded_by,
+            None,
+            "disjoint explicit closed interval must not be superseded by implicit newer fact"
+        );
+        assert_eq!(store.get(curr).unwrap().superseded_by, None);
     }
 }
