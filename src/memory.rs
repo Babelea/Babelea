@@ -258,6 +258,16 @@ impl MemoryIndex {
         for w in stems.windows(2) {
             bigrams.insert((w[0].clone(), w[1].clone()));
         }
+        if let Some(ref sp) = speaker {
+            if sp != "user" && sp != "assistant" {
+                let mut sp_seen = HashSet::new();
+                for st in content_stems(sp) {
+                    if sp_seen.insert(st.clone()) {
+                        stems.push(st);
+                    }
+                }
+            }
+        }
 
         // Index session calendar year and month so temporal queries can match
         // turns from that timeframe without bloating the packed token block.
@@ -369,13 +379,10 @@ impl MemoryIndex {
             };
         }
 
-        // Detect named speakers mentioned in query (excluding generic user/assistant).
-        let mut target_speakers: HashSet<String> = HashSet::new();
-        for st in &q_stems {
-            if st != "user" && st != "assist" && self.speaker_stems.contains(st) {
-                target_speakers.insert(st.clone());
-            }
-        }
+        // Detect named speakers mentioned in query (excluding generic user/assistant),
+        // matching both single-stem speakers and multi-stem Japanese / multi-word English speakers.
+        let (target_speakers, target_speaker_terms) =
+            match_target_speakers(&self.speaker_stems, &q_seen);
         let single_named_speaker =
             target_speakers.len() == 1 && self.speaker_stems.len() >= 2;
 
@@ -401,7 +408,7 @@ impl MemoryIndex {
         let mut term_seen: HashSet<String> = HashSet::new();
 
         for st in &q_stems {
-            let w = if target_speakers.contains(st) {
+            let w = if target_speaker_terms.contains(st) {
                 0.20
             } else {
                 1.0
@@ -438,7 +445,7 @@ impl MemoryIndex {
 
         let q_bigrams: Vec<(String, String)> = raw_q_stems
             .windows(2)
-            .filter(|w| !target_speakers.contains(&w[0]) && !target_speakers.contains(&w[1]))
+            .filter(|w| !target_speaker_terms.contains(&w[0]) && !target_speaker_terms.contains(&w[1]))
             .map(|w| (w[0].clone(), w[1].clone()))
             .collect();
         let is_temp_q = is_temporal_query(query);
@@ -506,7 +513,7 @@ impl MemoryIndex {
         let mut rrf_sc = vec![0.0f64; n_turns];
         let mut active_facets = 0usize;
         for (qi, (st, weight)) in primary_terms.iter().enumerate() {
-            if *weight < 0.5 || target_speakers.contains(st) {
+            if *weight < 0.5 || target_speaker_terms.contains(st) {
                 continue;
             }
             let df_v = *self.df.get(st).unwrap_or(&0) as f64;
@@ -584,7 +591,7 @@ impl MemoryIndex {
         if cfg.concept_weight > 0.0 && !self.lexicon.is_empty() {
             let max_lex_df = ((n_docs * 0.25).max(8.0)) as usize;
             for key in q_stems.iter() {
-                if target_speakers.contains(key) {
+                if target_speaker_terms.contains(key) {
                     continue;
                 }
                 if let Some(exps) = self.lexicon.get(key) {
@@ -616,7 +623,7 @@ impl MemoryIndex {
                 let dl = self.turns[si].stem_len.max(1.0);
                 let seed_len_norm = (avgdl / dl.max(avgdl)).sqrt();
                 for (st, &tf) in &self.turns[si].stem_tf {
-                    if term_seen.contains(st) || target_speakers.contains(st) {
+                    if term_seen.contains(st) || target_speaker_terms.contains(st) {
                         continue;
                     }
                     let df_v = *self.df.get(st).unwrap_or(&0);
@@ -697,7 +704,7 @@ impl MemoryIndex {
             for &(si, ssc) in seeds.iter().take(12) {
                 let seed_norm = (ssc / top_seed_sc).clamp(0.15, 1.0);
                 for st in self.turns[si].stem_tf.keys() {
-                    if q_seen.contains(st) || target_speakers.contains(st) {
+                    if q_seen.contains(st) || target_speaker_terms.contains(st) {
                         continue;
                     }
                     let df_v = *self.df.get(st).unwrap_or(&999);
@@ -727,7 +734,7 @@ impl MemoryIndex {
             for &(si, ssc) in hop1_seeds.iter().take(8) {
                 let s_norm = (ssc / top_h1).clamp(0.15, 1.0);
                 for st in self.turns[si].stem_tf.keys() {
-                    if q_seen.contains(st) || target_speakers.contains(st) {
+                    if q_seen.contains(st) || target_speaker_terms.contains(st) {
                         continue;
                     }
                     let df_v = *self.df.get(st).unwrap_or(&999);
@@ -752,7 +759,7 @@ impl MemoryIndex {
         // Cross-speaker shared rare-stem resonance when query names 2 speakers
         // and has sparse non-speaker lexical anchors (template- and language-neutral).
         let mut shared_sc = vec![0.0f64; n_turns];
-        let non_speaker_q = q_stems.iter().filter(|st| !target_speakers.contains(*st)).count();
+        let non_speaker_q = q_stems.iter().filter(|st| !target_speaker_terms.contains(*st)).count();
         if target_speakers.len() == 2 {
             let strong_hits = base_sc.iter().filter(|&&v| v >= 2.5).count();
             if non_speaker_q <= 3 || strong_hits < 4 {
@@ -770,7 +777,7 @@ impl MemoryIndex {
                     }
                 }
                 for st in stems_a.intersection(&stems_b) {
-                    if target_speakers.contains(*st) { continue; }
+                    if target_speaker_terms.contains(*st) { continue; }
                     let df_v = *self.df.get(*st).unwrap_or(&999);
                     if df_v < 2 || df_v > max_prf_df { continue; }
                     let idf = ((n_docs - df_v as f64 + 0.5) / (df_v as f64 + 0.5) + 1.0).ln();
@@ -803,7 +810,7 @@ impl MemoryIndex {
                         if tsc <= 0.25 { continue; }
                         let seed_len_norm = (avgdl / self.turns[ti].stem_len.max(avgdl)).sqrt();
                         for st in self.turns[ti].stem_tf.keys() {
-                            if q_seen.contains(st) || target_speakers.contains(st) { continue; }
+                            if q_seen.contains(st) || target_speaker_terms.contains(st) { continue; }
                             let df_v = *self.df.get(st).unwrap_or(&999);
                             if df_v < 2 || df_v > max_rare_df { continue; }
                             let idf = ((n_docs - df_v as f64 + 0.5) / (df_v as f64 + 0.5) + 1.0).ln();
@@ -871,20 +878,23 @@ impl MemoryIndex {
         for ti in 0..n_turns {
             let mut sc = base_sc[ti];
             let sid = self.turns[ti].session_id.as_str();
-            if cfg.neighbor_weight > 0.0 {
-                if ti > 0 && self.turns[ti - 1].session_id == sid {
-                    sc += cfg.neighbor_weight * base_sc[ti - 1];
+            if let Some(sess_turns) = self.session_turns.get(sid) {
+                let pos = self.turns[ti].pos_in_session;
+                if cfg.neighbor_weight > 0.0 {
+                    if let Some(&prev_ti) = pos.checked_sub(1).and_then(|p| sess_turns.get(p)) {
+                        sc += cfg.neighbor_weight * base_sc[prev_ti];
+                    }
+                    if let Some(&next_ti) = sess_turns.get(pos + 1) {
+                        sc += cfg.neighbor_weight * base_sc[next_ti];
+                    }
                 }
-                if ti + 1 < n_turns && self.turns[ti + 1].session_id == sid {
-                    sc += cfg.neighbor_weight * base_sc[ti + 1];
-                }
-            }
-            if cfg.neighbor2_weight > 0.0 {
-                if ti >= 2 && self.turns[ti - 2].session_id == sid {
-                    sc += cfg.neighbor2_weight * base_sc[ti - 2];
-                }
-                if ti + 2 < n_turns && self.turns[ti + 2].session_id == sid {
-                    sc += cfg.neighbor2_weight * base_sc[ti + 2];
+                if cfg.neighbor2_weight > 0.0 {
+                    if let Some(&prev2_ti) = pos.checked_sub(2).and_then(|p| sess_turns.get(p)) {
+                        sc += cfg.neighbor2_weight * base_sc[prev2_ti];
+                    }
+                    if let Some(&next2_ti) = sess_turns.get(pos + 2) {
+                        sc += cfg.neighbor2_weight * base_sc[next2_ti];
+                    }
                 }
             }
             if cfg.bridge_weight > 0.0 {
@@ -1206,13 +1216,127 @@ fn parse_relative_date_window(query: &str, qday: Day) -> Option<(i64, i64, bool)
     None
 }
 
+fn match_target_speakers(
+    speaker_stems: &HashSet<String>,
+    q_seen: &HashSet<String>,
+) -> (HashSet<String>, HashSet<String>) {
+    let mut target_speakers = HashSet::new();
+    let mut target_speaker_terms = HashSet::new();
+    for sp_stem in speaker_stems {
+        if sp_stem == "user" || sp_stem == "assist" {
+            continue;
+        }
+        if q_seen.contains(sp_stem) {
+            target_speakers.insert(sp_stem.clone());
+            target_speaker_terms.insert(sp_stem.clone());
+            continue;
+        }
+        let parts = content_stems(sp_stem);
+        if !parts.is_empty() && parts.iter().all(|p| q_seen.contains(p)) {
+            target_speakers.insert(sp_stem.clone());
+            for p in parts {
+                target_speaker_terms.insert(p);
+            }
+        }
+    }
+    (target_speakers, target_speaker_terms)
+}
+
+fn is_non_speaker_heading(low: &str) -> bool {
+    matches!(
+        low,
+        "http"
+            | "https"
+            | "ftp"
+            | "ftps"
+            | "mailto"
+            | "tel"
+            | "file"
+            | "data"
+            | "ws"
+            | "wss"
+            | "note"
+            | "notes"
+            | "warning"
+            | "caution"
+            | "tip"
+            | "tips"
+            | "important"
+            | "todo"
+            | "fixme"
+            | "summary"
+            | "conclusion"
+            | "overview"
+            | "example"
+            | "examples"
+            | "subject"
+            | "date"
+            | "time"
+            | "location"
+            | "status"
+            | "result"
+            | "error"
+            | "info"
+            | "debug"
+            | "warn"
+            | "hint"
+            | "context"
+            | "background"
+            | "reason"
+            | "details"
+            | "action"
+            | "agenda"
+            | "title"
+            | "topic"
+            | "question"
+            | "answer"
+            | "ps"
+            | "tldr"
+            | "注意"
+            | "警告"
+            | "備考"
+            | "参考"
+            | "補足"
+            | "要約"
+            | "結論"
+            | "概要"
+            | "目的"
+            | "背景"
+            | "理由"
+            | "結果"
+            | "手順"
+            | "詳細"
+            | "確認"
+            | "重要"
+            | "メモ"
+            | "例"
+            | "件名"
+            | "日時"
+            | "場所"
+            | "期限"
+            | "担当"
+            | "対象"
+            | "課題"
+            | "対策"
+            | "回答"
+            | "質問"
+            | "追伸"
+            | "追記"
+    )
+}
+
 fn is_valid_speaker_prefix(prefix: &str) -> bool {
-    !prefix.is_empty()
-        && prefix.chars().count() <= 24
-        && prefix
+    if prefix.is_empty()
+        || prefix.chars().count() > 24
+        || !prefix
             .chars()
             .all(|c| c.is_alphanumeric() || c == '_' || c == '-' || c == ' ')
-        && prefix.split_whitespace().count() <= 2
+        || prefix.split_whitespace().count() > 2
+        || !prefix.chars().any(|c| c.is_alphabetic())
+    {
+        return false;
+    }
+    !is_non_speaker_heading(&prefix.to_lowercase())
 }
 
 fn split_speaker(text: &str) -> (Option<String>, &str) {
@@ -1228,11 +1352,13 @@ fn split_speaker(text: &str) -> (Option<String>, &str) {
         if ch == ':' || ch == '：' {
             if byte_idx > 0 {
                 let prefix = text[..byte_idx].trim();
-                if is_valid_speaker_prefix(prefix) {
-                    return (
-                        Some(prefix.to_lowercase()),
-                        text[byte_idx + ch.len_utf8()..].trim(),
-                    );
+                let after = &text[byte_idx + ch.len_utf8()..];
+                let is_url = ch == ':' && after.starts_with("//");
+                let is_time_or_ratio = ch == ':'
+                    && prefix.chars().last().is_some_and(|c| c.is_ascii_digit())
+                    && after.chars().next().is_some_and(|c| c.is_ascii_digit());
+                if !is_url && !is_time_or_ratio && is_valid_speaker_prefix(prefix) {
+                    return (Some(prefix.to_lowercase()), after.trim());
                 }
             }
             break;
@@ -1440,6 +1566,9 @@ const SEC_MEM_STEM_DIR: usize = 4;
 const SEC_MEM_PHONETIC: usize = 5;
 const SEC_MEM_SHARD_BLOOM: usize = 6;
 const SEC_MEM_AUX_META: usize = 7;
+const BMEM_AUX_MAX_SPEAKERS: usize = 4096;
+const BMEM_AUX_MAX_ALIASES: usize = 4096;
+const BMEM_AUX_MAX_ALIAS_EXPANSIONS: usize = 256;
 
 const TURN_FLAG_TEMPORAL: u16 = 1 << 12;
 const TURN_FLAG_USER: u16 = 1 << 13;
@@ -1900,10 +2029,11 @@ impl MemoryIndex {
         phonetic_sec.extend_from_slice(&kata_bytes);
         phonetic_sec.extend_from_slice(&ascii_bytes);
 
-        // Aux metadata: speaker stems + caller lexicon
+        // Aux metadata: speaker stems + caller lexicon (capped to match reader bounds)
         let mut aux_sec = Vec::new();
         let mut sp_stems: Vec<&String> = self.speaker_stems.iter().collect();
         sp_stems.sort();
+        sp_stems.truncate(BMEM_AUX_MAX_SPEAKERS);
         put_varint(&mut aux_sec, sp_stems.len() as u64);
         for ss in sp_stems {
             mem_bloom_insert(&mut bloom, 1, ss.as_bytes());
@@ -1911,12 +2041,14 @@ impl MemoryIndex {
         }
         let mut alias_keys: Vec<&String> = self.lexicon.keys().collect();
         alias_keys.sort();
+        alias_keys.truncate(BMEM_AUX_MAX_ALIASES);
         put_varint(&mut aux_sec, alias_keys.len() as u64);
         for k in alias_keys {
             put_str(&mut aux_sec, k);
             let exps = &self.lexicon[k];
-            put_varint(&mut aux_sec, exps.len() as u64);
-            for e in exps {
+            let n_exp = exps.len().min(BMEM_AUX_MAX_ALIAS_EXPANSIONS);
+            put_varint(&mut aux_sec, n_exp as u64);
+            for e in &exps[..n_exp] {
                 put_str(&mut aux_sec, e);
             }
         }
@@ -2224,26 +2356,66 @@ impl MappedMemoryPack {
             let aux = &slice[aoff..aoff + alen];
             if !aux.is_empty() {
                 let mut pos = 0usize;
-                let n_sp = usize::try_from(get_varint(aux, &mut pos)?)
-                    .unwrap_or(usize::MAX)
-                    .min(4096);
-                for _ in 0..n_sp {
-                    speaker_stems_cache.push(get_str(aux, &mut pos)?.to_string());
+                let n_sp_raw = usize::try_from(get_varint(aux, &mut pos)?).map_err(|_| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "speaker count overflow in .bmem v3 aux",
+                    )
+                })?;
+                if n_sp_raw > aux.len().saturating_sub(pos) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "truncated speaker list in .bmem v3 aux",
+                    ));
+                }
+                for i in 0..n_sp_raw {
+                    let s = get_str(aux, &mut pos)?;
+                    if i < BMEM_AUX_MAX_SPEAKERS {
+                        speaker_stems_cache.push(s.to_string());
+                    }
                 }
                 if pos < aux.len() {
-                    let n_al = usize::try_from(get_varint(aux, &mut pos)?)
-                        .unwrap_or(usize::MAX)
-                        .min(4096);
-                    for _ in 0..n_al {
-                        let k = get_str(aux, &mut pos)?.to_string();
-                        let ne = usize::try_from(get_varint(aux, &mut pos)?)
-                            .unwrap_or(usize::MAX)
-                            .min(256);
-                        let mut exps = Vec::with_capacity(ne);
-                        for _ in 0..ne {
-                            exps.push(get_str(aux, &mut pos)?.to_string());
+                    let n_al_raw = usize::try_from(get_varint(aux, &mut pos)?).map_err(|_| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "alias count overflow in .bmem v3 aux",
+                        )
+                    })?;
+                    if n_al_raw > aux.len().saturating_sub(pos) {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "truncated alias list in .bmem v3 aux",
+                        ));
+                    }
+                    for ai in 0..n_al_raw {
+                        let k = get_str(aux, &mut pos)?;
+                        let ne_raw = usize::try_from(get_varint(aux, &mut pos)?).map_err(|_| {
+                            std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "alias expansion count overflow in .bmem v3 aux",
+                            )
+                        })?;
+                        if ne_raw > aux.len().saturating_sub(pos) {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "truncated alias expansion list in .bmem v3 aux",
+                            ));
                         }
-                        lexicon_cache.push((k, exps));
+                        let keep_alias = ai < BMEM_AUX_MAX_ALIASES;
+                        let mut exps = if keep_alias {
+                            Vec::with_capacity(ne_raw.min(BMEM_AUX_MAX_ALIAS_EXPANSIONS))
+                        } else {
+                            Vec::new()
+                        };
+                        for ei in 0..ne_raw {
+                            let e = get_str(aux, &mut pos)?;
+                            if keep_alias && ei < BMEM_AUX_MAX_ALIAS_EXPANSIONS {
+                                exps.push(e.to_string());
+                            }
+                        }
+                        if keep_alias {
+                            lexicon_cache.push((k.to_string(), exps));
+                        }
                     }
                 }
             }
@@ -3543,14 +3715,12 @@ pub fn retrieve_and_pack_multi_shard<T: Tokenizer>(
         }
     }
 
-    let mut target_speakers: HashSet<String> = HashSet::new();
-    let mut target_speaker_hashes: HashSet<u32> = HashSet::new();
-    for st in &q_stems {
-        if st != "user" && st != "assist" && all_speaker_stems.contains(st) {
-            target_speakers.insert(st.clone());
-            target_speaker_hashes.insert(speaker_hash32(Some(st.as_str())));
-        }
-    }
+    let (target_speakers, target_speaker_terms) =
+        match_target_speakers(&all_speaker_stems, &q_seen);
+    let target_speaker_hashes: HashSet<u32> = target_speakers
+        .iter()
+        .map(|st| speaker_hash32(Some(st.as_str())))
+        .collect();
     let single_named_speaker = target_speakers.len() == 1 && all_speaker_stems.len() >= 2;
     let is_user_assistant_log = any_explicit_ua || any_inferred_ua;
     let asks_assistant = is_user_assistant_log && asks_about_assistant(query);
@@ -3570,7 +3740,7 @@ pub fn retrieve_and_pack_multi_shard<T: Tokenizer>(
     let mut term_seen: HashSet<String> = HashSet::new();
 
     for st in &q_stems {
-        let w = if target_speakers.contains(st) { 0.20 } else { 1.0 };
+        let w = if target_speaker_terms.contains(st) { 0.20 } else { 1.0 };
         primary_terms.push((st.clone(), w));
         term_seen.insert(st.clone());
 
@@ -3612,7 +3782,7 @@ pub fn retrieve_and_pack_multi_shard<T: Tokenizer>(
     if cfg.concept_weight > 0.0 && !all_lexicon.is_empty() {
         let max_lex_df = ((n_docs * 0.25).max(8.0)) as usize;
         for key in &q_stems {
-            if target_speakers.contains(key) {
+            if target_speaker_terms.contains(key) {
                 continue;
             }
             if let Some(exps) = all_lexicon.get(key) {
@@ -3694,7 +3864,7 @@ pub fn retrieve_and_pack_multi_shard<T: Tokenizer>(
         let weighted_idf = idf * (*weight);
         term_idfs.push(weighted_idf);
 
-        let do_rrf = *weight >= 0.5 && !target_speakers.contains(st) && weighted_idf >= 1.5;
+        let do_rrf = *weight >= 0.5 && !target_speaker_terms.contains(st) && weighted_idf >= 1.5;
         let mut facet_hits: Vec<(MultiTurnRef, f64)> = Vec::new();
 
         for (s_idx, sh) in shards.iter().enumerate() {
@@ -3953,7 +4123,7 @@ pub fn retrieve_and_pack_multi_shard<T: Tokenizer>(
 
     let q_bigrams: Vec<(String, String)> = raw_q_stems
         .windows(2)
-        .filter(|w| !target_speakers.contains(&w[0]) && !target_speakers.contains(&w[1]))
+        .filter(|w| !target_speaker_terms.contains(&w[0]) && !target_speaker_terms.contains(&w[1]))
         .map(|w| (w[0].clone(), w[1].clone()))
         .collect();
     let is_temp_q = is_temporal_query(query);
@@ -4750,5 +4920,209 @@ mod tests {
             reloaded_pack.lexicon_entries()
         );
     }
-}
 
+
+    #[test]
+    fn japanese_and_multiword_english_speakers_match_queries() {
+        // Issue #67: 3+ char Japanese speakers and 2-word English speakers must be
+        // indexed in content_stems units and matched as target speakers.
+        let tok = O200kTokenizer::new();
+        let mut idx = MemoryIndex::new();
+        idx.add_turn(&tok, "s1", "ja_alice", 19800, "アリス: 好きな食べ物はラーメンです。");
+        idx.add_turn(&tok, "s1", "ja_bob", 19800, "ボブ: 今日は天気が良いですね。");
+        idx.add_turn(&tok, "s2", "ja_tanaka", 19801, "田中太郎: 来週の金曜日に大阪へ出張します。");
+        idx.add_turn(&tok, "s2", "ja_sato", 19801, "佐藤花子: 資料を確認しておきます。");
+        idx.add_turn(&tok, "s3", "en_john", 19802, "John Smith: I enjoy hiking in the Alps.");
+        idx.add_turn(&tok, "s3", "en_jane", 19802, "Jane Doe: I prefer reading mystery novels.");
+
+        let cfg = MemoryConfig::default();
+
+        // 3-char Katakana speaker (both topical and speaker-only queries)
+        let pack_alice = idx.retrieve_and_pack(&tok, "アリスの好きな食べ物は？", &cfg);
+        assert!(!pack_alice.hits.is_empty());
+        assert_eq!(pack_alice.hits[0].turn_id, "ja_alice");
+
+        let pack_alice_only = idx.retrieve_and_pack(&tok, "アリス", &cfg);
+        assert!(!pack_alice_only.hits.is_empty());
+        assert_eq!(pack_alice_only.hits[0].turn_id, "ja_alice");
+
+        // 4-char Kanji speaker
+        let pack_tanaka = idx.retrieve_and_pack(&tok, "田中太郎の出張先は？", &cfg);
+        assert!(!pack_tanaka.hits.is_empty());
+        assert_eq!(pack_tanaka.hits[0].turn_id, "ja_tanaka");
+
+        // 2-word English speaker
+        let pack_john = idx.retrieve_and_pack(&tok, "What does John Smith enjoy?", &cfg);
+        assert!(!pack_john.hits.is_empty());
+        assert_eq!(pack_john.hits[0].turn_id, "en_john");
+
+        let pack_john_only = idx.retrieve_and_pack(&tok, "John Smith", &cfg);
+        assert!(!pack_john_only.hits.is_empty());
+        assert_eq!(pack_john_only.hits[0].turn_id, "en_john");
+    }
+
+    #[test]
+    fn split_speaker_ignores_times_urls_and_common_headings() {
+        // Issue #67: times, URLs, and common headings must not be misclassified as speakers.
+        for non_speaker in [
+            "10:30 に集合します。",
+            "Meeting 10:30 in Room A",
+            "https://example.com/docs を参照してください。",
+            "http://localhost:8080/health",
+            "注意：この操作は取り消せません。",
+            "備考：詳細は別紙参照。",
+            "Note: remember to update the config.",
+            "Warning: disk space low.",
+            "TODO: refactor parser.",
+        ] {
+            let (sp, body) = split_speaker(non_speaker);
+            assert!(
+                sp.is_none(),
+                "expected no speaker for {non_speaker:?}, got {sp:?}"
+            );
+            assert_eq!(body, non_speaker);
+        }
+
+        // Valid speakers continue to split cleanly.
+        assert_eq!(
+            split_speaker("アリス: こんにちは"),
+            (Some("アリス".to_string()), "こんにちは")
+        );
+        assert_eq!(
+            split_speaker("田中太郎：お疲れ様です"),
+            (Some("田中太郎".to_string()), "お疲れ様です")
+        );
+        assert_eq!(
+            split_speaker("John Smith: Hello there"),
+            (Some("john smith".to_string()), "Hello there")
+        );
+    }
+
+    #[test]
+    fn sec_mem_aux_meta_caps_and_reader_skip_preserve_stream_sync() {
+        // Issue #67: writer caps match reader bounds, and reader skips excess entries
+        // without desynchronizing subsequent alias entries.
+        let tok = O200kTokenizer::new();
+        let mut idx = MemoryIndex::new();
+        idx.add_turn(&tok, "s1", "t1", 19800, "Alice: hello world");
+        for i in 0..(BMEM_AUX_MAX_SPEAKERS + 20) {
+            idx.speaker_stems.insert(format!("sp{i:05}"));
+        }
+        let many_exps: Vec<String> = (0..(BMEM_AUX_MAX_ALIAS_EXPANSIONS + 10))
+            .map(|i| format!("exp{i:04}"))
+            .collect();
+        let many_refs: Vec<&str> = many_exps.iter().map(String::as_str).collect();
+        idx.add_alias("alphabig", &many_refs);
+        idx.add_alias("zetatail", &["keepword"]);
+
+        let bytes = idx.to_bytes();
+        let mapped = MappedMemoryPack::from_bytes(bytes).expect("open capped .bmem v3");
+        assert_eq!(mapped.speaker_stems().len(), BMEM_AUX_MAX_SPEAKERS);
+        let lex = mapped.lexicon_entries();
+        let big = lex.iter().find(|(k, _)| k == "alphabig").expect("alphabig");
+        assert_eq!(big.1.len(), BMEM_AUX_MAX_ALIAS_EXPANSIONS);
+        let tail = lex.iter().find(|(k, _)| k == "zetatail").expect("zetatail");
+        assert_eq!(tail.1, vec!["keepword".to_string()]);
+
+        // Also test a legacy/uncapped aux section with >4096 speakers and >256 expansions:
+        // reader must skip excess items without desynchronizing the binary stream.
+        let mut aux_sec = Vec::new();
+        let over_sp = BMEM_AUX_MAX_SPEAKERS + 15;
+        put_varint(&mut aux_sec, over_sp as u64);
+        for i in 0..over_sp {
+            put_str(&mut aux_sec, &format!("legacy_sp_{i:05}"));
+        }
+        put_varint(&mut aux_sec, 2);
+        put_str(&mut aux_sec, "big_alias");
+        let over_exp = BMEM_AUX_MAX_ALIAS_EXPANSIONS + 12;
+        put_varint(&mut aux_sec, over_exp as u64);
+        for i in 0..over_exp {
+            put_str(&mut aux_sec, &format!("legacy_exp_{i:04}"));
+        }
+        put_str(&mut aux_sec, "tail_alias");
+        put_varint(&mut aux_sec, 1);
+        put_str(&mut aux_sec, "synced_ok");
+
+        let raw_v3 = assemble_bmem_v3_file(
+            0,
+            0,
+            0,
+            BMEM_FLAG_HEADER_CRC_O1,
+            0,
+            [&[], &[], &[], &[], &[], &[], &[0u8; BMEM_SHARD_BLOOM_BYTES], &aux_sec],
+        );
+        let mapped_legacy =
+            MappedMemoryPack::from_bytes(raw_v3).expect("reader must skip excess aux entries");
+        assert_eq!(mapped_legacy.speaker_stems().len(), BMEM_AUX_MAX_SPEAKERS);
+        let legacy_lex = mapped_legacy.lexicon_entries();
+        assert_eq!(legacy_lex.len(), 2);
+        assert_eq!(legacy_lex[0].0, "big_alias");
+        assert_eq!(legacy_lex[0].1.len(), BMEM_AUX_MAX_ALIAS_EXPANSIONS);
+        assert_eq!(legacy_lex[1].0, "tail_alias");
+        assert_eq!(legacy_lex[1].1, vec!["synced_ok".to_string()]);
+    }
+
+    #[test]
+    fn neighbor_resonance_uses_session_turns_on_interleaved_sessions() {
+        // Issue #67: ±1/±2 neighbor resonance must follow session_turns[sid] positions,
+        // not global turn indices ti ± k.
+        let tok = O200kTokenizer::new();
+        let mut idx = MemoryIndex::new();
+        idx.add_turn(
+            &tok,
+            "S1",
+            "s1_t0",
+            19800,
+            "Alice: We discussed quantum entanglement.",
+        );
+        idx.add_turn(
+            &tok,
+            "S2",
+            "s2_t0",
+            19800,
+            "Bob: The cafeteria served pasta.",
+        );
+        idx.add_turn(
+            &tok,
+            "S1",
+            "s1_t1",
+            19800,
+            "Alice: It happened inside Building Nine.",
+        );
+        idx.add_turn(
+            &tok,
+            "S2",
+            "s2_t1",
+            19800,
+            "Bob: Tomorrow is Tuesday.",
+        );
+        idx.add_turn(
+            &tok,
+            "S1",
+            "s1_t2",
+            19800,
+            "Alice: Bring your visitor badge.",
+        );
+
+        let cfg = MemoryConfig {
+            session_weight: 0.0,
+            bridge_weight: 0.0,
+            concept_weight: 0.0,
+            neighbor_weight: 0.35,
+            neighbor2_weight: 0.22,
+            ..MemoryConfig::default()
+        };
+        let pack = idx.retrieve_and_pack(&tok, "quantum entanglement", &cfg);
+        let score_of = |tid: &str| {
+            pack.hits
+                .iter()
+                .find(|h| h.turn_id == tid)
+                .map(|h| h.score)
+        };
+        let sc1 = score_of("s1_t1").expect("±1 same-session neighbor must resonate");
+        let sc2 = score_of("s1_t2").expect("±2 same-session neighbor must resonate");
+        assert!(sc1 > sc2, "±1 neighbor ({sc1}) should outscore ±2 ({sc2})");
+        assert!(score_of("s2_t0").is_none(), "other session must not resonate");
+        assert!(score_of("s2_t1").is_none(), "other session must not resonate");
+    }
+}
