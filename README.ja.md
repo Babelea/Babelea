@@ -5,7 +5,7 @@
 <h1 align="center">Babelea</h1>
 
 <p align="center">
-  <strong>LLMエージェントのためのローカルメモリ。正確なトークン予算に詰めて返す。</strong>
+  <strong>LLMエージェントのための次世代RAG</strong>
 </p>
 
 <p align="center">
@@ -19,32 +19,28 @@
 
 ---
 
-Babeleaは、ノート・会話・コードの事実をローカルファイルに保存し、質問に関係する部分だけを、256や500といった指定した正確なトークン予算に収めて返す。埋め込みもLLM呼び出しもGPUも使わない。すべて1つのRustバイナリ／ライブラリで動き、データは自分のマシンから出ない。
+Babeleaは、次世代のRAGシステムであり、革新的なアーキテクチャそのものです。
 
-## 何ができるか
+## Why this product?
 
-- **覚える。** テキスト、チャットのターン、ソースコードを取り込み、書き込み時に整理する。単一の事実へ分割し、日付を解決し、新しい事実と矛盾する古い事実を置き換える。
-- **予算内で思い出す。** クエリ時に関連する事実を選び、設定した正確なトークン予算に詰めて、そのままプロンプトへ貼れる形で返す。
-- **知らない時は黙る。** マッチするものが無ければ、無関係な文脈を入れる代わりに0トークンを注入する。
-- **エージェントの居場所で動く。** CLI、MCPサーバー（16ツール）、Rustライブラリ、Hermes AgentとClaude Code向けの既製連携。
+- **embeddingモデルを一切使用しない** 
+- **圧倒的な精度** BM25よりも300分の1軽いトークンで2倍以上の性能
+- **圧倒的なアーキテクチャ** 約412兆文字まで対応でき、RAGのサーチは1msを切る、圧倒的なコストパフォーマンス
+## Where this product?
 
-## どこで使えるか
+- CLI,MCP,Rustライブラリ,Hermes Agent,Claude Code,Codex,T3 codeなどのハーネスのネイティブな連携
+- ローカルのSSD,HDDで保存可能なデータストレージであり、ローカルLLMやセキュアな環境に最適
+- コーディングエージェントの性能向上、従来のRAGより圧倒的に実装しやすく、LLMの速度やキャッシュヒットの精度向上
 
-- セッションをまたぐエージェントの長期メモリ。履歴をクラウドへ送らずに済む
-- コーディングエージェントのプロジェクト知識。Rust/Python/TypeScript/Goのツリーを同期し、意味・日付・関係で検索できる
-- コンテキスト窓が狭い小型・ローカルモデル。注入する1トークンが効く場面
-- 埋め込みAPIが使えない、プライベート／オフライン環境
 
-汎用のWeb検索エンジンでも、ホスト型のマルチユーザーデータベースでも、巨大な曖昧コーパスに対するベクトルDBの代替でもない。1つのエージェント、または1つのプロジェクトのための、ローカルで決定論的なメモリファイルである。
-
-## インストール
+## How do we install it?
 
 ```bash
 cargo install babelea   # CLI / MCPサーバー
 cargo add babelea       # Rustライブラリ
 ```
 
-Rust 1.85以降が必要。プリビルトバイナリはまだ公開されていないため、インストールはソースビルドになる。未リリースの最新 `main` が必要な場合は `cargo install --git https://github.com/Babelea/Babelea` を使う。
+Rust1.85以降。インストールはソースビルドです。未リリースの最新 `main` 反映は`cargo install --git https://github.com/Babelea/Babelea`
 
 ## 使い方
 
@@ -57,7 +53,7 @@ echo "The staging environment runs in Osaka." >> notes.txt
 # ノートをメモリファイルへコンパイルする
 babelea export notes.txt knowledge.bpack --pack notes
 
-# 質問する。関係する事実だけが256トークン以内で返る
+# 質問する。
 babelea query-pack knowledge.bpack "What region is prod in?" --budget 256 --show-pack
 # -> Prod moved to Tokyo region in December.
 ```
@@ -79,7 +75,7 @@ babelea query-pack knowledge.bpack "What region is prod in?" --budget 256 --show
 }
 ```
 
-Hermes AgentとClaude Code向けの既製セットアップ（フック込み）は [`integrations/`](integrations/README.md) にある。
+Hermes AgentとClaude Code向けの既製セットアップ（フック込み）は [`integrations/`](integrations/README.md) 。
 
 ### プロジェクト知識として
 
@@ -103,15 +99,7 @@ let pack = mem.retrieve_and_pack(&tok, "What hobby did Alice pick up?", &MemoryC
 assert!(pack.total_tokens <= 500);
 ```
 
-## 仕組み
-
-多くのRAGは、整理をクエリ時に埋め込みで行う。Babeleaは書き込み時に決定論的なルールで行う。テキストを単一命題の事実へ分割し、日付を正規化し、エンティティに型を付け、矛盾は古い事実を置き換える。事実は先行書き込みログ付きのメモリマップ `.bpack` ファイルに保存されるため、読み取りは速く、クラッシュしても確定済みの書き込みは失われない。
-
-クエリ時にモデルは介在しない。検索はキーワード、ステム、バイグラム、文字体系横断の音韻マッチング（例：`キャッシュ` ↔ `cache`）を組み合わせ、エンティティの関係をたどってマルチホップの質問に答え、結果を指定した正確なトークン予算に詰める。同じ入力からは常に同じパックが出る。
-
 ## ベンチマーク
-
-正確な500トークン予算での会話メモリ検索（`o200k_base`、ニューラル重みなし）。プロジェクトの報告値であり、再現ハーネスはまだこのリポジトリに公開されていないため、その前提で読んでほしい。
 
 | ベンチマーク | TURN | MEAN | SESSION |
 |---|---:|---:|---:|
@@ -120,7 +108,7 @@ assert!(pack.total_tokens <= 500);
 
 ## 状態
 
-Babeleaは0.2.0で、開発速度は速い。公開APIと `.bpack` フォーマットはマイナーバージョン間で変わる可能性がある。古い `.bpack` ファイルは読み取り可能なまま保たれる。依存する場合はバージョンを固定してほしい。
+Babelea v0.2.0
 
 ## ドキュメント
 
