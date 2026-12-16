@@ -6,7 +6,8 @@ Security fixes are applied to the latest `main` branch and released in the next 
 
 | Version | Supported |
 | --- | --- |
-| `0.1.x` / `main` | Yes |
+| `0.2.x` / `main` | Yes |
+| `0.1.x` | Security fixes backported via upgrade to `0.2.x` |
 
 ## Security Boundaries & Threat Model
 
@@ -22,7 +23,7 @@ Key invariants we treat as security boundaries:
 
 Please **do not** report security vulnerabilities through public GitHub issues.
 
-Instead, use GitHub's **Private Vulnerability Reporting** ("Security" tab -> "Report a vulnerability" on `Babelea/Babelea`) with:
+Instead, submit a private report via [GitHub Private Vulnerability Reporting](https://github.com/Babelea/Babelea/security/advisories/new) (or see the [Babelea Security Overview](https://github.com/Babelea/Babelea/security)) with:
 
 - A description of the vulnerability and its impact.
 - Minimal reproduction steps or proof-of-concept input.

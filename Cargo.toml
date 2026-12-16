@@ -12,6 +12,7 @@ categories = ["algorithms", "database-implementations", "text-processing"]
 exclude = [
     ".github/",
     "assets/",
+    "fuzz/",
     "integrations/",
     "tests/test_*.py",
 ]
