@@ -1565,12 +1565,30 @@ impl OverlayEngine {
         aliases: Vec<(String, String)>,
         supersede_base_fact_id: Option<FactId>,
     ) -> io::Result<Vec<FactId>> {
+        let raw = RawFact {
+            statement: text.to_string(),
+            source_span: (0, 0),
+            aliases,
+            title: title.map(str::to_string),
+        };
+        self.upsert_raw_fact_locked(tokenizer, raw, pack, supersede_base_fact_id)
+    }
+
+    fn upsert_raw_fact_locked<T: Tokenizer>(
+        &mut self,
+        tokenizer: &T,
+        raw: RawFact,
+        pack: &str,
+        supersede_base_fact_id: Option<FactId>,
+    ) -> io::Result<Vec<FactId>> {
         if let Some(old_id) = supersede_base_fact_id {
             self.tombstone_fact_locked(old_id)?;
         }
         let day = today_day();
-        let wal_aliases = aliases.clone();
-        let ids = self.upsert_fact_internal(tokenizer, text, pack, title, aliases, day);
+        let wal_text = raw.statement.clone();
+        let wal_title = raw.title.clone();
+        let wal_aliases = raw.aliases.clone();
+        let ids = self.upsert_raw_fact_internal(tokenizer, raw, pack, day);
         if let Some(pending) = self.pending_compaction.as_mut() {
             // Re-inserting an ID during background compaction (e.g. `refresh_file_facts`)
             // supersedes any earlier frozen snapshot or tombstone for that ID.
@@ -1584,11 +1602,11 @@ impl OverlayEngine {
                 ids: Vec::new(),
                 day,
                 pack: pack.to_string(),
-                title: title.map(str::to_string),
+                title: wal_title.clone(),
                 aliases: wal_aliases.clone(),
-                text: text.to_string(),
+                text: wal_text.clone(),
             };
-            append_wal_upsert(&wp, day, pack, title, text, &wal_aliases)?;
+            append_wal_upsert(&wp, day, pack, wal_title.as_deref(), &wal_text, &wal_aliases)?;
             if let Some(pending) = self.pending_compaction.as_mut() {
                 let h = fnv1a(&build_upsert_wal_frame(&wal_entry));
                 *pending.local_wal_frame_hashes.entry(h).or_insert(0) += 1;
@@ -1610,13 +1628,25 @@ impl OverlayEngine {
         aliases: Vec<(String, String)>,
         day: Day,
     ) -> Vec<FactId> {
-        let saved_aliases = aliases.clone();
         let raw = RawFact {
             statement: text.to_string(),
             source_span: (0, 0),
             aliases,
             title: title.map(str::to_string),
         };
+        self.upsert_raw_fact_internal(tokenizer, raw, pack, day)
+    }
+
+    fn upsert_raw_fact_internal<T: Tokenizer>(
+        &mut self,
+        tokenizer: &T,
+        raw: RawFact,
+        pack: &str,
+        day: Day,
+    ) -> Vec<FactId> {
+        let saved_title = raw.title.clone();
+        let saved_aliases = raw.aliases.clone();
+        let saved_text = raw.statement.clone();
         let ids = ingest_raw_facts(
             &mut self.delta_store,
             &mut self.delta_index,
@@ -1634,9 +1664,9 @@ impl OverlayEngine {
                 ids: ids.clone(),
                 day,
                 pack: pack.to_string(),
-                title: title.map(str::to_string),
+                title: saved_title,
                 aliases: saved_aliases,
-                text: text.to_string(),
+                text: saved_text,
             });
         }
         self.next_delta_salt = self.next_delta_salt.wrapping_add(1);
@@ -2108,6 +2138,27 @@ impl OverlayEngine {
         pack: &str,
         new_facts: &[String],
     ) -> io::Result<(usize, usize)> {
+        let raws: Vec<RawFact> = new_facts
+            .iter()
+            .map(|text| RawFact {
+                statement: text.clone(),
+                source_span: (0, 0),
+                aliases: Vec::new(),
+                title: Some(file_path.to_string()),
+            })
+            .collect();
+        self.refresh_file_raw_facts(tokenizer, file_path, pack, &raws)
+    }
+
+    /// File-level incremental AST/source refresh across all `.bpack` shards and live delta,
+    /// preserving each [`RawFact`]'s `aliases`, `title`, and `source_span` metadata.
+    pub fn refresh_file_raw_facts<T: Tokenizer>(
+        &mut self,
+        tokenizer: &T,
+        file_path: &str,
+        pack: &str,
+        new_facts: &[RawFact],
+    ) -> io::Result<(usize, usize)> {
         let _lock = StoreLockGuard::acquire(self.lock_anchor_path().as_deref())?;
         let _ = self.sync_external_changes_locked(tokenizer)?;
         let mut to_remove: Vec<FactId> = Vec::new();
@@ -2132,15 +2183,14 @@ impl OverlayEngine {
             }
         }
         let mut inserted = 0usize;
-        for text in new_facts {
-            let ids = self.upsert_fact_locked(
-                tokenizer,
-                text,
-                pack,
-                Some(file_path),
-                Vec::new(),
-                None,
-            )?;
+        for raw in new_facts {
+            let owned = RawFact {
+                statement: raw.statement.clone(),
+                source_span: raw.source_span,
+                aliases: raw.aliases.clone(),
+                title: raw.title.clone().or_else(|| Some(file_path.to_string())),
+            };
+            let ids = self.upsert_raw_fact_locked(tokenizer, owned, pack, None)?;
             inserted += ids.len();
         }
         Ok((removed, inserted))
