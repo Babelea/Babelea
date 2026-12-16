@@ -136,6 +136,13 @@ fn starts_with_at(text: &str, pos: usize, pat: &str) -> bool {
     text[pos..].starts_with(pat)
 }
 
+fn valid_ymd_i64(year: i64, month: i64, day: i64) -> Option<Day> {
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    valid_ymd(year, month as u32, day as u32)
+}
+
 /// Try to match an absolute date at byte `pos`.
 /// Returns (day, end) on success.
 fn match_absolute_at(text: &str, pos: usize) -> Option<(Day, usize)> {
@@ -162,7 +169,7 @@ fn match_absolute_at(text: &str, pos: usize) -> Option<(Day, usize)> {
                                         .get(p3)
                                         .is_some_and(|b| b.is_ascii_digit());
                                     if !is_iso_timestamp && !trailing_digit {
-                                        if let Some(d) = valid_ymd(year, month as u32, day as u32) {
+                                        if let Some(d) = valid_ymd_i64(year, month, day) {
                                             return Some((d, p3));
                                         }
                                     }
@@ -177,7 +184,7 @@ fn match_absolute_at(text: &str, pos: usize) -> Option<(Day, usize)> {
                         if starts_with_at(text, p2, "月") {
                             if let Some((day, p3)) = parse_uint(text, p2 + "月".len()) {
                                 if starts_with_at(text, p3, "日") {
-                                    if let Some(d) = valid_ymd(year, month as u32, day as u32) {
+                                    if let Some(d) = valid_ymd_i64(year, month, day) {
                                         return Some((d, p3 + "日".len()));
                                     }
                                 }
@@ -192,7 +199,7 @@ fn match_absolute_at(text: &str, pos: usize) -> Option<(Day, usize)> {
                         if let Some(month) = month_from_name(&rest[..sp]) {
                             let day_pos = p1 + 2 + sp + 1;
                             if let Some((day, p2)) = parse_uint(text, day_pos) {
-                                if let Some(d) = valid_ymd(year, month, day as u32) {
+                                if let Some(d) = valid_ymd_i64(year, month as i64, day) {
                                     return Some((d, p2));
                                 }
                             }
@@ -225,7 +232,7 @@ fn match_absolute_at(text: &str, pos: usize) -> Option<(Day, usize)> {
                             p3 += 1;
                             if let Some((year, p4)) = parse_uint(text, p3) {
                                 if (1000..=9999).contains(&year) {
-                                    if let Some(d) = valid_ymd(year, month, day as u32) {
+                                    if let Some(d) = valid_ymd_i64(year, month as i64, day) {
                                         return Some((d, p4));
                                     }
                                 }
@@ -252,7 +259,7 @@ fn match_absolute_at(text: &str, pos: usize) -> Option<(Day, usize)> {
                             p2 += 1;
                             if let Some((year, p3)) = parse_uint(text, p2) {
                                 if (1000..=9999).contains(&year) {
-                                    if let Some(d) = valid_ymd(year, month, day as u32) {
+                                    if let Some(d) = valid_ymd_i64(year, month as i64, day) {
                                         return Some((d, p3));
                                     }
                                 }
@@ -309,16 +316,20 @@ fn match_relative_at(text: &str, pos: usize, base: Day) -> Option<(Day, usize)> 
         }
     }
     // English fixed expressions, case-insensitive, word-bounded on BOTH sides.
-    let leading_ok = pos == 0 || !text.as_bytes()[pos - 1].is_ascii_alphabetic();
+    let bytes = text.as_bytes();
+    let leading_ok = pos == 0 || !bytes[pos - 1].is_ascii_alphabetic();
     if leading_ok {
-        let rest = text[pos..].to_ascii_lowercase();
-        for (pat, delta) in [("today", 0i64), ("yesterday", -1), ("tomorrow", 1)] {
-            if rest.starts_with(pat) {
+        let rem = &bytes[pos..];
+        for (pat, delta) in [
+            (b"today".as_slice(), 0i64),
+            (b"yesterday".as_slice(), -1),
+            (b"tomorrow".as_slice(), 1),
+        ] {
+            if rem.len() >= pat.len() && rem[..pat.len()].eq_ignore_ascii_case(pat) {
                 let after = pos + pat.len();
-                let boundary_ok = text[after..]
-                    .chars()
-                    .next()
-                    .map(|c| !c.is_ascii_alphabetic())
+                let boundary_ok = bytes
+                    .get(after)
+                    .map(|b| !b.is_ascii_alphabetic())
                     .unwrap_or(true);
                 if boundary_ok {
                     return Some((base + delta, after));
@@ -483,5 +494,27 @@ mod tests {
         assert_eq!(&text[found[0].start..found[0].end], "2026-12-10");
         assert_eq!(found[1].day, base - 1);
         assert_eq!(&text[found[1].start..found[1].end], "昨日");
+    }
+
+    #[test]
+    fn issue_74_rejects_u32_truncation_in_absolute_dates() {
+        // 4294967297 == 2^32 + 1, 4294967305 == 2^32 + 9; must not truncate to 2026-01-09.
+        assert_eq!(resolve_date("2026-4294967297-4294967305", 0), None);
+        assert_eq!(resolve_date("2026/4294967297/4294967305", 0), None);
+        assert_eq!(resolve_date("2026年4294967297月4294967305日", 0), None);
+        assert_eq!(resolve_date("2026, Jan 4294967305", 0), None);
+        assert_eq!(resolve_date("Jan 4294967305, 2026", 0), None);
+        assert!(find_dates("bad 2026-4294967297-4294967305 date", 0).is_empty());
+    }
+
+    #[test]
+    fn issue_74_find_dates_linear_on_large_japanese_text() {
+        let base = days_from_civil(2026, 12, 9);
+        let mut big = "あいうえお漢字テスト文章".repeat(3000);
+        big.push_str(" Yesterday ");
+        big.push_str(&"かきくけこ".repeat(1000));
+        let matches = find_dates(&big, base);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].day, base - 1);
     }
 }
