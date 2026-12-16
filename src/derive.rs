@@ -63,7 +63,7 @@ use crate::fact::{
 use crate::index::Index;
 use crate::store::Store;
 use crate::tokenizer::Tokenizer;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Closure bound (§9.3): derived facts compose up to this depth.
 /// Depth 1 is one located-in hop (born-in-city ⇒ born-in-region
@@ -680,34 +680,41 @@ fn algebra_pair<T: Tokenizer>(
     if x == z {
         return None;
     }
-    let conclusion = if a.kind == b.kind && a.kind.is_transitive() {
+    let (conclusion, predicate_source) = if a.kind == b.kind && a.kind.is_transitive() {
         if a.kind == RelationKind::Comparative && a.label != b.label {
             return None;
         }
-        RelationEdge {
-            kind: a.kind,
-            subject: x.clone(),
-            object: z.clone(),
-            label: a.label.clone(),
-        }
+        (
+            RelationEdge {
+                kind: a.kind,
+                subject: x.clone(),
+                object: z.clone(),
+                label: a.label.clone(),
+            },
+            &first,
+        )
     } else if a.kind == RelationKind::SubclassOf
         && matches!(b.kind, RelationKind::Requires | RelationKind::DependsOn)
     {
-        RelationEdge {
-            kind: b.kind,
-            subject: x.clone(),
-            object: z.clone(),
-            label: None,
-        }
-    } else if (a.kind == RelationKind::UniversalIsA && b.kind == RelationKind::NoIsA)
-        || (a.kind == RelationKind::NoIsA && b.kind == RelationKind::UniversalIsA)
-    {
-        RelationEdge {
-            kind: RelationKind::NoIsA,
-            subject: x.clone(),
-            object: z.clone(),
-            label: None,
-        }
+        (
+            RelationEdge {
+                kind: b.kind,
+                subject: x.clone(),
+                object: z.clone(),
+                label: None,
+            },
+            &second,
+        )
+    } else if a.kind == RelationKind::UniversalIsA && b.kind == RelationKind::NoIsA {
+        (
+            RelationEdge {
+                kind: RelationKind::NoIsA,
+                subject: x.clone(),
+                object: z.clone(),
+                label: None,
+            },
+            &second,
+        )
     } else {
         return None;
     };
@@ -722,8 +729,8 @@ fn algebra_pair<T: Tokenizer>(
         &first,
         &second,
         &[(&x, &first), (&z, &second)],
-        first.predicate_token_seqs.clone(),
-        first.predicate_ids.clone(),
+        predicate_source.predicate_token_seqs.clone(),
+        predicate_source.predicate_ids.clone(),
         label,
         &x,
         Some(conclusion),
@@ -844,10 +851,7 @@ pub fn derive_from<T: Tokenizer>(
         // without them (production batch 3) pay nothing.
         if emergence_enabled() {
             let first_hop = rel.kind.is_transitive()
-                || matches!(
-                    rel.kind,
-                    RelationKind::Requires | RelationKind::DependsOn | RelationKind::NoIsA
-                );
+                || matches!(rel.kind, RelationKind::Requires | RelationKind::DependsOn);
             let second_hop = rel.kind.is_transitive()
                 || matches!(
                     rel.kind,
@@ -945,15 +949,15 @@ pub fn retract_derived(store: &mut Store, index: &mut Index, dead: &HashSet<Fact
         return 0;
     }
     // Seed only active base facts referenced by at least one derivation path
-    // so unrelated source facts take no space in the grounded set.
-    let mut grounded: HashSet<FactId> = HashSet::new();
+    // so unrelated source facts take no space in the grounded map.
+    let mut grounded_depth: HashMap<FactId, u8> = HashMap::new();
     for (_, paths) in &derived_snapshot {
         for &premise in paths.iter().flatten() {
             if store
                 .get(premise)
                 .is_some_and(|p| p.superseded_by.is_none() && p.derived_from.is_empty())
             {
-                grounded.insert(premise);
+                grounded_depth.insert(premise, 0);
             }
         }
     }
@@ -961,15 +965,25 @@ pub fn retract_derived(store: &mut Store, index: &mut Index, dead: &HashSet<Fact
     loop {
         let mut progressed = false;
         for (id, paths) in &derived_snapshot {
-            if grounded.contains(id) {
-                continue;
-            }
-            if paths
+            let best_depth = paths
                 .iter()
-                .any(|path| !path.is_empty() && path.iter().all(|p| grounded.contains(p)))
-            {
-                grounded.insert(*id);
-                progressed = true;
+                .filter(|path| {
+                    !path.is_empty() && path.iter().all(|p| grounded_depth.contains_key(p))
+                })
+                .map(|path| {
+                    path.iter()
+                        .map(|p| grounded_depth[p])
+                        .max()
+                        .unwrap()
+                        .saturating_add(1)
+                })
+                .filter(|&d| d <= MAX_DERIVATION_DEPTH)
+                .min();
+            if let Some(d) = best_depth {
+                if grounded_depth.get(id).is_none_or(|&prev| d < prev) {
+                    grounded_depth.insert(*id, d);
+                    progressed = true;
+                }
             }
         }
         if !progressed {
@@ -979,20 +993,33 @@ pub fn retract_derived(store: &mut Store, index: &mut Index, dead: &HashSet<Fact
 
     let mut retracted = 0usize;
     for (id, paths) in derived_snapshot {
-        if !grounded.contains(&id) {
+        let Some(&depth) = grounded_depth.get(&id) else {
             if let Some(fact) = store.remove(id) {
                 index.remove(&fact);
                 retracted += 1;
             }
-        } else {
-            let standing: Vec<Vec<FactId>> = paths
-                .into_iter()
-                .filter(|path| !path.is_empty() && path.iter().all(|p| grounded.contains(p)))
-                .collect();
-            if let Some(f) = store.fact_mut(id) {
-                if f.derived_from.len() != standing.len() {
-                    f.derived_from = standing;
-                }
+            continue;
+        };
+        let standing: Vec<Vec<FactId>> = paths
+            .into_iter()
+            .filter(|path| {
+                !path.is_empty()
+                    && path.iter().all(|p| grounded_depth.contains_key(p))
+                    && path
+                        .iter()
+                        .map(|p| grounded_depth[p])
+                        .max()
+                        .unwrap()
+                        .saturating_add(1)
+                        <= MAX_DERIVATION_DEPTH
+            })
+            .collect();
+        if let Some(f) = store.fact_mut(id) {
+            if f.derived_from.len() != standing.len() {
+                f.derived_from = standing;
+            }
+            if f.derivation_depth != depth {
+                f.derivation_depth = depth;
             }
         }
     }
@@ -1645,5 +1672,202 @@ mod tests {
         assert!(store
             .active_facts()
             .all(|f| f.derivation_depth <= MAX_DERIVATION_DEPTH));
+    }
+
+    #[test]
+    fn syllogism_rejects_illicit_major_in_both_orders() {
+        // Issue #68: "No X is a Y" + "Every Y is a Z" must NOT derive "No X is a Z".
+        for lines in [
+            ["No Cat is a Dog.", "Every Dog is a Mammal."],
+            ["Every Dog is a Mammal.", "No Cat is a Dog."],
+        ] {
+            let (store, _index, tok) = build(&lines);
+            let t = texts(&store, &tok);
+            assert!(
+                !t.contains(&"No Cat is a Mammal.".to_string()),
+                "illicit major must not be derived: {t:?}"
+            );
+            assert_eq!(
+                store
+                    .active_facts()
+                    .filter(|f| !f.derived_from.is_empty())
+                    .count(),
+                0,
+                "{t:?}"
+            );
+        }
+        // Valid Celarent syllogism ("Every X is a Y" + "No Y is a Z" => "No X is a Z")
+        // continues to work regardless of ingest order.
+        for lines in [
+            ["Every Cat is a Mammal.", "No Mammal is a Reptile."],
+            ["No Mammal is a Reptile.", "Every Cat is a Mammal."],
+        ] {
+            let (store, _index, tok) = build(&lines);
+            let t = texts(&store, &tok);
+            assert!(
+                t.contains(&"No Cat is a Reptile.".to_string()),
+                "valid Celarent syllogism must still derive: {t:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn retract_derived_recalculates_depth_and_retracts_over_cap() {
+        // Issue #68: removing a shortcut premise must recalculate surviving
+        // derivation_depth and retract facts whose remaining paths exceed
+        // MAX_DERIVATION_DEPTH.
+        let tok = O200kTokenizer::new();
+        let mut store = Store::new();
+        let mut index = Index::new();
+        let base = days_from_civil(2026, 12, 11);
+        let names = [
+            "Aaa", "Bbb", "Ccc", "Ddd", "Eee", "Fff", "Ggg", "Hhh", "Iii", "Jjj",
+        ];
+        for w in names.windows(2) {
+            let line = format!("{} Module depends on {} Module.", w[0], w[1]);
+            ingest(
+                &mut store,
+                &mut index,
+                &SentenceAtomizer,
+                &tok,
+                &line,
+                "patch-base",
+                base,
+            );
+        }
+        // Shortcut Aaa -> Hhh lowers Aaa -> Iii to depth 1 and allows Aaa -> Jjj at depth 2.
+        ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "Aaa Module depends on Hhh Module.",
+            "patch-shortcut",
+            base,
+        );
+        let a_to_i = store
+            .active_facts()
+            .find(|f| tok.decode(&f.block.tokens) == "Aaa Module depends on Iii Module.")
+            .expect("Aaa -> Iii present with shortcut");
+        assert_eq!(a_to_i.derivation_depth, 1);
+        assert!(
+            texts(&store, &tok).contains(&"Aaa Module depends on Jjj Module.".to_string()),
+            "Aaa -> Jjj should be reachable via shortcut"
+        );
+
+        // Removing the shortcut leaves Aaa -> Iii at depth 3 (8 edges) and makes
+        // Aaa -> Jjj (9 edges, depth 4 > MAX_DERIVATION_DEPTH) ungrounded.
+        remove_patch(&mut store, &mut index, "patch-shortcut", &tok, base);
+        let t = texts(&store, &tok);
+        assert!(
+            !t.contains(&"Aaa Module depends on Jjj Module.".to_string()),
+            "over-cap fact must be retracted when shortcut dies: {t:?}"
+        );
+        let a_to_i_after = store
+            .active_facts()
+            .find(|f| tok.decode(&f.block.tokens) == "Aaa Module depends on Iii Module.")
+            .expect("Aaa -> Iii must survive via base chain");
+        assert_eq!(a_to_i_after.derivation_depth, MAX_DERIVATION_DEPTH);
+        assert!(store
+            .active_facts()
+            .all(|f| f.derivation_depth <= MAX_DERIVATION_DEPTH));
+    }
+
+    #[test]
+    fn algebra_inheritance_and_syllogism_inherit_second_premise_predicates() {
+        // Issue #68: inheritance (SubclassOf + Requires/DependsOn) and syllogism
+        // (UniversalIsA + NoIsA) must inherit predicate aliases/IDs from the second
+        // premise (which matches the conclusion's relation kind), not the first.
+        let tok = O200kTokenizer::new();
+        let mut store = Store::new();
+        let mut index = Index::new();
+        let base = days_from_civil(2026, 12, 11);
+
+        let sub_seq = tok.encode_fact("サブクラス").tokens;
+        let req_seq = tok.encode_fact("必要とする").tokens;
+        let every_seq = tok.encode_fact("すべて").tokens;
+        let no_seq = tok.encode_fact("ではない").tokens;
+
+        let sub_id = ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "Alpha Class is a subclass of Beta Class.",
+            "test",
+            base,
+        )[0];
+        if let Some(f) = store.fact_mut(sub_id) {
+            f.predicate_token_seqs = vec![sub_seq.clone()];
+            f.predicate_ids = vec!["P_SUB".to_string()];
+        }
+        let req_id = ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "Beta Class requires Delta Part.",
+            "test",
+            base,
+        )[0];
+        if let Some(f) = store.fact_mut(req_id) {
+            f.predicate_token_seqs = vec![req_seq.clone()];
+            f.predicate_ids = vec!["P_REQ".to_string()];
+        }
+
+        let every_id = ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "Every Alpha Class is a Beta Class.",
+            "test",
+            base,
+        )[0];
+        if let Some(f) = store.fact_mut(every_id) {
+            f.predicate_token_seqs = vec![every_seq.clone()];
+            f.predicate_ids = vec!["P_EVERY".to_string()];
+        }
+        let no_id = ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "No Beta Class is a Gamma Class.",
+            "test",
+            base,
+        )[0];
+        if let Some(f) = store.fact_mut(no_id) {
+            f.predicate_token_seqs = vec![no_seq.clone()];
+            f.predicate_ids = vec!["P_NO".to_string()];
+        }
+
+        // Remove conclusions that were already derived during ingest before predicate
+        // aliases were attached to the second premises, then re-derive cleanly.
+        let derived_ids: Vec<FactId> = store
+            .active_facts()
+            .filter(|f| !f.derived_from.is_empty())
+            .map(|f| f.id)
+            .collect();
+        for id in derived_ids {
+            if let Some(fact) = store.remove(id) {
+                index.remove(&fact);
+            }
+        }
+        derive_all(&mut store, &mut index, &tok, base);
+
+        let inherited = store
+            .active_facts()
+            .find(|f| tok.decode(&f.block.tokens) == "Alpha Class requires Delta Part.")
+            .expect("inherited requires conclusion");
+        assert_eq!(inherited.predicate_ids, vec!["P_REQ".to_string()]);
+        assert_eq!(inherited.predicate_token_seqs, vec![req_seq]);
+
+        let syllogism = store
+            .active_facts()
+            .find(|f| tok.decode(&f.block.tokens) == "No Alpha Class is a Gamma Class.")
+            .expect("syllogism conclusion");
+        assert_eq!(syllogism.predicate_ids, vec!["P_NO".to_string()]);
+        assert_eq!(syllogism.predicate_token_seqs, vec![no_seq]);
     }
 }

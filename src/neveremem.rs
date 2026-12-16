@@ -179,18 +179,35 @@ pub fn estimate_o200k_tokens(text: &str) -> usize {
     tokens.max(1)
 }
 
+fn split_frontmatter(raw: &str) -> Option<(&str, &str)> {
+    let raw = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
+    let first_end = raw.find('\n').map(|nl| nl + 1)?;
+    let first_line = raw[..first_end]
+        .trim_end_matches('\n')
+        .trim_end_matches('\r')
+        .trim_end();
+    if first_line != "---" {
+        return None;
+    }
+    let fm_start = first_end;
+    let mut offset = fm_start;
+    while offset < raw.len() {
+        let rem = &raw[offset..];
+        let (line, line_end) = match rem.find('\n') {
+            Some(nl) => (&rem[..nl], offset + nl + 1),
+            None => (rem, raw.len()),
+        };
+        if line.trim_end_matches('\r').trim_end() == "---" {
+            return Some((&raw[fm_start..offset], &raw[line_end..]));
+        }
+        offset = line_end;
+    }
+    None
+}
+
 pub fn parse_entry_markdown(raw: &str, path: &Path) -> Result<MemoryEntry, String> {
-    let normalized = raw.replace("\r\n", "\n");
-    let rest = normalized
-        .strip_prefix("---\n")
-        .ok_or_else(|| format!("missing frontmatter opening '---' in {}", path.display()))?;
-    let end_idx = rest
-        .find("\n---\n")
-        .or_else(|| rest.find("\n---"))
-        .ok_or_else(|| format!("missing frontmatter closing '---' in {}", path.display()))?;
-    let fm_text = &rest[..end_idx];
-    let after_fm = &rest[end_idx + 4..];
-    let body_raw = after_fm.strip_prefix('\n').unwrap_or(after_fm);
+    let (fm_text, body_raw) = split_frontmatter(raw)
+        .ok_or_else(|| format!("missing valid frontmatter delimiters in {}", path.display()))?;
 
     let mut kv: HashMap<String, String> = HashMap::new();
     for line in fm_text.lines() {
@@ -294,14 +311,9 @@ pub fn is_initialized_memory_repo(repo_dir: &Path) -> bool {
 /// in `{"fact", "episode", "intention"}` and zero unrecognized frontmatter keys), ensuring general
 /// Obsidian / Hugo / Jekyll Markdown notes are never mistaken for mutable Neveremem entries.
 pub fn is_neveremem_entry_markdown(raw: &str) -> bool {
-    let normalized = raw.replace("\r\n", "\n");
-    let Some(rest) = normalized.strip_prefix("---\n") else {
+    let Some((fm_text, _)) = split_frontmatter(raw) else {
         return false;
     };
-    let Some(end_idx) = rest.find("\n---\n").or_else(|| rest.find("\n---")) else {
-        return false;
-    };
-    let fm_text = &rest[..end_idx];
     let mut has_id = false;
     let mut has_valid_type = false;
     for line in fm_text.lines() {
@@ -329,23 +341,7 @@ pub fn is_neveremem_entry_markdown(raw: &str) -> bool {
 }
 
 fn extract_raw_markdown_body(raw: &str) -> Option<&str> {
-    let rest = raw
-        .strip_prefix("---\r\n")
-        .or_else(|| raw.strip_prefix("---\n"))?;
-    let mut offset = 0usize;
-    while offset < rest.len() {
-        let rem = &rest[offset..];
-        let (line, line_end) = match rem.find('\n') {
-            Some(nl) => (&rem[..nl], offset + nl + 1),
-            None => (rem, rest.len()),
-        };
-        let line_no_cr = line.strip_suffix('\r').unwrap_or(line);
-        if line_no_cr == "---" {
-            return Some(&rest[line_end..]);
-        }
-        offset = line_end;
-    }
-    None
+    split_frontmatter(raw).map(|(_, body)| body)
 }
 
 fn sanitize_frontmatter_scalar(s: &str) -> String {
@@ -833,12 +829,10 @@ pub fn apply_deterministic_decay(
     if !is_initialized_memory_repo(repo_dir) {
         return Ok((0, 0));
     }
-    let archive_dir = if repo_dir.file_name().and_then(|s| s.to_str()) == Some("entries") {
-        repo_dir.parent().unwrap_or(repo_dir).join("archive")
-    } else {
-        repo_dir.join("archive")
-    };
-    let entries = load_memory_repo(repo_dir)?;
+    let root_dir = repo_root_dir(repo_dir);
+    let _lock = NeverememLockGuard::acquire(root_dir)?;
+    let archive_dir = root_dir.join("archive");
+    let entries = load_memory_repo(root_dir)?;
 
     let mut updated_count = 0usize;
     let mut archived_count = 0usize;
@@ -855,7 +849,8 @@ pub fn apply_deterministic_decay(
         let elapsed_since_upd = parse_iso_day(&e.updated)
             .map(|d| now_days - d)
             .unwrap_or(0);
-        let elapsed_since_dec = parse_iso_day(ref_date).map(|d| now_days - d).unwrap_or(0);
+        let ref_day_opt = parse_iso_day(ref_date);
+        let elapsed_since_dec = ref_day_opt.map(|d| now_days - d).unwrap_or(0);
 
         let mut should_archive = false;
         if e.etype == EntryType::Intention && matches!(e.status.as_str(), "done" | "dropped") {
@@ -880,7 +875,10 @@ pub fn apply_deterministic_decay(
                 EntryType::Episode if elapsed_since_dec >= 30 => {
                     let steps = (elapsed_since_dec / 30) as i32;
                     e.salience = (e.salience - steps).max(0);
-                    e.decayed = canonical_iso_date(now_days);
+                    let next_dec_day = ref_day_opt
+                        .map(|d| d + (steps as i64) * 30)
+                        .unwrap_or(now_days);
+                    e.decayed = canonical_iso_date(next_dec_day);
                     changed = true;
                     if e.salience == 0 {
                         should_archive = true;
@@ -889,7 +887,10 @@ pub fn apply_deterministic_decay(
                 EntryType::Fact if elapsed_since_dec >= 90 => {
                     let steps = (elapsed_since_dec / 90) as i32;
                     e.salience = (e.salience - steps).max(1);
-                    e.decayed = canonical_iso_date(now_days);
+                    let next_dec_day = ref_day_opt
+                        .map(|d| d + (steps as i64) * 90)
+                        .unwrap_or(now_days);
+                    e.decayed = canonical_iso_date(next_dec_day);
                     changed = true;
                 }
                 _ => {}
@@ -902,29 +903,13 @@ pub fn apply_deterministic_decay(
                 .path
                 .file_name()
                 .ok_or_else(|| "invalid entry filename".to_string())?;
-            let mut dst = archive_dir.join(fname);
-            if fs::symlink_metadata(&dst).is_ok() {
-                let stem = Path::new(fname)
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("entry");
-                let ext = Path::new(fname).extension().and_then(|s| s.to_str());
-                let mut suffix = 2usize;
-                loop {
-                    let cand_name = match ext {
-                        Some(ex) if !ex.is_empty() => format!("{stem}-{suffix}.{ex}"),
-                        _ => format!("{stem}-{suffix}"),
-                    };
-                    let cand = archive_dir.join(cand_name);
-                    if fs::symlink_metadata(&cand).is_err() {
-                        dst = cand;
-                        break;
-                    }
-                    suffix = suffix.saturating_add(1);
-                }
-            }
+            let stem = Path::new(fname)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("entry");
+            let ext = Path::new(fname).extension().and_then(|s| s.to_str());
             let rendered = serialize_entry_preserving_disk_body(&e);
-            write_neveremem_atomic(&dst, &rendered)?;
+            write_archive_entry_exclusive(&archive_dir, fname, stem, ext, &rendered)?;
             fs::remove_file(&e.path).map_err(|err| err.to_string())?;
             archived_count += 1;
         } else if changed {
@@ -935,6 +920,109 @@ pub fn apply_deterministic_decay(
     }
 
     Ok((updated_count, archived_count))
+}
+
+struct NeverememLockGuard {
+    #[cfg(unix)]
+    _file: fs::File,
+    #[cfg(not(unix))]
+    lock_path: PathBuf,
+}
+
+impl NeverememLockGuard {
+    fn acquire(root_dir: &Path) -> Result<Self, String> {
+        fs::create_dir_all(root_dir)
+            .map_err(|e| format!("failed to create {}: {e}", root_dir.display()))?;
+        let lock_path = root_dir.join(".neveremem.lock");
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            const LOCK_EX: i32 = 2;
+            extern "C" {
+                fn flock(fd: i32, operation: i32) -> i32;
+            }
+            let f = fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(&lock_path)
+                .map_err(|e| format!("failed to open {}: {e}", lock_path.display()))?;
+            loop {
+                let rc = unsafe { flock(f.as_raw_fd(), LOCK_EX) };
+                if rc == 0 {
+                    break;
+                }
+                let err = std::io::Error::last_os_error();
+                if err.kind() != std::io::ErrorKind::Interrupted {
+                    return Err(format!("failed to lock {}: {err}", lock_path.display()));
+                }
+            }
+            Ok(Self { _file: f })
+        }
+        #[cfg(not(unix))]
+        {
+            for _ in 0..200 {
+                match fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&lock_path)
+                {
+                    Ok(_) => return Ok(Self { lock_path }),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(e) => return Err(format!("failed to lock {}: {e}", lock_path.display())),
+                }
+            }
+            Err(format!("timed out waiting for lock {}", lock_path.display()))
+        }
+    }
+}
+
+#[cfg(not(unix))]
+impl Drop for NeverememLockGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.lock_path);
+    }
+}
+
+fn write_archive_entry_exclusive(
+    archive_dir: &Path,
+    fname: &std::ffi::OsStr,
+    stem: &str,
+    ext: Option<&str>,
+    content: &str,
+) -> Result<PathBuf, String> {
+    use std::io::Write as _;
+    let mut suffix = 1usize;
+    loop {
+        let dst = if suffix == 1 {
+            archive_dir.join(fname)
+        } else {
+            let cand_name = match ext {
+                Some(ex) if !ex.is_empty() => format!("{stem}-{suffix}.{ex}"),
+                _ => format!("{stem}-{suffix}"),
+            };
+            archive_dir.join(cand_name)
+        };
+        match fs::OpenOptions::new().write(true).create_new(true).open(&dst) {
+            Ok(mut f) => {
+                if let Err(e) = f.write_all(content.as_bytes()).and_then(|_| f.sync_all()) {
+                    drop(f);
+                    let _ = fs::remove_file(&dst);
+                    return Err(format!("failed to write archive {}: {e}", dst.display()));
+                }
+                return Ok(dst);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                suffix = suffix.saturating_add(1);
+            }
+            Err(e) => {
+                return Err(format!("failed to create archive {}: {e}", dst.display()));
+            }
+        }
+    }
 }
 
 fn repo_root_dir(repo_dir: &Path) -> &Path {
@@ -1179,6 +1267,9 @@ pub fn build_repository_index(repo_dir: &Path) -> Result<usize, String> {
         for (subj, lines) in by_subject {
             let safe = sanitize_rel_path(&subj);
             let p = sub_root.join(format!("subject-{safe}.md"));
+            if let Some(parent_dir) = p.parent() {
+                fs::create_dir_all(parent_dir).map_err(|e| e.to_string())?;
+            }
             write_neveremem_atomic(&p, &lines.concat())?;
         }
         for (par, lines) in by_parent {
@@ -1230,11 +1321,13 @@ pub fn ingest_raw_text_to_repo(
     raw_text: &str,
     opts: &IngestOptions,
 ) -> Result<IngestReport, String> {
-    let entries_dir = repo_dir.join("entries");
+    let root_dir = repo_root_dir(repo_dir);
+    let _lock = NeverememLockGuard::acquire(root_dir)?;
+    let entries_dir = root_dir.join("entries");
     fs::create_dir_all(&entries_dir)
         .map_err(|e| format!("failed to create {}: {e}", entries_dir.display()))?;
 
-    let mut existing = load_memory_repo(repo_dir).unwrap_or_default();
+    let mut existing = load_memory_repo(root_dir)?;
     let mut report = IngestReport::default();
     let base_day = parse_iso_day(&opts.today_iso);
 
@@ -1361,7 +1454,7 @@ pub fn ingest_raw_text_to_repo(
         existing.push(entry);
     }
 
-    report.total_active = build_repository_index(repo_dir)?;
+    report.total_active = build_repository_index(root_dir)?;
     Ok(report)
 }
 
@@ -1583,7 +1676,7 @@ fn sanitize_rel_path(s: &str) -> String {
         let mut cleaned: String = raw_seg
             .chars()
             .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                if c.is_alphanumeric() || c == '-' || c == '_' {
                     c
                 } else {
                     '-'
@@ -1766,6 +1859,98 @@ fn has_relative_date_token(s: &str) -> bool {
         || low.contains("last week")
 }
 
+fn is_en_ingest_stopword(low: &str) -> bool {
+    matches!(
+        low,
+        "the"
+            | "and"
+            | "for"
+            | "with"
+            | "that"
+            | "this"
+            | "from"
+            | "are"
+            | "was"
+            | "were"
+            | "is"
+            | "be"
+            | "been"
+            | "being"
+            | "have"
+            | "has"
+            | "had"
+            | "do"
+            | "does"
+            | "did"
+            | "not"
+            | "but"
+            | "or"
+            | "as"
+            | "at"
+            | "by"
+            | "in"
+            | "of"
+            | "on"
+            | "to"
+            | "an"
+            | "it"
+            | "its"
+            | "we"
+            | "our"
+            | "you"
+            | "your"
+            | "they"
+            | "their"
+            | "he"
+            | "she"
+            | "his"
+            | "her"
+            | "my"
+            | "me"
+            | "us"
+            | "will"
+            | "would"
+            | "can"
+            | "could"
+            | "should"
+            | "may"
+            | "might"
+            | "must"
+            | "about"
+            | "into"
+            | "over"
+            | "after"
+            | "before"
+            | "then"
+            | "than"
+            | "also"
+            | "just"
+            | "very"
+            | "more"
+            | "most"
+            | "some"
+            | "any"
+            | "all"
+            | "no"
+            | "so"
+            | "up"
+            | "out"
+            | "if"
+            | "when"
+            | "where"
+            | "which"
+            | "who"
+            | "what"
+            | "how"
+            | "why"
+            | "there"
+            | "here"
+            | "today"
+            | "yesterday"
+            | "tomorrow"
+    )
+}
+
 fn extract_ingest_keywords(s: &str) -> Vec<String> {
     let mut kws = Vec::new();
     let chars: Vec<char> = s.chars().collect();
@@ -1780,7 +1965,10 @@ fn extract_ingest_keywords(s: &str) -> Vec<String> {
             }
             if i - st >= 2 {
                 let w: String = chars[st..i].iter().collect();
-                if !kws.contains(&w) {
+                let low = w.to_ascii_lowercase();
+                if !is_en_ingest_stopword(&low)
+                    && !kws.iter().any(|k: &String| k.eq_ignore_ascii_case(&w))
+                {
                     kws.push(w);
                 }
             }
@@ -2157,6 +2345,130 @@ related: []
         assert_eq!(g_active, 0);
         assert_eq!(fs::read_to_string(genuine.join("INDEX.md")).unwrap(), "# INDEX\n\n");
         assert_eq!(fs::read_to_string(genuine.join("index.json")).unwrap(), "[\n\n]\n");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn issue80_frontmatter_handles_bom_trailing_spaces_and_body_hr() {
+        let raw = "\u{FEFF}---  \nid: bom-01\ntype: fact\nsubject: parser\nupdated: 2026-01-01\nsalience: 3\nstatus: active\nrelated: []\n---   \n\nFirst paragraph.\n\n---\n\nSecond paragraph after hr.\n";
+        assert!(is_neveremem_entry_markdown(raw));
+        let entry = parse_entry_markdown(raw, Path::new("bom-01.md")).unwrap();
+        assert_eq!(entry.id, "bom-01");
+        assert!(entry.body.contains("First paragraph."));
+        assert!(entry.body.contains("Second paragraph after hr."));
+        assert!(extract_raw_markdown_body(raw).unwrap().contains("First paragraph."));
+
+        let empty_fm = "---\n---\nBody before hr\n---\nBody after hr\n";
+        let (fm, body) = split_frontmatter(empty_fm).unwrap();
+        assert_eq!(fm, "");
+        assert!(body.starts_with("Body before hr"));
+        assert!(!is_neveremem_entry_markdown(empty_fm));
+    }
+
+    #[test]
+    fn issue80_japanese_subject_and_nested_subject_do_not_collide() {
+        assert_eq!(sanitize_rel_path("日本語プロジェクト"), "日本語プロジェクト");
+        assert_ne!(sanitize_rel_path("プロジェクトA"), sanitize_rel_path("プロジェクトB"));
+        assert_eq!(sanitize_rel_path("仕事/設計"), "仕事/設計");
+
+        let base = std::env::temp_dir().join(format!("babelea_issue80_subj_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let entries_dir = base.join("entries");
+        fs::create_dir_all(&entries_dir).unwrap();
+
+        // Populate enough entries to overflow INDEX_TOKEN_BUDGET and trigger both by_parent and by_subject
+        for i in 0..160 {
+            let (subj, par) = if i % 2 == 0 {
+                ("仕事/設計", "仕事/設計")
+            } else {
+                ("趣味/料理", "趣味/料理")
+            };
+            let md = format!(
+                "---\nid: ja-{i:03}\ntype: fact\nsubject: {subj}\nparent: {par}\nupdated: 2026-01-01\nsalience: 3\nstatus: active\nrelated: []\n---\n\n日本語エントリ本文 {i} の詳細なメモ内容です。\n"
+            );
+            fs::write(entries_dir.join(format!("ja-{i:03}.md")), md).unwrap();
+        }
+
+        assert_eq!(build_repository_index(&base).unwrap(), 160);
+        assert!(base.join("index").join("仕事/設計.md").is_file());
+        assert!(base.join("index").join("趣味/料理.md").is_file());
+        assert!(base.join("index").join("subject-仕事/設計.md").is_file());
+        assert!(base.join("index").join("subject-趣味/料理.md").is_file());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn issue80_ingest_normalizes_entries_dir_and_filters_english_stopwords() {
+        let kws = extract_ingest_keywords("The deployment for the Redis cluster and PostgreSQL replica");
+        assert!(!kws.iter().any(|k| k.eq_ignore_ascii_case("the")));
+        assert!(!kws.iter().any(|k| k.eq_ignore_ascii_case("for")));
+        assert!(!kws.iter().any(|k| k.eq_ignore_ascii_case("and")));
+        assert!(kws.iter().any(|k| k == "Redis"));
+        assert!(kws.iter().any(|k| k == "PostgreSQL"));
+
+        let base = std::env::temp_dir().join(format!("babelea_issue80_ingest_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let entries_dir = base.join("entries");
+        fs::create_dir_all(&entries_dir).unwrap();
+
+        let rep = ingest_raw_text_to_repo(
+            &entries_dir,
+            "The production cache uses Valkey 8.",
+            &IngestOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(rep.created_ids.len(), 1);
+        assert!(!entries_dir.join("entries").exists(), "must not create nested entries/entries");
+        assert!(entries_dir.join(format!("{}.md", rep.created_ids[0])).is_file());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn issue80_decay_preserves_fractional_days_and_atomic_archive() {
+        let base = std::env::temp_dir().join(format!("babelea_issue80_decay_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let entries_dir = base.join("entries");
+        fs::create_dir_all(&entries_dir).unwrap();
+
+        let ep = "---\nid: ep-01\ntype: episode\nsubject: test\nupdated: 2026-01-01\nsalience: 3\nstatus: active\nrelated: []\n---\n\nEpisode content.\n";
+        fs::write(entries_dir.join("ep-01.md"), ep).unwrap();
+
+        // Run decay at +45 days (2026-02-15): salience 3 -> 2, decayed = 2026-01-31 (+30d)
+        let (u1, a1) = apply_deterministic_decay(&base, "2026-02-15").unwrap();
+        assert_eq!((u1, a1), (1, 0));
+        let after1 = parse_entry_markdown(
+            &fs::read_to_string(entries_dir.join("ep-01.md")).unwrap(),
+            &entries_dir.join("ep-01.md"),
+        )
+        .unwrap();
+        assert_eq!(after1.salience, 2);
+        assert_eq!(after1.decayed, "2026-01-31");
+
+        // Run decay 15 days later at +60 days (2026-03-02): salience 2 -> 1
+        let (u2, a2) = apply_deterministic_decay(&base, "2026-03-02").unwrap();
+        assert_eq!((u2, a2), (1, 0));
+        let after2 = parse_entry_markdown(
+            &fs::read_to_string(entries_dir.join("ep-01.md")).unwrap(),
+            &entries_dir.join("ep-01.md"),
+        )
+        .unwrap();
+        assert_eq!(after2.salience, 1);
+        assert_eq!(after2.decayed, "2026-03-02");
+
+        // Pre-populate archive/ep-01.md to verify create_new picks ep-01-2.md without overwriting
+        fs::create_dir_all(base.join("archive")).unwrap();
+        fs::write(base.join("archive").join("ep-01.md"), "existing archive\n").unwrap();
+        let (u3, a3) = apply_deterministic_decay(&base, "2026-04-01").unwrap();
+        assert_eq!((u3, a3), (0, 1));
+        assert_eq!(
+            fs::read_to_string(base.join("archive").join("ep-01.md")).unwrap(),
+            "existing archive\n"
+        );
+        assert!(base.join("archive").join("ep-01-2.md").is_file());
+        assert!(!entries_dir.join("ep-01.md").exists());
 
         let _ = fs::remove_dir_all(&base);
     }

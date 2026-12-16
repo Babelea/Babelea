@@ -1671,10 +1671,10 @@ pub fn violates_possessive_target_u4(
         return false;
     }
 
-    // 1. Japanese possessive `XのYは/が...` (applies to same-script Japanese packs;
-    // cross-script pure-English evidence slots cannot carry Kanji for `attr_y` without a dictionary)
+    // 1. Japanese possessive `XのYは/が...` (applies whenever at least one slot contains Japanese;
+    // pure-English evidence packs cannot carry Kanji for `attr_y` without a dictionary)
     if contains_cjk_or_kana(query) {
-        if slot_texts.iter().any(|s| !contains_cjk_or_kana(s)) {
+        if slot_texts.iter().all(|s| !contains_cjk_or_kana(s)) {
             return false;
         }
         let topic = extract_topic_prefix(query);
@@ -1689,13 +1689,48 @@ pub fn violates_possessive_target_u4(
                     "飲み方", "もの", "こと",
                 ];
                 if !IMPLICIT_ATTRS.contains(&attr_y) {
-                    let y_kanji: Vec<char> = attr_y.chars().filter(|&c| is_kanji(c)).collect();
+                    // Require 2+ char Kanji words/compounds (e.g. "自宅", "住所") rather than single
+                    // Kanji overlap (which falsely matched "自宅住所" against "事務所" via '所').
+                    let y_kanji_terms: Vec<String> = {
+                        let mut terms = Vec::new();
+                        let chars: Vec<char> = attr_y.chars().collect();
+                        let mut i = 0usize;
+                        while i < chars.len() {
+                            if is_kanji(chars[i]) {
+                                let start = i;
+                                while i < chars.len() && is_kanji(chars[i]) {
+                                    i += 1;
+                                }
+                                let run = &chars[start..i];
+                                if run.len() >= 2 {
+                                    let full: String = run.iter().collect();
+                                    if !terms.contains(&full) {
+                                        terms.push(full);
+                                    }
+                                    if run.len() >= 3 {
+                                        for w in run.windows(2) {
+                                            let bi: String = w.iter().collect();
+                                            if !terms.contains(&bi) {
+                                                terms.push(bi);
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                i += 1;
+                            }
+                        }
+                        terms
+                    };
                     let y_phon = extract_phonetic_tokens(attr_y);
-                    if y_kanji.len() >= 2 || !y_phon.is_empty() {
+                    if !y_kanji_terms.is_empty() || !y_phon.is_empty() {
                         let x_units = extract_content_units(subj_x);
                         let x_phon = extract_phonetic_tokens(subj_x);
                         let x_matched = slot_texts.iter().any(|s| {
-                            x_units.iter().any(|u| s.contains(u.as_str()))
+                            let s_low = s.to_ascii_lowercase();
+                            x_units
+                                .iter()
+                                .any(|u| s.contains(u.as_str()) || s_low.contains(u.as_str()))
                                 || (!x_phon.is_empty()
                                     && count_cross_script_phonetic_hits(
                                         &x_phon,
@@ -1703,12 +1738,15 @@ pub fn violates_possessive_target_u4(
                                     ) > 0)
                         });
                         if x_matched {
+                            let attr_y_low = attr_y.to_ascii_lowercase();
                             let any_y_evidence = slot_texts.iter().any(|s| {
-                                let kanji_hit =
-                                    !y_kanji.is_empty() && y_kanji.iter().any(|&kc| s.contains(kc));
+                                let kanji_hit = !y_kanji_terms.is_empty()
+                                    && y_kanji_terms.iter().any(|kt| s.contains(kt.as_str()));
                                 let kata_hit = !y_phon.is_empty() && {
+                                    let s_low = s.to_ascii_lowercase();
                                     let s_ph = extract_phonetic_tokens(s);
                                     s.contains(attr_y)
+                                        || s_low.contains(&attr_y_low)
                                         || y_phon.iter().any(|yp| {
                                             s_ph.iter().any(|sp| {
                                                 phonetic_skeletons_match(&yp.skeleton, &sp.skeleton)
@@ -1729,23 +1767,33 @@ pub fn violates_possessive_target_u4(
     }
 
     // 2. English explicit attribute-of-entity pattern: `"What is the <attr_y> of <subj_x>?"`
-    let ql = query.trim().trim_end_matches('?').to_ascii_lowercase();
-    if let Some(rest) = ql
-        .strip_prefix("what is the ")
-        .or_else(|| ql.strip_prefix("where is the "))
-    {
-        if let Some((attr_y, subj_x)) = rest.split_once(" of ") {
+    let q_trimmed = query.trim().trim_end_matches('?');
+    let ql = q_trimmed.to_ascii_lowercase();
+    let prefix_len = if ql.starts_with("what is the ") {
+        Some("what is the ".len())
+    } else if ql.starts_with("where is the ") {
+        Some("where is the ".len())
+    } else {
+        None
+    };
+    if let Some(plen) = prefix_len {
+        let rest_low = &ql[plen..];
+        let rest_orig = &q_trimmed[plen..];
+        if let Some(of_idx) = rest_low.find(" of ") {
+            let y_trimmed = rest_low[..of_idx].trim();
+            let y_orig = rest_orig[..of_idx].trim();
+            let subj_x_low = &rest_low[of_idx + " of ".len()..];
+            let subj_x_orig = rest_orig[of_idx + " of ".len()..].trim();
             const EN_IMPLICIT_ATTRS: &[&str] = &[
                 "name", "value", "type", "kind", "status", "state", "location", "place", "role",
                 "capital", "meaning", "purpose", "result",
             ];
-            let y_trimmed = attr_y.trim();
             if !EN_IMPLICIT_ATTRS.contains(&y_trimmed) {
                 let y_stems: Vec<String> = content_stems(y_trimmed)
                     .into_iter()
                     .filter(|s| s.len() >= 3 && !is_stopword(s))
                     .collect();
-                let x_stems: Vec<String> = content_stems(subj_x)
+                let x_stems: Vec<String> = content_stems(subj_x_low)
                     .into_iter()
                     .filter(|s| s.len() >= 3 && !is_stopword(s))
                     .collect();
@@ -1755,8 +1803,18 @@ pub fn violates_possessive_target_u4(
                         .iter()
                         .flat_map(|s| content_stems(s))
                         .collect();
-                    let x_hit = x_stems.iter().any(|xs| ev_stems.contains(xs));
-                    let y_hit = y_stems.iter().any(|ys| ev_stems.contains(ys));
+                    let ev_phons: Vec<PhoneticToken> = slot_texts
+                        .iter()
+                        .flat_map(|s| extract_phonetic_tokens(s))
+                        .collect();
+                    let x_phon = extract_phonetic_tokens(subj_x_orig);
+                    let y_phon = extract_phonetic_tokens(y_orig);
+                    let x_hit = x_stems.iter().any(|xs| ev_stems.contains(xs))
+                        || (!x_phon.is_empty()
+                            && count_cross_script_phonetic_hits(&x_phon, &ev_phons) > 0);
+                    let y_hit = y_stems.iter().any(|ys| ev_stems.contains(ys))
+                        || (!y_phon.is_empty()
+                            && count_cross_script_phonetic_hits(&y_phon, &ev_phons) > 0);
                     if x_hit && !y_hit {
                         return true;
                     }
@@ -2258,15 +2316,31 @@ pub fn reason_over_pack(query: &str, slots: &[String]) -> PackReasoningResult {
         };
     }
 
+    let cleaned_slots: Vec<String> = slots
+        .iter()
+        .map(|s| clean_premise_sentence(s))
+        .collect();
+    if cleaned_slots.iter().all(|s| s.is_empty()) {
+        return PackReasoningResult {
+            abstain: true,
+            abstain_reason: Some("empty_pack"),
+            cross_script_phonetic_hits: 0,
+            multihop_chains: Vec::new(),
+            symbolic_candidates: Vec::new(),
+            coordinated_pair: None,
+            best_synthesis: None,
+        };
+    }
+
     let style = infer_query_style(query);
     let asks_action = query_asks_action(query);
     let q_phon = extract_phonetic_tokens(query);
-    let cross_script_phonetic_hits: usize = slots
+    let cross_script_phonetic_hits: usize = cleaned_slots
         .iter()
         .map(|s| count_cross_script_phonetic_hits(&q_phon, &extract_phonetic_tokens(s)))
         .sum();
 
-    if violates_interrogative_attribute_gate(query, slots) {
+    if violates_interrogative_attribute_gate(query, &cleaned_slots) {
         return PackReasoningResult {
             abstain: true,
             abstain_reason: Some("missing_interrogative_attribute"),
@@ -2277,7 +2351,7 @@ pub fn reason_over_pack(query: &str, slots: &[String]) -> PackReasoningResult {
             best_synthesis: None,
         };
     }
-    if violates_possessive_target_u4(query, slots, asks_action) {
+    if violates_possessive_target_u4(query, &cleaned_slots, asks_action) {
         return PackReasoningResult {
             abstain: true,
             abstain_reason: Some("missing_possessive_target_attribute"),
@@ -2289,9 +2363,9 @@ pub fn reason_over_pack(query: &str, slots: &[String]) -> PackReasoningResult {
         };
     }
 
-    let symbolic_candidates = synthesize_symbolic_candidates(query, slots, style);
-    let multihop_chains = discover_multihop_chains(query, slots, style);
-    let coordinated_pair = synthesize_coordinated_multiclause(query, slots, style);
+    let symbolic_candidates = synthesize_symbolic_candidates(query, &cleaned_slots, style);
+    let multihop_chains = discover_multihop_chains(query, &cleaned_slots, style);
+    let coordinated_pair = synthesize_coordinated_multiclause(query, &cleaned_slots, style);
 
     let best_synthesis = if let Some((ans, _)) = symbolic_candidates.first() {
         Some(ans.clone())
@@ -2927,5 +3001,102 @@ mod tests {
         let p_ok = render_intrinsic_premise(q_ok, &tagged, &conf_ok, &r_ok);
         assert_eq!(p_ok.mode, EpistemicMode::Intrinsic);
         assert_eq!(p_ok.premise_text, "本番環境は東京リージョンで稼働している。");
+    }
+
+    #[test]
+    fn issue_69_reason_over_pack_cleans_transition_tags_before_operators() {
+        // Metadata date [CURRENT 2026-12-15] and superseded [PAST 2026-10-01] must not pollute date extraction.
+        let tagged_dates = vec![
+            "[CURRENT 2026-12-15] 2026-11-20にv0.3.0をデプロイした。 (supersedes [PAST 2026-10-01] 2026-12-30に仮計画を立てた。)".to_string(),
+            "[CURRENT 2026-12-15] 2026-12-03にv0.4.0をデプロイした。".to_string(),
+        ];
+        let r_latest = reason_over_pack("一番最近のデプロイはいつですか？", &tagged_dates);
+        let ans = r_latest.best_synthesis.as_deref().unwrap();
+        assert!(
+            ans.contains("2026-12-03") && !ans.contains("2026-12-15") && !ans.contains("2026-12-30"),
+            "expected actual premise date 2026-12-03, got: {ans}"
+        );
+
+        // Superseded clause containing "自宅住所" must be stripped so U4 still catches the missing attribute.
+        let tagged_u4 = vec![
+            "[CURRENT 2026-12-15] 決済APIの担当者は高橋である。".to_string(),
+            "[CURRENT 2026-12-15] 高橋の内線番号は4512番である。 (supersedes [PAST 2026-01-01] 高橋の自宅住所は非公開である。)".to_string(),
+        ];
+        let r_u4 = reason_over_pack("決済APIの担当者の自宅住所はどこですか？", &tagged_u4);
+        assert!(
+            r_u4.abstain && r_u4.abstain_reason == Some("missing_possessive_target_attribute"),
+            "superseded clause must not leak into U4 gate: {r_u4:?}"
+        );
+    }
+
+    #[test]
+    fn issue_69_u4_japanese_mixed_ascii_single_kanji_and_case_insensitive_subject() {
+        // 1) One ASCII slot mixed into Japanese slots must NOT disable the Japanese U4 gate.
+        let mixed_slots = vec![
+            "Redis pool max_connections is 64.".to_string(),
+            "決済APIの担当者は高橋である。".to_string(),
+            "高橋の内線番号は4512番である。".to_string(),
+        ];
+        let r_mixed = reason_over_pack("決済APIの担当者の自宅住所はどこですか？", &mixed_slots);
+        assert!(
+            r_mixed.abstain && r_mixed.abstain_reason == Some("missing_possessive_target_attribute"),
+            "mixed ASCII slot must not bypass Japanese U4 gate"
+        );
+
+        // 2) Single Kanji overlap ('所' in "事務所") must NOT falsely satisfy "自宅住所".
+        let kanji_overlap = vec![
+            "決済APIの担当者は高橋である。".to_string(),
+            "高橋の事務所は渋谷にある。".to_string(),
+        ];
+        let r_kanji = reason_over_pack("決済APIの担当者の自宅住所はどこですか？", &kanji_overlap);
+        assert!(
+            r_kanji.abstain && r_kanji.abstain_reason == Some("missing_possessive_target_attribute"),
+            "single Kanji '所' in 事務所 must not satisfy 自宅住所"
+        );
+
+        // 3) Case-insensitive ASCII subject matching ("Redis" vs lowercased unit "redis").
+        let ascii_subj = vec!["Redisの最大接続数は64である。".to_string()];
+        let r_redis = reason_over_pack("Redisの自宅住所はどこですか？", &ascii_subj);
+        assert!(
+            r_redis.abstain && r_redis.abstain_reason == Some("missing_possessive_target_attribute"),
+            "ASCII subject Redis must match case-insensitively in Japanese U4 gate"
+        );
+
+        // 4) Pure-English slots with Japanese query still do not trigger Kanji-based Japanese U4.
+        let pure_en = vec![
+            "Takahashi manages the payment API.".to_string(),
+            "Takahashi lives in Tokyo.".to_string(),
+        ];
+        assert!(!violates_possessive_target_u4(
+            "決済APIの担当者の自宅住所はどこですか？",
+            &pure_en,
+            false
+        ));
+    }
+
+    #[test]
+    fn issue_69_u4_english_cross_script_phonetic_support() {
+        // Cross-script English query x Katakana evidence must NOT be falsely rejected.
+        let kata_rate = vec!["Redisのレートリミットは1000req/minである。".to_string()];
+        let r_ok1 = reason_over_pack("What is the rate limit of Redis?", &kata_rate);
+        assert!(
+            !r_ok1.abstain,
+            "English query x Katakana evidence should pass via cross-script phonetic support"
+        );
+
+        let kata_algo = vec!["キャッシュのチェックサムアルゴリズムはSHA256である。".to_string()];
+        let r_ok2 = reason_over_pack("What is the checksum algorithm of cache?", &kata_algo);
+        assert!(
+            !r_ok2.abstain,
+            "English query x Katakana subject+attribute should pass via cross-script phonetic support"
+        );
+
+        // True missing-attribute trap where subject matches phonetically ("cache" <-> "キャッシュ")
+        // but target attribute ("home address") has neither lexical nor phonetic support.
+        let r_trap = reason_over_pack("What is the home address of cache?", &kata_algo);
+        assert!(
+            r_trap.abstain && r_trap.abstain_reason == Some("missing_possessive_target_attribute"),
+            "missing attribute with phonetically matched subject should still abstain"
+        );
     }
 }
