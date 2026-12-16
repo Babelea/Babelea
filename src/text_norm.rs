@@ -302,9 +302,70 @@ fn emit_non_ascii_run(chars: &[char], script: NonAsciiScript, out: &mut Vec<Stri
 ///   preserved without leaking apostrophe contraction suffixes (`'s`, `'t`, `'m`)
 /// - Non-ASCII / CJK script-boundary runs (`Kanji`, `Katakana`, `Hiragana`) with Japanese
 ///   functional stop-bigram filtering and single-Kanji character emission.
+fn compose_nfd_kana(base: char, mark: char) -> Option<char> {
+    match mark {
+        '\u{3099}' => match base {
+            'う' => Some('ゔ'),
+            'か' | 'き' | 'く' | 'け' | 'こ'
+            | 'さ' | 'し' | 'す' | 'せ' | 'そ'
+            | 'た' | 'ち' | 'つ' | 'て' | 'と'
+            | 'は' | 'ひ' | 'ふ' | 'へ' | 'ほ'
+            | 'ゝ'
+            | 'カ' | 'キ' | 'ク' | 'ケ' | 'コ'
+            | 'サ' | 'シ' | 'ス' | 'セ' | 'ソ'
+            | 'タ' | 'チ' | 'ツ' | 'テ' | 'ト'
+            | 'ハ' | 'ヒ' | 'フ' | 'ヘ' | 'ホ'
+            | 'ヽ' => char::from_u32(base as u32 + 1),
+            'ウ' => Some('ヴ'),
+            'ワ' => Some('ヷ'),
+            'ヰ' => Some('ヸ'),
+            'ヱ' => Some('ヹ'),
+            'ヲ' => Some('ヺ'),
+            _ => None,
+        },
+        '\u{309A}' => match base {
+            'は' | 'ひ' | 'ふ' | 'へ' | 'ほ'
+            | 'ハ' | 'ヒ' | 'フ' | 'ヘ' | 'ホ' => char::from_u32(base as u32 + 2),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn normalize_for_stems(text: &str) -> std::borrow::Cow<'_, str> {
+    let needs_norm = text.chars().any(|c| {
+        matches!(c, '０'..='９' | 'Ａ'..='Ｚ' | 'ａ'..='ｚ' | '　' | '\u{3099}' | '\u{309A}')
+    });
+    if !needs_norm {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '０'..='９' => out.push((b'0' + (c as u32 - '０' as u32) as u8) as char),
+            'Ａ'..='Ｚ' => out.push((b'A' + (c as u32 - 'Ａ' as u32) as u8) as char),
+            'ａ'..='ｚ' => out.push((b'a' + (c as u32 - 'ａ' as u32) as u8) as char),
+            '　' => out.push(' '),
+            '\u{3099}' | '\u{309A}' => {
+                if let Some(prev) = out.pop() {
+                    if let Some(composed) = compose_nfd_kana(prev, c) {
+                        out.push(composed);
+                    } else {
+                        out.push(prev);
+                        out.push(c);
+                    }
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 pub fn content_stems(text: &str) -> Vec<String> {
+    let norm = normalize_for_stems(text);
     let mut out = Vec::new();
-    for raw in text.split_whitespace() {
+    for raw in norm.split_whitespace() {
         let has_apostrophe = raw.contains('\'') || raw.contains('’');
         let trimmed = raw.trim_matches(|c: char| !c.is_alphanumeric());
         if trimmed.is_empty() {
@@ -478,7 +539,22 @@ impl DedupSignature {
         for (i, &ch) in chars.iter().enumerate() {
             if let Some(d) = to_half_digit(ch) {
                 cur_num.push(d);
-            } else if ch == ',' && !cur_num.is_empty() {
+            } else if matches!(ch, '-' | '−' | '－')
+                && cur_num.is_empty()
+                && chars.get(i + 1).and_then(|&c| to_half_digit(c)).is_some()
+                && (i == 0
+                    || !(chars[i - 1].is_ascii_alphanumeric()
+                        || to_half_digit(chars[i - 1]).is_some()))
+            {
+                cur_num.push('-');
+            } else if matches!(ch, '.' | '．')
+                && !cur_num.is_empty()
+                && cur_num != "-"
+                && !cur_num.contains('.')
+                && chars.get(i + 1).and_then(|&c| to_half_digit(c)).is_some()
+            {
+                cur_num.push('.');
+            } else if ch == ',' && !cur_num.is_empty() && cur_num != "-" && !cur_num.contains('.') {
                 // Only treat `,` as a thousands separator when followed by exactly 3 digits
                 // (e.g. `1,000` -> `1000`), not comma-separated lists like `1,2,3`.
                 let next3_digits = chars.get(i + 1).and_then(|&c| to_half_digit(c)).is_some()
@@ -490,10 +566,14 @@ impl DedupSignature {
                 }
                 digits.insert(std::mem::take(&mut cur_num));
             } else if !cur_num.is_empty() {
-                digits.insert(std::mem::take(&mut cur_num));
+                if cur_num != "-" {
+                    digits.insert(std::mem::take(&mut cur_num));
+                } else {
+                    cur_num.clear();
+                }
             }
         }
-        if !cur_num.is_empty() {
+        if !cur_num.is_empty() && cur_num != "-" {
             digits.insert(cur_num);
         }
 
@@ -663,5 +743,33 @@ mod tests {
         assert!(kept.contains(&"The API plan does not cost 4 dollars per month.".to_string()));
         assert!(kept.contains(&"玄関に青い傘がある。".to_string()));
         assert!(kept.contains(&"玄関に青い傘がない。".to_string()));
+    }
+
+    #[test]
+    fn issue_74_dedup_preserves_decimals_and_negative_signs_and_stems_normalize_fw_nfd() {
+        let s1 = DedupSignature::from_text("Latency is 3.5 ms.");
+        let s2 = DedupSignature::from_text("Latency is 5.3 ms.");
+        assert_ne!(s1.digits, s2.digits);
+        assert!(
+            !s2.is_near_duplicate_of(&[s1], DEFAULT_DEDUP_THRESHOLD),
+            "3.5 ms and 5.3 ms must not be deduplicated"
+        );
+
+        let n1 = DedupSignature::from_text("Temperature offset is -5 degrees.");
+        let n2 = DedupSignature::from_text("Temperature offset is 5 degrees.");
+        assert_ne!(n1.digits, n2.digits);
+        assert!(
+            !n2.is_near_duplicate_of(&[n1], DEFAULT_DEDUP_THRESHOLD),
+            "-5 and 5 must not be deduplicated"
+        );
+
+        // Fullwidth alphanumerics normalize to ASCII stems.
+        assert_eq!(content_stems("ＡＰＩ ３００"), content_stems("API 300"));
+
+        // NFD combining dakuten/handakuten compose cleanly with NFC.
+        assert_eq!(
+            content_stems("カ\u{3099}ス ハ\u{309A}イフ\u{309A}"),
+            content_stems("ガス パイプ")
+        );
     }
 }

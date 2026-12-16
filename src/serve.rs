@@ -796,6 +796,22 @@ impl From<String> for DispatchError {
     }
 }
 
+/// Resolve an optional `"facet"` filter argument fail-closed:
+/// - omitted / `null` / empty string `""` => `Ok(None)` (unfiltered)
+/// - known non-empty facet name => `Ok(Some(mask))`
+/// - unknown or uncompacted non-empty facet name => `Ok(Some(0))` (fail-closed: 0 hits)
+/// - non-string JSON value => `Err(DispatchError::InvalidParams(...))`
+fn resolve_facet_mask(engine: &OverlayEngine, args: &JsonVal) -> Result<Option<u64>, DispatchError> {
+    match args.get("facet") {
+        None | Some(JsonVal::Null) => Ok(None),
+        Some(JsonVal::Str(f)) if f.is_empty() => Ok(None),
+        Some(JsonVal::Str(f)) => Ok(Some(engine.facet_mask_for_pack(f).unwrap_or(0))),
+        Some(_) => Err(DispatchError::InvalidParams(
+            "optional field 'facet' must be a string".to_string(),
+        )),
+    }
+}
+
 fn dispatch_tool<T: Tokenizer>(
     engine: &mut OverlayEngine,
     tokenizer: &T,
@@ -819,10 +835,7 @@ fn dispatch_tool<T: Tokenizer>(
                 .and_then(JsonVal::as_usize)
                 .unwrap_or(256)
                 .min(MAX_BUDGET_TOKENS);
-            let facet_mask = args
-                .get("facet")
-                .and_then(JsonVal::as_str)
-                .and_then(|f| engine.facet_mask_for_pack(f));
+            let facet_mask = resolve_facet_mask(engine, args)?;
             let anchors = str_list(args.get("anchors"));
 
             let reason = args.get("reason").and_then(JsonVal::as_bool).unwrap_or(false);
@@ -984,10 +997,7 @@ fn dispatch_tool<T: Tokenizer>(
                 .and_then(JsonVal::as_usize)
                 .unwrap_or(256)
                 .min(MAX_BUDGET_TOKENS);
-            let facet_mask = args
-                .get("facet")
-                .and_then(JsonVal::as_str)
-                .and_then(|f| engine.facet_mask_for_pack(f));
+            let facet_mask = resolve_facet_mask(engine, args)?;
             let anchors = str_list(args.get("anchors"));
             let multihop = args.get("multihop").and_then(JsonVal::as_bool).unwrap_or(true);
             let dedup = args.get("dedup").and_then(JsonVal::as_bool).unwrap_or(true);
@@ -1189,10 +1199,7 @@ fn dispatch_tool<T: Tokenizer>(
                 .and_then(JsonVal::as_usize)
                 .unwrap_or(32)
                 .min(MAX_TOP_K);
-            let facet_mask = args
-                .get("facet")
-                .and_then(JsonVal::as_str)
-                .and_then(|f| engine.facet_mask_for_pack(f));
+            let facet_mask = resolve_facet_mask(engine, args)?;
 
             let req = RepackRequest {
                 original_request,
@@ -1360,10 +1367,7 @@ fn dispatch_tool<T: Tokenizer>(
                 .get("memory_ratio")
                 .and_then(JsonVal::as_f64)
                 .unwrap_or(0.5);
-            let facet_mask = args
-                .get("facet")
-                .and_then(JsonVal::as_str)
-                .and_then(|f| engine.facet_mask_for_pack(f));
+            let facet_mask = resolve_facet_mask(engine, args)?;
             let anchors = str_list(args.get("anchors"));
             let dedup = args.get("dedup").and_then(JsonVal::as_bool).unwrap_or(false);
             let dedup_threshold = args
@@ -2056,4 +2060,108 @@ pub fn serve_stdio<T: Tokenizer, R: BufRead, W: Write>(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bpack::{compile_to_bytes, Bpack, BuildOptions};
+    use crate::ingest::{ingest_raw_facts, RawFact};
+    use crate::index::Index;
+    use crate::store::Store;
+    use crate::tokenizer::O200kTokenizer;
+
+    fn build_two_facet_engine() -> (O200kTokenizer, OverlayEngine) {
+        let tok = O200kTokenizer::new();
+        let mut store = Store::new();
+        let mut index = Index::new();
+        let raw_alpha = [RawFact {
+            statement: "Alpha secret launch code is ORION-99.".into(),
+            source_span: (0, 37),
+            title: None,
+            aliases: vec![],
+        }];
+        let raw_beta = [RawFact {
+            statement: "Beta secret launch code is VEGA-42.".into(),
+            source_span: (0, 35),
+            title: None,
+            aliases: vec![],
+        }];
+        ingest_raw_facts(&mut store, &mut index, &tok, &raw_alpha, "alpha", 20_000);
+        ingest_raw_facts(&mut store, &mut index, &tok, &raw_beta, "beta", 20_000);
+        let bytes = compile_to_bytes(&store, &index, &tok, &BuildOptions::default());
+        let eng = OverlayEngine::from_bpack(Bpack::from_bytes(bytes).unwrap());
+        (tok, eng)
+    }
+
+    #[test]
+    fn issue_75_unknown_facet_is_fail_closed_across_all_mcp_search_tools() {
+        let (tok, mut eng) = build_two_facet_engine();
+
+        // Sanity check: known facet "alpha" returns alpha only.
+        let ok_resp = handle_rpc_line(
+            &mut eng,
+            &tok,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"babelea_query","arguments":{"query":"secret launch code","facet":"alpha"}}}"#,
+        )
+        .unwrap();
+        assert!(ok_resp.contains("ORION-99"), "known facet should return alpha: {ok_resp}");
+        assert!(!ok_resp.contains("VEGA-42"), "known facet must not leak beta: {ok_resp}");
+
+        // Unknown facet must fail-closed (0 hits, no cross-facet leakage) on all 4 search tools.
+        let cases = [
+            (
+                "babelea_query",
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"babelea_query","arguments":{"query":"secret launch code","facet":"nonexistent"}}}"#,
+            ),
+            (
+                "babelea_reason",
+                r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"babelea_reason","arguments":{"query":"secret launch code","facet":"nonexistent"}}}"#,
+            ),
+            (
+                "babelea_repack",
+                r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"babelea_repack","arguments":{"original_request":"secret launch code","facet":"nonexistent"}}}"#,
+            ),
+            (
+                "babelea_hybrid_pack",
+                r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"babelea_hybrid_pack","arguments":{"query":"secret launch code","facet":"nonexistent"}}}"#,
+            ),
+        ];
+        for (name, req) in cases {
+            let resp = handle_rpc_line(&mut eng, &tok, req).unwrap();
+            assert!(!resp.contains("ORION-99"), "{name} leaked alpha on unknown facet: {resp}");
+            assert!(!resp.contains("VEGA-42"), "{name} leaked beta on unknown facet: {resp}");
+            assert!(!resp.contains(r#""isError":true"#), "{name} should return empty result: {resp}");
+        }
+
+        // Uncompacted delta pack must also fail-closed rather than leaking other facets.
+        eng.upsert_fact(&tok, "Gamma uncompacted delta secret ZETA-7.", "gamma", None, vec![], None)
+            .unwrap();
+        let delta_resp = handle_rpc_line(
+            &mut eng,
+            &tok,
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"babelea_query","arguments":{"query":"secret","facet":"gamma"}}}"#,
+        )
+        .unwrap();
+        assert!(!delta_resp.contains("ORION-99"), "uncompacted facet leaked alpha: {delta_resp}");
+        assert!(!delta_resp.contains("VEGA-42"), "uncompacted facet leaked beta: {delta_resp}");
+
+        // Empty string facet remains unfiltered (equivalent to omitted).
+        let empty_facet_resp = handle_rpc_line(
+            &mut eng,
+            &tok,
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"babelea_query","arguments":{"query":"secret launch code","facet":""}}}"#,
+        )
+        .unwrap();
+        assert!(empty_facet_resp.contains("ORION-99") && empty_facet_resp.contains("VEGA-42"));
+
+        // Non-string facet must be rejected instead of silently failing open.
+        let bad_type_resp = handle_rpc_line(
+            &mut eng,
+            &tok,
+            r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"babelea_query","arguments":{"query":"secret launch code","facet":123}}}"#,
+        )
+        .unwrap();
+        assert!(bad_type_resp.contains(r#""isError":true"#), "non-string facet must fail: {bad_type_resp}");
+    }
 }

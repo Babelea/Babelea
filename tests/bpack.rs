@@ -2004,6 +2004,248 @@ fn issue_33_exact_lexical_match_outranks_cross_script_phonetic_match_and_no_doub
     let _ = std::fs::remove_file(&bp);
 }
 
+#[test]
+fn issue_64_multi_shard_wand_tombstone_symmetry_preserves_idf() {
+    use babelea::bpack::{compile_to_bytes, search_multi_shard_block_max_wand};
+
+    let tok = NaiveTokenizer;
+
+    // Shard 0: 20 facts all containing `rarequantum`, all 20 tombstoned (all-dead shard).
+    let mut s0 = Store::new();
+    let mut i0 = Index::new();
+    for k in 0..20usize {
+        ingest(
+            &mut s0,
+            &mut i0,
+            &SentenceAtomizer,
+            &tok,
+            &format!("legacy shard0 entry{k} rarequantum payload"),
+            "old",
+            20_000,
+        );
+    }
+    let bp0 = Bpack::from_bytes(compile_to_bytes(&s0, &i0, &tok, &BuildOptions::default())).unwrap();
+    let mut tomb0 = Tombstone::new(bp0.num_facts());
+    for d in 0..bp0.num_facts() {
+        tomb0.mark_dead(d);
+    }
+    assert_eq!(tomb0.dead_count(), 20);
+
+    // Shard 1: 10 live facts, only 1 containing `rarequantum`.
+    let mut s1 = Store::new();
+    let mut i1 = Index::new();
+    ingest(
+        &mut s1,
+        &mut i1,
+        &SentenceAtomizer,
+        &tok,
+        "fresh shard1 target rarequantum signal",
+        "live",
+        20_001,
+    );
+    for k in 1..10usize {
+        ingest(
+            &mut s1,
+            &mut i1,
+            &SentenceAtomizer,
+            &tok,
+            &format!("fresh shard1 filler{k} routine note"),
+            "live",
+            20_001,
+        );
+    }
+    let bp1 = Bpack::from_bytes(compile_to_bytes(&s1, &i1, &tok, &BuildOptions::default())).unwrap();
+
+    let q_toks = tok.encode_text("rarequantum");
+    let (single_hits, _) = bp1.search_block_max_wand(&q_toks, None, None, 5);
+    assert_eq!(single_hits.len(), 1);
+    assert!(single_hits[0].score > 3.0, "single-shard IDF should be >3.0, got {}", single_hits[0].score);
+
+    // All-dead shard 0 must not inflate global_df or collapse rarequantum's IDF to 0.0.
+    let (multi_hits, _) = search_multi_shard_block_max_wand(
+        &[(&bp0, Some(&tomb0)), (&bp1, None)],
+        &q_toks,
+        None,
+        5,
+    );
+    assert_eq!(multi_hits.len(), 1);
+    assert_eq!(multi_hits[0].fact_id, single_hits[0].fact_id);
+    assert!(
+        (multi_hits[0].score - single_hits[0].score).abs() < 1e-9,
+        "all-dead shard must not distort global IDF: multi={} vs single={}",
+        multi_hits[0].score,
+        single_hits[0].score
+    );
+
+    // Partially dead shard 0 (19 dead, 1 live): global_df must stay <= global_doc_count (11)
+    // and rarequantum's IDF must remain strongly positive (not collapse to 0.0).
+    tomb0.revive(0);
+    let (partial_hits, _) = search_multi_shard_block_max_wand(
+        &[(&bp0, Some(&tomb0)), (&bp1, None)],
+        &q_toks,
+        None,
+        5,
+    );
+    assert_eq!(partial_hits.len(), 2);
+    assert!(
+        partial_hits[0].score > 2.0,
+        "heavily tombstoned shard must not collapse IDF to 0.0: score={}",
+        partial_hits[0].score
+    );
+}
+
+#[test]
+fn issue_64_wand_pivot_tiebreak_and_high_score_rounding() {
+    use babelea::bpack::{compile_to_bytes, search_multi_shard_block_max_wand};
+
+    let tok = NaiveTokenizer;
+
+    // 1) Equal-score tie-break: create 32 facts that all match `tiekey` with identical score
+    //    and verify WAND with top_k=1 returns the strictly smallest fact_id (even if it sits at
+    //    a later dense_id than earlier higher-fact_id documents).
+    let mut store = Store::new();
+    let mut index = Index::new();
+    for k in 0..32usize {
+        ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            &format!("tiekey unique_doc_{k}"),
+            "tie",
+            20_010,
+        );
+    }
+    for k in 0..32usize {
+        ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            &format!("background_noise_{k} unrelated_words"),
+            "tie",
+            20_010,
+        );
+    }
+    let bp = Bpack::from_bytes(compile_to_bytes(&store, &index, &tok, &BuildOptions::default())).unwrap();
+    let q_tie = tok.encode_text("tiekey");
+
+    let (all_hits, _) = bp.search_block_max_wand(&q_tie, None, None, 64);
+    assert_eq!(all_hits.len(), 32);
+    let expected_min_fid = all_hits.iter().map(|h| h.fact_id).min().unwrap();
+
+    let (top1_single, _) = bp.search_block_max_wand(&q_tie, None, None, 1);
+    assert_eq!(top1_single.len(), 1);
+    assert_eq!(
+        top1_single[0].fact_id, expected_min_fid,
+        "single-shard WAND top_k=1 must preserve ascending fact_id tie-break"
+    );
+
+    // Multi-shard tie-break across 2 shards with identical-score candidates.
+    let mut s_b = Store::new();
+    let mut i_b = Index::new();
+    for k in 32..64usize {
+        ingest(
+            &mut s_b,
+            &mut i_b,
+            &SentenceAtomizer,
+            &tok,
+            &format!("tiekey unique_doc_{k}"),
+            "tie2",
+            20_011,
+        );
+    }
+    let bp_b = Bpack::from_bytes(compile_to_bytes(&s_b, &i_b, &tok, &BuildOptions::default())).unwrap();
+    let (all_multi, _) = search_multi_shard_block_max_wand(&[(&bp, None), (&bp_b, None)], &q_tie, None, 128);
+    assert_eq!(all_multi.len(), 64);
+    let expected_multi_min_fid = all_multi.iter().map(|h| h.fact_id).min().unwrap();
+
+    let (top1_multi, _) = search_multi_shard_block_max_wand(&[(&bp, None), (&bp_b, None)], &q_tie, None, 1);
+    assert_eq!(top1_multi.len(), 1);
+    assert_eq!(
+        top1_multi[0].fact_id, expected_multi_min_fid,
+        "multi-shard WAND top_k=1 must preserve ascending fact_id tie-break"
+    );
+
+    // 2) High-score multi-term query (>100.0 score where f32 rounding exceeds 1e-6):
+    //    verify top_k=1 still selects the exact smallest fact_id among tied high-score docs.
+    let mut hs = Store::new();
+    let mut hi = Index::new();
+    let rare_terms: String = (0..25).map(|j| format!("rareterm{j}")).collect::<Vec<_>>().join(" ");
+    for k in 0..8usize {
+        ingest(
+            &mut hs,
+            &mut hi,
+            &SentenceAtomizer,
+            &tok,
+            &format!("{rare_terms} docvar{k}"),
+            "high",
+            20_012,
+        );
+    }
+    for k in 0..200usize {
+        ingest(
+            &mut hs,
+            &mut hi,
+            &SentenceAtomizer,
+            &tok,
+            &format!("filler_doc_{k} common_word"),
+            "high",
+            20_012,
+        );
+    }
+    let bp_hi = Bpack::from_bytes(compile_to_bytes(&hs, &hi, &tok, &BuildOptions::default())).unwrap();
+    let q_hi = tok.encode_text(&rare_terms);
+    let (hi_all, _) = bp_hi.search_block_max_wand(&q_hi, None, None, 16);
+    assert_eq!(hi_all.len(), 8);
+    assert!(hi_all[0].score > 100.0, "expected high score >100, got {}", hi_all[0].score);
+    let hi_min_fid = hi_all.iter().map(|h| h.fact_id).min().unwrap();
+
+    let (hi_top1, _) = bp_hi.search_block_max_wand(&q_hi, None, None, 1);
+    assert_eq!(hi_top1.len(), 1);
+    assert_eq!(hi_top1[0].fact_id, hi_min_fid);
+}
+
+#[test]
+fn issue_64_tombstone_bounds_and_trailing_padding_mask() {
+
+    let mut tomb = Tombstone::new(5);
+    // Out-of-bounds dense_ids within the same 64-bit word and beyond must be ignored.
+    tomb.mark_dead(5);
+    tomb.mark_dead(63);
+    tomb.mark_dead(128);
+    assert!(!tomb.is_dead(5));
+    assert!(!tomb.is_dead(63));
+    assert!(!tomb.is_dead(128));
+    assert_eq!(tomb.dead_count(), 0);
+
+    // Valid dense_ids work normally.
+    tomb.mark_dead(0);
+    tomb.mark_dead(4);
+    assert!(tomb.is_dead(0));
+    assert!(tomb.is_dead(4));
+    assert_eq!(tomb.dead_count(), 2);
+
+    // Save to disk, inject stray high padding bits in the trailing word, and verify
+    // load_from_path masks them off cleanly.
+    let tp = temp_path("issue64_tomb_padding.btomb");
+    tomb.save_to_path(&tp).unwrap();
+    let mut raw = std::fs::read(&tp).unwrap();
+    assert_eq!(raw.len(), 20); // 12-byte header + 1 u64 word
+    let mut word = u64::from_le_bytes(raw[12..20].try_into().unwrap());
+    word |= !((1u64 << 5) - 1); // set all 59 trailing padding bits
+    raw[12..20].copy_from_slice(&word.to_le_bytes());
+    std::fs::write(&tp, &raw).unwrap();
+
+    let loaded = Tombstone::load_from_path(&tp).unwrap();
+    assert_eq!(loaded.dead_count(), 2, "trailing padding bits must be masked on load");
+    assert!(loaded.is_dead(0));
+    assert!(loaded.is_dead(4));
+    assert!(!loaded.is_dead(5));
+    assert!(!loaded.is_dead(63));
+
+    let _ = std::fs::remove_file(&tp);
+}
 
 #[test]
 fn issue_63_merge_v1_without_tokenizer_omits_phonetic_index_and_preserves_recall() {
