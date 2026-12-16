@@ -3204,6 +3204,9 @@ impl OverlayEngine {
     /// `.bmem` v3 shard without rewriting large `L2` `.bmem` base shards, running logarithmic
     /// Size-Tiered Merge in binary space and removing all flushed turns from `.bwal`.
     pub fn flush_memory_shard<T: Tokenizer>(&mut self, tokenizer: &T) -> io::Result<OverlayStats> {
+        if self.pending_compaction.is_some() {
+            let _ = self.finish_compaction()?;
+        }
         let Some(anchor) = self.bpack_path.clone() else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -3358,6 +3361,9 @@ impl OverlayEngine {
     /// `.bpack` / `.bmem` v3 shards + `.bmanifest` without rewriting large `L2` base shards, shrinking
     /// `.bwal` to its 8-byte header.
     pub fn flush_delta_shard<T: Tokenizer>(&mut self, tokenizer: &T) -> io::Result<OverlayStats> {
+        if self.pending_compaction.is_some() {
+            let _ = self.finish_compaction()?;
+        }
         let Some(anchor) = self.bpack_path.clone() else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -5965,5 +5971,168 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
-}
 
+
+    #[test]
+    fn flush_memory_shard_waits_for_pending_compaction_without_data_loss() {
+        let tok = std::sync::Arc::new(O200kTokenizer::new());
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_issue55_mem_{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let base_path = dir.join("base.bpack");
+        let tomb_path = dir.join("base.btomb");
+        let wal_path = dir.join("base.bwal");
+
+        let mut st = Store::new();
+        let mut ix = Index::new();
+        crate::ingest::ingest(
+            &mut st,
+            &mut ix,
+            &crate::atomize::SentenceAtomizer,
+            tok.as_ref(),
+            "Base fact alpha.",
+            "base",
+            10,
+        );
+        write_bpack(&base_path, &st, &ix, tok.as_ref(), &BuildOptions::default()).unwrap();
+
+        let mut eng = OverlayEngine::open_with_wal(
+            &base_path,
+            Some(&tomb_path),
+            Some(&wal_path),
+            tok.as_ref(),
+        )
+        .unwrap();
+        eng.append_memory_turn(tok.as_ref(), "s1", "t1", 19810, "Bob: Keep the porcelain mug.")
+            .unwrap();
+        eng.upsert_fact(tok.as_ref(), "Delta fact beta.", "live", None, vec![], None)
+            .unwrap();
+
+        assert!(eng
+            .start_async_compaction(std::sync::Arc::clone(&tok), base_path.clone())
+            .unwrap());
+        assert!(eng.is_compacting());
+
+        // Write concurrent memory turn and fact while async compaction is in flight.
+        eng.append_memory_turn(
+            tok.as_ref(),
+            "s1",
+            "t2",
+            19811,
+            "Alice: Hide the emerald compass in the oak drawer.",
+        )
+        .unwrap();
+        eng.upsert_fact(tok.as_ref(), "Concurrent fact gamma.", "live", None, vec![], None)
+            .unwrap();
+
+        // Flushing memory shard during pending compaction must finish compaction first
+        // so WAL truncation + subsequent wait_compaction cannot lose concurrent data.
+        eng.flush_memory_shard(tok.as_ref()).unwrap();
+        assert!(!eng.is_compacting());
+        assert!(eng.wait_compaction().unwrap().is_none());
+        drop(eng);
+
+        let reopened = OverlayEngine::open_with_wal(
+            &base_path,
+            Some(&tomb_path),
+            Some(&wal_path),
+            tok.as_ref(),
+        )
+        .unwrap();
+        assert_eq!(reopened.stats().memory_turns, 2);
+        let mp1 = reopened.memory_pack(tok.as_ref(), "porcelain mug", None, &MemoryConfig::default());
+        assert!(mp1.hits.iter().any(|h| h.turn_id == "t1"), "pre-compaction turn t1 lost");
+        let mp2 = reopened.memory_pack(tok.as_ref(), "emerald compass", None, &MemoryConfig::default());
+        assert!(mp2.hits.iter().any(|h| h.turn_id == "t2"), "concurrent turn t2 lost");
+        let (hits, _) = reopened.search(tok.as_ref(), "Concurrent fact gamma", &[], None, 4);
+        assert!(!hits.is_empty(), "concurrent delta fact gamma lost");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flush_delta_shard_waits_for_pending_compaction_without_data_loss() {
+        let tok = std::sync::Arc::new(O200kTokenizer::new());
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_issue55_delta_{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let base_path = dir.join("base.bpack");
+        let tomb_path = dir.join("base.btomb");
+        let wal_path = dir.join("base.bwal");
+
+        let mut st = Store::new();
+        let mut ix = Index::new();
+        crate::ingest::ingest(
+            &mut st,
+            &mut ix,
+            &crate::atomize::SentenceAtomizer,
+            tok.as_ref(),
+            "Base fact alpha.",
+            "base",
+            10,
+        );
+        write_bpack(&base_path, &st, &ix, tok.as_ref(), &BuildOptions::default()).unwrap();
+
+        let mut eng = OverlayEngine::open_with_wal(
+            &base_path,
+            Some(&tomb_path),
+            Some(&wal_path),
+            tok.as_ref(),
+        )
+        .unwrap();
+        eng.append_memory_turn(tok.as_ref(), "s1", "t1", 19810, "Bob: Keep the porcelain mug.")
+            .unwrap();
+        eng.upsert_fact(tok.as_ref(), "Delta fact beta.", "live", None, vec![], None)
+            .unwrap();
+
+        assert!(eng
+            .start_async_compaction(std::sync::Arc::clone(&tok), base_path.clone())
+            .unwrap());
+        assert!(eng.is_compacting());
+
+        // Write concurrent fact and memory turn while async compaction is in flight.
+        eng.upsert_fact(
+            tok.as_ref(),
+            "Concurrent delta obsidian lantern.",
+            "live",
+            None,
+            vec![],
+            None,
+        )
+        .unwrap();
+        eng.append_memory_turn(
+            tok.as_ref(),
+            "s1",
+            "t2",
+            19811,
+            "Alice: Hide the emerald compass in the oak drawer.",
+        )
+        .unwrap();
+
+        // Flushing delta shard during pending compaction must finish compaction first.
+        eng.flush_delta_shard(tok.as_ref()).unwrap();
+        assert!(!eng.is_compacting());
+        assert!(eng.wait_compaction().unwrap().is_none());
+        drop(eng);
+
+        let reopened = OverlayEngine::open_with_wal(
+            &base_path,
+            Some(&tomb_path),
+            Some(&wal_path),
+            tok.as_ref(),
+        )
+        .unwrap();
+        let (hits_beta, _) = reopened.search(tok.as_ref(), "Delta fact beta", &[], None, 4);
+        assert!(!hits_beta.is_empty(), "pre-compaction fact beta lost");
+        let (hits_gamma, _) = reopened.search(tok.as_ref(), "obsidian lantern", &[], None, 4);
+        assert!(!hits_gamma.is_empty(), "concurrent fact obsidian lantern lost");
+        let mp2 = reopened.memory_pack(tok.as_ref(), "emerald compass", None, &MemoryConfig::default());
+        assert!(mp2.hits.iter().any(|h| h.turn_id == "t2"), "concurrent turn t2 lost");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
