@@ -28,10 +28,18 @@ def _find_test_binary() -> str | None:
     env_bin = os.environ.get("BABELEA_BIN", "").strip()
     if env_bin and Path(env_bin).is_file():
         return env_bin
-    for profile in ("debug", "release"):
-        cand = REPO_ROOT / "target" / profile / "babelea"
-        if cand.is_file() and os.access(cand, os.X_OK):
-            return str(cand)
+    exe_names = ("babelea.exe", "babelea") if os.name == "nt" else ("babelea",)
+    target_roots = []
+    cargo_target = os.environ.get("CARGO_TARGET_DIR", "").strip()
+    if cargo_target:
+        target_roots.append(Path(cargo_target))
+    target_roots.append(REPO_ROOT / "target")
+    for root in target_roots:
+        for profile in ("debug", "release"):
+            for exe in exe_names:
+                cand = root / profile / exe
+                if cand.is_file() and (os.name == "nt" or os.access(cand, os.X_OK)):
+                    return str(cand)
     return resolve_babelea_binary()
 
 
@@ -269,6 +277,166 @@ class HermesProviderEndToEndTests(unittest.TestCase):
             self.assertEqual(rec["hits"], [])
         finally:
             prov.shutdown()
+
+
+class HermesIssue83RegressionTests(unittest.TestCase):
+    def test_babelea_recall_budget_preallocation_source_and_validation(self) -> None:
+        calls: list[tuple[str, dict]] = []
+
+        class FakeClient:
+            def __init__(self, stig_resp: dict) -> None:
+                self._stig_resp = stig_resp
+
+            def call_tool(self, name: str, args: dict) -> dict:
+                calls.append((name, dict(args)))
+                if name == "babelea_reason":
+                    b = int(args["budget_tokens"])
+                    return {
+                        "passthrough": False,
+                        "epistemic_mode": "intrinsic",
+                        "intrinsic_premise": "Primary fact.",
+                        "total_tokens": b,  # Primary consumes its entire allocated budget
+                        "hits": [{"fact_id": "1", "text": "Primary   fact."}],
+                    }
+                if name == "babelea_memory_pack":
+                    return {"pack_text": ""}
+                if name == "babelea_stigmergy":
+                    return self._stig_resp
+                return {}
+
+            def close(self) -> None:
+                pass
+
+        prov = BabeleaMemoryProvider()
+        prov._mounts = ["knowledge:docs=/tmp/docs.bpack"]
+        prov._recall_mounts = True
+        prov._budget_tokens = 200
+
+        # 1. Pre-allocation prevents mount starvation + uses shard name for source
+        prov._client = FakeClient(
+            {
+                "passthrough": False,
+                "intrinsic_premise": "Mount fact.",
+                "activated_shards": [{"shard": "docs", "wave": 1, "top_score": 5.0}],
+                "slots": ["Primary fact.", "Mount fact from docs."],
+            }
+        )
+        res = json.loads(prov.handle_tool_call("babelea_recall", {"query": "test", "budget_tokens": 200}))
+        reason_call = next(a for n, a in calls if n == "babelea_reason")
+        stig_call = next(a for n, a in calls if n == "babelea_stigmergy")
+        self.assertEqual(reason_call["budget_tokens"], 100)
+        self.assertEqual(stig_call["budget_tokens"], 100)
+        # "Primary fact." deduplicated against "Primary   fact." after whitespace normalization
+        mount_hits = [h for h in res["hits"] if h.get("text") == "Mount fact from docs."]
+        self.assertEqual(len(mount_hits), 1)
+        self.assertEqual(mount_hits[0]["source"], "docs")
+        self.assertEqual(len([h for h in res["hits"] if "Primary" in str(h.get("text"))]), 1)
+
+        # 2. Primary-only stigmergy activation must NOT mislabel slots as "mount"
+        calls.clear()
+        prov._client = FakeClient(
+            {
+                "passthrough": False,
+                "intrinsic_premise": "Extra primary slot.",
+                "activated_shards": [{"shard": "primary", "wave": 1, "top_score": 4.0}],
+                "slots": ["Extra primary slot."],
+            }
+        )
+        res_primary = json.loads(prov.handle_tool_call("babelea_recall", {"query": "test", "budget_tokens": 100}))
+        self.assertNotIn("mounted_slots", res_primary)
+        extra_hits = [h for h in res_primary["hits"] if h.get("text") == "Extra primary slot."]
+        self.assertEqual(len(extra_hits), 1)
+        self.assertEqual(extra_hits[0]["source"], "primary")
+
+        # 3. budget_tokens == 0 skips all RPC calls (never forces 64 tokens)
+        calls.clear()
+        res_zero = json.loads(prov.handle_tool_call("babelea_recall", {"query": "test", "budget_tokens": 0}))
+        self.assertTrue(res_zero["passthrough"])
+        self.assertEqual(calls, [])
+
+        # 4. Invalid non-numeric / bool budget_tokens returns JSON error instead of ValueError
+        for bad in ("abc", True, {"x": 1}):
+            res_bad = json.loads(prov.handle_tool_call("babelea_recall", {"query": "test", "budget_tokens": bad}))
+            self.assertIn("error", res_bad)
+
+    def test_compute_recall_accounts_for_core_fused_budget(self) -> None:
+        calls: list[tuple[str, dict]] = []
+
+        class FakeClient:
+            def call_tool(self, name: str, args: dict) -> dict:
+                calls.append((name, dict(args)))
+                if name == "babelea_neveremem_inject":
+                    return {
+                        "grounded_items": [],
+                        "core_fused": "User prefers Rust and concise summaries.",
+                        "used_tokens": 30,
+                    }
+                if name == "babelea_session_turn":
+                    return {
+                        "passthrough": False,
+                        "premise_text": "Staging runs on port 5432.",
+                        "known_facts": ["Staging runs on port 5432."],
+                    }
+                return {}
+
+            def close(self) -> None:
+                pass
+
+        prov = BabeleaMemoryProvider()
+        prov._client = FakeClient()
+        prov._budget_tokens = 120
+        text, status = prov._compute_recall("What port does staging use?", "s1")
+        self.assertIn("User prefers Rust", text)
+        self.assertIsNotNone(status)
+        turn_call = next(a for n, a in calls if n == "babelea_session_turn")
+        self.assertEqual(turn_call["budget_tokens"], 90)
+
+    def test_resolve_binary_windows_exe_and_atomic_write_cleanup(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            exe = home / "babelea" / "bin" / "babelea.exe"
+            exe.parent.mkdir(parents=True, exist_ok=True)
+            exe.write_bytes(b"MZ")
+            with mock.patch.dict(os.environ, {"BABELEA_BIN": ""}, clear=False), mock.patch.object(hermes, "_is_windows", return_value=True):
+                found = resolve_babelea_binary(None, home)
+                self.assertEqual(found, str(exe))
+
+            target = home / "babelea.json"
+            with mock.patch.object(hermes.os, "replace", side_effect=OSError("simulated failure")):
+                with self.assertRaises(OSError):
+                    hermes.atomic_write_json(target, {"budget_tokens": 128})
+            leftovers = [f.name for f in home.iterdir() if ".tmp-" in f.name]
+            self.assertEqual(leftovers, [])
+
+    def test_sync_turn_worker_queue_serializes_and_drains_on_shutdown(self) -> None:
+        import time as _time
+
+        order: list[str] = []
+        closed = False
+
+        class FakeClient:
+            def close(self) -> None:
+                nonlocal closed
+                closed = True
+
+        prov = BabeleaMemoryProvider()
+        prov._client = FakeClient()
+
+        def fake_ingest(sid: str, u: str, a: str) -> None:
+            del sid, a
+            _time.sleep(0.05)
+            order.append(u)
+
+        prov._ingest_turn_sync = fake_ingest  # type: ignore[method-assign]
+        prov.sync_turn("turn-1", "ok")
+        prov.sync_turn("turn-2", "ok")
+        prov.sync_turn("turn-3", "ok")
+        prov.shutdown()
+
+        self.assertEqual(order, ["turn-1", "turn-2", "turn-3"])
+        self.assertTrue(closed)
 
 
 if __name__ == "__main__":

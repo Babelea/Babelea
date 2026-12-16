@@ -15,7 +15,7 @@ use crate::ingest::{Atomizer, RawFact};
 pub struct SentenceAtomizer;
 
 fn is_terminator(c: char) -> bool {
-    matches!(c, '。' | '．' | '.' | '!' | '?')
+    matches!(c, '。' | '．' | '.' | '!' | '?' | '！' | '？')
 }
 
 impl SentenceAtomizer {
@@ -40,23 +40,30 @@ impl Atomizer for SentenceAtomizer {
     fn atomize(&self, source: &str) -> Vec<RawFact> {
         let mut out = Vec::new();
         let mut sentence_start: Option<usize> = None;
+        let mut prev_char: Option<char> = None;
         let mut chars = source.char_indices().peekable();
 
         while let Some((b, c)) = chars.next() {
             if sentence_start.is_none() && !c.is_whitespace() {
                 sentence_start = Some(b);
             }
+            let is_decimal_or_version_dot = c == '.'
+                && prev_char.is_some_and(|p| p.is_ascii_digit())
+                && chars.peek().is_some_and(|&(_, nc)| nc.is_ascii_digit());
             if c == '\n' {
                 if let Some(s) = sentence_start.take() {
                     Self::push_fact(&mut out, source, s, b);
                 }
-            } else if is_terminator(c) {
+                prev_char = Some(c);
+            } else if is_terminator(c) && !is_decimal_or_version_dot {
                 // Consume the run of terminators as one boundary.
                 let mut end = b + c.len_utf8();
+                let mut last_c = c;
                 while let Some(&(nb, nc)) = chars.peek() {
                     if is_terminator(nc) {
                         chars.next();
                         end = nb + nc.len_utf8();
+                        last_c = nc;
                     } else {
                         break;
                     }
@@ -64,6 +71,9 @@ impl Atomizer for SentenceAtomizer {
                 if let Some(s) = sentence_start.take() {
                     Self::push_fact(&mut out, source, s, end);
                 }
+                prev_char = Some(last_c);
+            } else {
+                prev_char = Some(c);
             }
         }
         if let Some(s) = sentence_start.take() {
@@ -113,5 +123,27 @@ mod tests {
     fn empty_source_yields_nothing() {
         assert!(SentenceAtomizer.atomize("  \n \n").is_empty());
         assert!(SentenceAtomizer.atomize("").is_empty());
+    }
+
+    #[test]
+    fn issue_74_splits_fullwidth_bang_question_and_preserves_decimals_versions() {
+        let ja = "本当ですか？すごい！次の文です。";
+        let facts = SentenceAtomizer.atomize(ja);
+        let stmts: Vec<&str> = facts.iter().map(|f| f.statement.as_str()).collect();
+        assert_eq!(stmts, ["本当ですか？", "すごい！", "次の文です。"]);
+        for f in &facts {
+            assert_eq!(&ja[f.source_span.0..f.source_span.1], f.statement);
+        }
+
+        let ver = "Release v0.8.1 cuts latency to 3.5 ms. Next sentence!";
+        let facts2 = SentenceAtomizer.atomize(ver);
+        let stmts2: Vec<&str> = facts2.iter().map(|f| f.statement.as_str()).collect();
+        assert_eq!(
+            stmts2,
+            ["Release v0.8.1 cuts latency to 3.5 ms.", "Next sentence!"]
+        );
+        for f in &facts2 {
+            assert_eq!(&ver[f.source_span.0..f.source_span.1], f.statement);
+        }
     }
 }

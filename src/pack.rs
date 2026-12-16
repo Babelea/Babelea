@@ -576,6 +576,7 @@ pub fn pack<T: Tokenizer>(
         });
         let passes = scored
             .iter()
+            .filter(|(_, s)| s.is_finite() && *s >= 0.0)
             .filter_map(|(id, _)| store.get(*id))
             .filter(|f| f.superseded_by.is_none())
             .any(|f| {
@@ -602,18 +603,16 @@ pub fn pack<T: Tokenizer>(
     let mut candidates: Vec<(FactId, f64)> = scored
         .iter()
         .copied()
-        .filter(|(id, _)| {
-            store
-                .get(*id)
-                .map(|f| f.superseded_by.is_none())
-                .unwrap_or(false)
+        .filter(|(id, s)| {
+            s.is_finite()
+                && *s >= 0.0
+                && store
+                    .get(*id)
+                    .map(|f| f.superseded_by.is_none())
+                    .unwrap_or(false)
         })
         .collect();
-    candidates.sort_by(|a, b| {
-        b.1.partial_cmp(&a.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(a.0.cmp(&b.0))
-    });
+    candidates.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
 
     // Cycle 81 purpose-score boost pricing toggle (SPEC
     // §12.81): the defining (purpose) fact of a glossed family
@@ -642,17 +641,13 @@ pub fn pack<T: Tokenizer>(
         for (id, score) in candidates.iter_mut() {
             if store.get(*id).is_some_and(|f| {
                 f.predicate.as_deref().is_some_and(|p| {
-                    p.split(' ').any(|w| w == "purpose")
+                    p.split_whitespace().any(|w| w == "purpose")
                 })
             }) {
                 *score *= purpose_boost;
             }
         }
-        candidates.sort_by(|a, b| {
-            b.1.partial_cmp(&a.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then(a.0.cmp(&b.0))
-        });
+        candidates.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     }
 
     // Relative score floor (SPEC §12.5): drop candidates the
@@ -942,7 +937,6 @@ pub fn pack<T: Tokenizer>(
                     if !cfg.derived_predicate_exempt && !f.derived_from.is_empty() {
                         return false;
                     }
-                    let mut subject_named_flag = false;
                     if cfg.predicate_exempt_requires_subject_anchor {
                         let subject_named = match &f.subject {
                             Some(subject) => {
@@ -986,7 +980,6 @@ pub fn pack<T: Tokenizer>(
                         if !subject_named {
                             return false;
                         }
-                        subject_named_flag = true;
                     }
                     // Cycle 18 (§12.18): a derived conclusion
                     // about the query's named subject is
@@ -1000,7 +993,7 @@ pub fn pack<T: Tokenizer>(
                     // 5/12). Object-mention derived band facts
                     // stay scoped out by the subject anchor
                     // above (cycle 7).
-                    if subject_named_flag && is_algebra_derived(f) && derived_evidence {
+                    if is_algebra_derived(f) && derived_evidence {
                         return true;
                     }
                     let ev = gate_evidence(index, f, &content_query, query_tokens, tokenizer);
@@ -1049,7 +1042,7 @@ pub fn pack<T: Tokenizer>(
     let saturation_key = |fact: &Fact| -> String {
         if purpose_sat != "class" {
             if let Some(p) = &fact.predicate {
-                if p == "purpose" || p.starts_with("purpose ") {
+                if p.split_whitespace().any(|w| w == "purpose") {
                     return match purpose_sat.as_str() {
                         "subject" => format!(
                             "purpose-subj:{}",
@@ -1279,7 +1272,7 @@ pub fn pack<T: Tokenizer>(
                 continue;
             }
             let fact = store.get(*id).expect("candidate fact exists");
-            let base_cost = fact.token_len() + 1; // includes delimiter
+            let base_cost = fact.token_len() + usize::from(!selected.is_empty()); // delimiter only between facts
             if used + base_cost > cfg.budget_tokens {
                 continue;
             }
@@ -1408,7 +1401,7 @@ pub fn pack<T: Tokenizer>(
             // improve the ratio. Ties keep the earlier candidate.
             if gain >= 0.0
                 && gain_alpha >= 0.0
-                && best.is_some_and(|(_, r)| gain / (base_cost as f64).powf(gain_alpha) <= r)
+                && best.is_some_and(|(_, r)| gain / (base_cost.max(1) as f64).powf(gain_alpha) <= r)
             {
                 continue;
             }
@@ -1416,7 +1409,7 @@ pub fn pack<T: Tokenizer>(
             if used + cost > cfg.budget_tokens {
                 continue;
             }
-            let ratio = gain / (cost as f64).powf(gain_alpha);
+            let ratio = gain / (cost.max(1) as f64).powf(gain_alpha);
             if best.map(|(_, r)| ratio > r).unwrap_or(true) {
                 best = Some((i, ratio));
             }
@@ -1431,7 +1424,7 @@ pub fn pack<T: Tokenizer>(
         first_pick = false;
         let (id, s) = candidates[i];
         let fact = store.get(id).expect("candidate fact exists");
-        used += fact.token_len() + 1;
+        used += fact.token_len() + usize::from(!selected.is_empty());
         if let Some(extra) = title_cost(fact, &selected_titles) {
             used += extra;
             if let Some(title) = &fact.source.title {
@@ -1544,12 +1537,15 @@ pub fn assess_hit_confidence<T: Tokenizer>(
         };
     }
 
-    let top_score = hits.iter().map(|(s, _)| *s).fold(0.0_f64, f64::max);
-    let mut scores: Vec<f64> = hits.iter().map(|(s, _)| *s).collect();
-    scores.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
-    let score_margin = if scores.len() >= 2 && scores[0] > 0.0 {
-        ((scores[0] - scores[1]) / scores[0]).clamp(0.0, 1.0)
-    } else if scores[0] > 0.0 {
+    let mut scores: Vec<f64> = hits
+        .iter()
+        .map(|(s, _)| if s.is_finite() && *s > 0.0 { *s } else { 0.0 })
+        .collect();
+    scores.sort_by(|a, b| b.total_cmp(a));
+    let top_score = scores.first().copied().unwrap_or(0.0);
+    let score_margin = if scores.len() >= 2 && top_score > 0.0 {
+        ((scores[0] - scores[1]) / top_score).clamp(0.0, 1.0)
+    } else if top_score > 0.0 {
         1.0
     } else {
         0.0
@@ -1559,6 +1555,7 @@ pub fn assess_hit_confidence<T: Tokenizer>(
         .into_iter()
         .filter(|s| {
             !crate::retrieve::is_function_word(s)
+                && !is_jp_confidence_stop_stem(s)
                 && (s.chars().count() >= 2
                     || s.chars().all(|c| c.is_ascii_digit() || crate::text_norm::is_kanji(c)))
         })
@@ -1618,6 +1615,291 @@ pub fn assess_hit_confidence<T: Tokenizer>(
     }
 }
 
+/// Filter Japanese functional, interrogative, particle, and polite-ending hiragana bigrams
+/// from `q_stems` in `assess_hit_confidence` so they cause neither false abstention nor
+/// false grounding on unrelated polite sentences.
+fn is_jp_confidence_stop_stem(s: &str) -> bool {
+    let mut chars = s.chars();
+    let (Some(c0), Some(c1), None) = (chars.next(), chars.next(), chars.next()) else {
+        return false;
+    };
+    if !(crate::text_norm::is_hiragana(c0) && crate::text_norm::is_hiragana(c1)) {
+        return false;
+    }
+    let is_particle = |c: char| {
+        matches!(
+            c,
+            'の' | 'に' | 'を' | 'は' | 'が' | 'で' | 'と' | 'も' | 'へ' | 'や' | 'か' | 'ね' | 'よ' | 'な'
+        )
+    };
+    if is_particle(c0) && is_particle(c1) {
+        return true;
+    }
+    matches!(
+        s,
+        "どこ"
+            | "いつ"
+            | "だれ"
+            | "なに"
+            | "なん"
+            | "いく"
+            | "くら"
+            | "どう"
+            | "なぜ"
+            | "どれ"
+            | "どの"
+            | "この"
+            | "その"
+            | "あの"
+            | "これ"
+            | "それ"
+            | "あれ"
+            | "ここ"
+            | "そこ"
+            | "はど"
+            | "こに"
+            | "こで"
+            | "こへ"
+            | "はい"
+            | "つは"
+            | "つに"
+            | "つで"
+            | "らで"
+            | "らか"
+            | "にあ"
+            | "であ"
+            | "あり"
+            | "ある"
+            | "あっ"
+            | "いま"
+            | "いる"
+            | "いた"
+            | "てい"
+            | "てま"
+            | "でま"
+            | "りま"
+            | "きま"
+            | "しま"
+            | "ちま"
+            | "にま"
+            | "びま"
+            | "みま"
+            | "ます"
+            | "まし"
+            | "ませ"
+            | "です"
+            | "でし"
+            | "すか"
+            | "たか"
+            | "るか"
+            | "るの"
+            | "した"
+            | "して"
+            | "する"
+            | "され"
+            | "れる"
+            | "られ"
+            | "なり"
+            | "なる"
+            | "なっ"
+            | "でき"
+            | "きる"
+            | "ない"
+            | "なか"
+            | "かっ"
+            | "せん"
+            | "しょ"
+            | "ょう"
+            | "うか"
+            | "くだ"
+            | "ださ"
+            | "さい"
+            | "てく"
+            | "えて"
+            | "から"
+            | "まで"
+            | "より"
+            | "ほど"
+            | "だけ"
+            | "など"
+            | "こと"
+            | "もの"
+            | "ため"
+            | "よう"
+            | "つい"
+            | "いて"
+            | "って"
+            | "おけ"
+            | "ける"
+            | "よる"
+            | "よっ"
+            | "すよ"
+            | "すね"
+            | "よね"
+            | "かな"
+            | "たで"
+            | "かで"
+            | "れを"
+            | "がそ"
+            | "はな"
+            | "にな"
+    )
+}
+
+/// Check whether an ASCII word/phrase `needle` appears in `haystack` (both ASCII-lowercased)
+/// without adjacent ASCII letters. Unlike `contains_at_word_boundary`, adjacent CJK characters
+/// or digits (e.g. `"100USDです"`, `"代表TEL:"`, `"5days"`) count as valid boundaries while
+/// English substrings (`"coffee"` for `"fee"`, `"hotel"` for `"tel"`) are still rejected.
+fn contains_ascii_word(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let mut start = 0usize;
+    while let Some(pos) = haystack[start..].find(needle) {
+        let begin = start + pos;
+        let end = begin + needle.len();
+        let before_ok = haystack[..begin]
+            .chars()
+            .next_back()
+            .map(|c| !c.is_ascii_alphabetic())
+            .unwrap_or(true);
+        let after_ok = haystack[end..]
+            .chars()
+            .next()
+            .map(|c| !c.is_ascii_alphabetic())
+            .unwrap_or(true);
+        if before_ok && after_ok {
+            return true;
+        }
+        start = begin + needle.chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+    }
+    false
+}
+
+/// Detect whether `"how much"` in `ql` (already ASCII-lowercased) is asking for a monetary
+/// price/cost rather than a non-monetary quantity (e.g., `"how much memory"` or `"how much time"`).
+fn how_much_asks_price(ql: &str) -> bool {
+    if !contains_ascii_word(ql, "how much") {
+        return false;
+    }
+    const MONEY_CUES: &[&str] = &[
+        "cost",
+        "costs",
+        "price",
+        "prices",
+        "pay",
+        "paid",
+        "fee",
+        "fees",
+        "money",
+        "dollar",
+        "dollars",
+        "usd",
+        "yen",
+        "jpy",
+        "eur",
+        "euro",
+        "euros",
+        "rent",
+        "salary",
+        "tuition",
+        "charge",
+        "charges",
+        "subscription",
+        "ticket",
+        "tickets",
+        "admission",
+        "budget",
+        "bill",
+        "worth",
+    ];
+    if MONEY_CUES.iter().any(|w| contains_ascii_word(ql, w)) {
+        return true;
+    }
+    const NON_MONETARY_QUANTITIES: &[&str] = &[
+        "memory",
+        "ram",
+        "disk",
+        "storage",
+        "cpu",
+        "bandwidth",
+        "latency",
+        "time",
+        "duration",
+        "weight",
+        "mass",
+        "distance",
+        "height",
+        "length",
+        "width",
+        "area",
+        "volume",
+        "capacity",
+        "power",
+        "energy",
+        "battery",
+        "calories",
+        "sugar",
+        "water",
+        "temperature",
+    ];
+    if NON_MONETARY_QUANTITIES
+        .iter()
+        .any(|w| contains_ascii_word(ql, w))
+    {
+        return false;
+    }
+    if contains_ascii_word(ql, "how much is")
+        || contains_ascii_word(ql, "how much are")
+        || contains_ascii_word(ql, "how much was")
+        || contains_ascii_word(ql, "how much were")
+        || contains_ascii_word(ql, "how much for")
+    {
+        return true;
+    }
+    // Bare "how much?" at the end of a query.
+    let trimmed = ql.trim_end_matches(|c: char| !c.is_alphanumeric());
+    trimmed.ends_with("how much")
+}
+
+/// Detect standalone Japanese interrogative `"いつ"` ("when"), excluding non-interrogative
+/// compounds such as `"いつも"`, `"いつか"`, `"いつでも"`, `"こいつ"`, `"あいつ"`, `"そいつ"`, `"どいつ"`,
+/// and compound verbs like `"おもいつく"`, `"おいつく"`, `"くいつく"`, `"すいつく"`.
+fn contains_standalone_itsu(query: &str) -> bool {
+    let needle = "いつ";
+    for (idx, _) in query.match_indices(needle) {
+        let prev = query[..idx].chars().next_back();
+        if let Some(p) = prev {
+            if matches!(p, 'こ' | 'そ' | 'あ' | 'ど') {
+                continue;
+            }
+        }
+        let rest = &query[idx + needle.len()..];
+        if let Some(p) = prev {
+            if matches!(p, 'も' | 'お' | 'く' | 'す' | 'ぬ')
+                && rest.starts_with(['く', 'き', 'け', 'か', 'い'])
+            {
+                continue;
+            }
+        }
+        if rest.starts_with('も')
+            || rest.starts_with("でも")
+            || rest.starts_with("しか")
+            || rest.starts_with("になく")
+            || rest.starts_with("のま")
+            || rest.starts_with("の間")
+            || rest.starts_with("わる")
+            || rest.starts_with("わり")
+            || rest.starts_with("わっ")
+            || (rest.starts_with('か') && !rest.starts_with("から"))
+        {
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
 /// Assess confidence of a `Pack` against a `Store`.
 pub fn assess_pack_confidence<T: Tokenizer>(
     store: &Store,
@@ -1626,14 +1908,30 @@ pub fn assess_pack_confidence<T: Tokenizer>(
     scored: &[(FactId, f64)],
     pack: &Pack,
 ) -> ConfidenceReport {
-    let score_map: std::collections::HashMap<FactId, f64> = scored.iter().copied().collect();
+    let mut score_map: std::collections::HashMap<FactId, f64> = std::collections::HashMap::new();
+    for &(id, s) in scored {
+        if s.is_finite() && s >= 0.0 {
+            score_map
+                .entry(id)
+                .and_modify(|cur| *cur = cur.max(s))
+                .or_insert(s);
+        }
+    }
     let hits: Vec<(f64, Vec<TokenId>)> = pack
         .facts
         .iter()
         .filter_map(|id| {
             let f = store.get(*id)?;
             let sc = score_map.get(id).copied().unwrap_or(0.0);
-            Some((sc, f.block.tokens.clone()))
+            let toks = match crate::serialize::title_prefix(f, tokenizer) {
+                Some(prefix) => {
+                    let mut combined = tokenizer.encode_text(&prefix);
+                    combined.extend_from_slice(&f.block.tokens);
+                    combined
+                }
+                None => f.block.tokens.clone(),
+            };
+            Some((sc, toks))
         })
         .collect();
     assess_hit_confidence(tokenizer, query_text, &hits)
@@ -1654,11 +1952,11 @@ pub fn violates_interrogative_attribute_gate(query: &str, evidence_texts: &[Stri
         || query.contains("料金")
         || query.contains("コスト")
         || query.contains("費用")
-        || ql.contains("how much")
-        || ql.contains("monthly cost")
-        || ql.contains("monthly price")
-        || ql.contains("price of")
-        || ql.contains("admission fee");
+        || how_much_asks_price(&ql)
+        || contains_ascii_word(&ql, "monthly cost")
+        || contains_ascii_word(&ql, "monthly price")
+        || contains_ascii_word(&ql, "price of")
+        || contains_ascii_word(&ql, "admission fee");
     if asks_price {
         let has_money = evidence_texts.iter().any(|s| {
             let sl = s.to_ascii_lowercase();
@@ -1671,35 +1969,42 @@ pub fn violates_interrogative_attribute_gate(query: &str, evidence_texts: &[Stri
                 || s.contains("価格")
                 || s.contains("予算")
                 || s.contains("入館料")
-                || s.contains('$')
-                || s.contains('¥')
-                || sl.contains("dollar")
-                || sl.contains("usd")
-                || sl.contains("yen")
-                || sl.contains("jpy")
-                || sl.contains("eur")
-                || sl.contains("cost")
-                || sl.contains("price")
-                || sl.contains("fee")
-                || sl.contains("free")
+                || s.contains(['$', '¥', '￥', '＄', '€', '£'])
+                || contains_ascii_word(&sl, "dollar")
+                || contains_ascii_word(&sl, "dollars")
+                || contains_ascii_word(&sl, "usd")
+                || contains_ascii_word(&sl, "yen")
+                || contains_ascii_word(&sl, "jpy")
+                || contains_ascii_word(&sl, "eur")
+                || contains_ascii_word(&sl, "euro")
+                || contains_ascii_word(&sl, "euros")
+                || contains_ascii_word(&sl, "cost")
+                || contains_ascii_word(&sl, "costs")
+                || contains_ascii_word(&sl, "price")
+                || contains_ascii_word(&sl, "prices")
+                || contains_ascii_word(&sl, "priced")
+                || contains_ascii_word(&sl, "fee")
+                || contains_ascii_word(&sl, "fees")
+                || contains_ascii_word(&sl, "free")
         });
         if !has_money {
             return true;
         }
     }
 
-    let asks_time = query.contains("いつ")
+    let asks_time = contains_standalone_itsu(query)
         || query.contains("何時")
         || query.contains("何日")
         || query.contains("何曜日")
         || query.contains("有効期限")
         || ql.starts_with("when ")
-        || ql.contains("what time")
-        || ql.contains("expiration date");
+        || contains_ascii_word(&ql, "what time")
+        || contains_ascii_word(&ql, "expiration date");
     if asks_time {
         let has_time = evidence_texts.iter().any(|s| {
             let sl = s.to_ascii_lowercase();
-            s.chars().any(|c| c.is_ascii_digit())
+            s.chars()
+                .any(|c| c.is_ascii_digit() || ('０'..='９').contains(&c))
                 || s.contains("曜日")
                 || s.contains("昨日")
                 || s.contains("明日")
@@ -1707,31 +2012,52 @@ pub fn violates_interrogative_attribute_gate(query: &str, evidence_texts: &[Stri
                 || s.contains("深夜")
                 || s.contains("午前")
                 || s.contains("午後")
-                || sl.contains("monday")
-                || sl.contains("tuesday")
-                || sl.contains("wednesday")
-                || sl.contains("thursday")
-                || sl.contains("friday")
-                || sl.contains("saturday")
-                || sl.contains("sunday")
-                || sl.contains("second")
-                || sl.contains("minute")
-                || sl.contains("hour")
-                || sl.contains("day")
-                || sl.contains("month")
-                || sl.contains("year")
+                || contains_ascii_word(&sl, "monday")
+                || contains_ascii_word(&sl, "tuesday")
+                || contains_ascii_word(&sl, "wednesday")
+                || contains_ascii_word(&sl, "thursday")
+                || contains_ascii_word(&sl, "friday")
+                || contains_ascii_word(&sl, "saturday")
+                || contains_ascii_word(&sl, "sunday")
+                || contains_ascii_word(&sl, "today")
+                || contains_ascii_word(&sl, "tomorrow")
+                || contains_ascii_word(&sl, "yesterday")
+                || contains_ascii_word(&sl, "second")
+                || contains_ascii_word(&sl, "seconds")
+                || contains_ascii_word(&sl, "minute")
+                || contains_ascii_word(&sl, "minutes")
+                || contains_ascii_word(&sl, "hour")
+                || contains_ascii_word(&sl, "hours")
+                || contains_ascii_word(&sl, "hourly")
+                || contains_ascii_word(&sl, "day")
+                || contains_ascii_word(&sl, "days")
+                || contains_ascii_word(&sl, "daily")
+                || contains_ascii_word(&sl, "week")
+                || contains_ascii_word(&sl, "weeks")
+                || contains_ascii_word(&sl, "weekly")
+                || contains_ascii_word(&sl, "month")
+                || contains_ascii_word(&sl, "months")
+                || contains_ascii_word(&sl, "monthly")
+                || contains_ascii_word(&sl, "year")
+                || contains_ascii_word(&sl, "years")
+                || contains_ascii_word(&sl, "yearly")
+                || contains_ascii_word(&sl, "annual")
         });
         if !has_time {
             return true;
         }
     }
 
-    let asks_phone =
-        query.contains("電話番号") || ql.contains("phone number") || ql.contains("telephone");
+    let asks_phone = query.contains("電話番号")
+        || contains_ascii_word(&ql, "phone number")
+        || contains_ascii_word(&ql, "telephone");
     if asks_phone {
         let has_phone = evidence_texts.iter().any(|s| {
             let sl = s.to_ascii_lowercase();
-            s.contains("電話") || sl.contains("tel") || sl.contains("phone")
+            s.contains("電話")
+                || contains_ascii_word(&sl, "tel")
+                || contains_ascii_word(&sl, "phone")
+                || contains_ascii_word(&sl, "telephone")
         });
         if !has_phone {
             return true;
@@ -2649,6 +2975,276 @@ mod tests {
         ];
         let rep_poss = assess_hit_confidence(&tok, "決済APIの担当者の自宅住所はどこですか？", &poss_ev);
         assert_eq!(rep_poss.level, PackConfidence::Insufficient);
+    }
+
+    #[test]
+    fn issue_71_jp_hiragana_stop_stems_and_interrogative_word_boundaries() {
+        let tok = crate::tokenizer::O200kTokenizer::new();
+
+        // 1) Valid Japanese evidence must not suffer false abstention from polite/interrogative bigrams.
+        let valid_jp = vec![(4.2, tok.encode_text("東京タワーは港区にある。"))];
+        let rep_ok = assess_hit_confidence(&tok, "東京タワーはどこにありますか？", &valid_jp);
+        assert_eq!(rep_ok.level, PackConfidence::Grounded);
+        assert!(rep_ok.query_coverage >= 0.8);
+
+        // 2) Unrelated Japanese evidence sharing only polite/interrogative hiragana must not false-ground.
+        let unrelated_jp = vec![(4.2, tok.encode_text("これはペンがありますか？"))];
+        let rep_bad = assess_hit_confidence(&tok, "東京タワーはどこにありますか？", &unrelated_jp);
+        assert_eq!(rep_bad.level, PackConfidence::Insufficient);
+
+        // 3) "how much memory" must NOT trigger monetary gate; "coffee" must NOT satisfy "fee".
+        assert!(!violates_interrogative_attribute_gate(
+            "How much memory does Redis use?",
+            &["Redis uses 64MB RAM.".to_string()],
+        ));
+        assert!(violates_interrogative_attribute_gate(
+            "How much is the admission fee?",
+            &["The museum cafe serves coffee.".to_string()],
+        ));
+
+        // 4) "いつも" must NOT trigger time gate; standalone "いつ" must still trigger it.
+        assert!(!violates_interrogative_attribute_gate(
+            "いつも使っているエディタは何ですか？",
+            &["普段のエディタはNeovimです。".to_string()],
+        ));
+        assert!(violates_interrogative_attribute_gate(
+            "イベントはいつですか？",
+            &["イベントは東京会場で開催されます。".to_string()],
+        ));
+
+        // 5) "hotel" must NOT satisfy "tel" for phone queries.
+        assert!(violates_interrogative_attribute_gate(
+            "What is the phone number of the office?",
+            &["The hotel is located near the station.".to_string()],
+        ));
+    }
+
+    #[test]
+    fn issue_71_java_purpose_saturation_first_delim_title_conf_algebra_and_nan() {
+        let tok = NaiveTokenizer;
+
+        // 1) First-fact delimiter accounting: a 3-token fact fits in budget=3 with total_tokens=3.
+        let (mut store, mut index) = (Store::new(), Index::new());
+        let ids = ingest(&mut store, &mut index, &SentenceAtomizer, &tok, "alpha beta gamma", "p", 1);
+        let cfg_exact = PackConfig {
+            budget_tokens: 3,
+            min_top_score: 0.0,
+            min_relative_score: 0.0,
+            min_marginal_gain_ratio: 0.0,
+            ..PackConfig::default()
+        };
+        let p_exact = pack(&store, &index, &tok, &[], &[(ids[0], 5.0)], &cfg_exact);
+        assert_eq!(p_exact.facts, vec![ids[0]]);
+        assert_eq!(p_exact.total_tokens, 3);
+
+        // 2) NaN and negative scores are filtered cleanly without panicking or corrupting confidence.
+        let p_nan = pack(
+            &store,
+            &index,
+            &tok,
+            &[],
+            &[(ids[0], f64::NAN), (ids[0], -2.0), (ids[0], 3.0)],
+            &cfg_exact,
+        );
+        assert_eq!(p_nan.facts, vec![ids[0]]);
+        let bpe = crate::tokenizer::O200kTokenizer::new();
+        let rep_nan = assess_hit_confidence(
+            &bpe,
+            "alpha beta",
+            &[(f64::NAN, bpe.encode_text("alpha beta gamma")), (2.5, bpe.encode_text("alpha beta gamma"))],
+        );
+        assert_eq!(rep_nan.level, PackConfidence::Grounded);
+        assert!(rep_nan.top_score.is_finite() && rep_nan.top_score == 2.5);
+
+        // 3) assess_pack_confidence includes source.title via title_prefix.
+        let (mut tstore, mut tindex) = (Store::new(), Index::new());
+        let tids = crate::ingest::ingest_raw_facts(
+            &mut tstore,
+            &mut tindex,
+            &bpe,
+            &[crate::ingest::RawFact {
+                statement: "The 2016 season featured ten rounds.".to_string(),
+                source_span: (0, 36),
+                aliases: Vec::new(),
+                title: Some("Blancpain GT Series".to_string()),
+            }],
+            "motorsport",
+            1,
+        );
+        let tpack = Pack {
+            facts: vec![tids[0]],
+            total_tokens: 10,
+        };
+        let trep = assess_pack_confidence(
+            &tstore,
+            &bpe,
+            "Blancpain GT Series 2016",
+            &[(tids[0], 4.0)],
+            &tpack,
+        );
+        assert_eq!(trep.level, PackConfidence::Grounded);
+        assert!(trep.query_coverage >= 0.75);
+
+        // 4) Java dotted-package "java purpose ..." bypasses class saturation.
+        let (mut jstore, mut jindex) = (Store::new(), Index::new());
+        let jf1 = crate::ingest::RawFact {
+            statement: "java.text::Collator compares locale strings".to_string(),
+            source_span: (0, 43),
+            aliases: Vec::new(),
+            title: None,
+        };
+        let jf2 = crate::ingest::RawFact {
+            statement: "java.text::BreakIterator locates text boundaries".to_string(),
+            source_span: (0, 48),
+            aliases: Vec::new(),
+            title: None,
+        };
+        let jf3 = crate::ingest::RawFact {
+            statement: "java.text::DecimalFormat formats decimal numbers".to_string(),
+            source_span: (0, 48),
+            aliases: Vec::new(),
+            title: None,
+        };
+        let jids = crate::ingest::ingest_raw_facts(&mut jstore, &mut jindex, &tok, &[jf1, jf2, jf3], "java", 1);
+        for (idx, pred) in [
+            "java purpose sensitive comparison",
+            "java purpose sensitive boundary",
+            "java purpose sensitive formatting",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if let Some(mut f) = jstore.remove(jids[idx]) {
+                f.predicate = Some(pred.to_string());
+                jstore.insert(f);
+            }
+        }
+        let jcfg = PackConfig {
+            budget_tokens: 100,
+            min_top_score: 0.0,
+            min_relative_score: 0.0,
+            min_marginal_gain_ratio: 0.6,
+            saturation: 0.5,
+            predicate_class_saturation: true,
+            predicate_evidence_exempt: false,
+            ..PackConfig::default()
+        };
+        let jpack = pack(
+            &jstore,
+            &jindex,
+            &tok,
+            &[],
+            &[(jids[0], 10.0), (jids[1], 10.0), (jids[2], 10.0)],
+            &jcfg,
+        );
+        assert_eq!(
+            jpack.facts.len(),
+            3,
+            "java purpose signatures must key by full signature rather than truncating to shared class"
+        );
+
+        // 5) Algebra-derived exemption remains active when predicate_exempt_requires_subject_anchor = false.
+        let (mut astore, mut aindex) = (Store::new(), Index::new());
+        let aids = ingest(
+            &mut astore,
+            &mut aindex,
+            &SentenceAtomizer,
+            &tok,
+            "Tower A is 100 meters tall. Tower A is taller than Tower B.",
+            "geo",
+            1,
+        );
+        if let Some(mut f) = astore.remove(aids[1]) {
+            f.derived_from = vec![vec![aids[0]]];
+            f.predicate = Some("taller than".to_string());
+            astore.insert(f);
+        }
+        let acfg = PackConfig {
+            budget_tokens: 100,
+            min_top_score: 0.0,
+            min_relative_score: 0.0,
+            min_marginal_gain_ratio: 0.8,
+            saturation: 0.5,
+            predicate_evidence_exempt: true,
+            derived_predicate_exempt: true,
+            predicate_exempt_requires_subject_anchor: false,
+            ..PackConfig::default()
+        };
+        let qt = tok.encode_text("which tower is tallest");
+        let apack = pack(
+            &astore,
+            &aindex,
+            &tok,
+            &qt,
+            &[(aids[0], 10.0), (aids[1], 3.0)],
+            &acfg,
+        );
+        assert!(
+            apack.facts.contains(&aids[1]),
+            "algebra-derived conclusion must remain exempt from marginal floor when subject anchor is disabled"
+        );
+    }
+
+    #[test]
+    fn issue_71_counterexamples_jp_en_boundary_itsu_and_dup_nan_scores() {
+        // 1) JP/EN and digit boundaries in interrogative attribute gate.
+        assert!(!violates_interrogative_attribute_gate(
+            "月額料金はいくらですか？",
+            &["プランは100USDです。".to_string()],
+        ));
+        assert!(!violates_interrogative_attribute_gate(
+            "電話番号を教えてください",
+            &["代表TEL: 03-1234-5678".to_string()],
+        ));
+        assert!(!violates_interrogative_attribute_gate(
+            "How much is the memory limit?",
+            &["The memory limit is 512MB.".to_string()],
+        ));
+        assert!(!violates_interrogative_attribute_gate(
+            "開始時刻はいつですか？",
+            &["開始は１０時です。".to_string()],
+        ));
+
+        // 2) Standalone "いつ" after particles/nouns ending in に/り/み/し must trigger time gate,
+        //    while compound verbs ("おもいつく") must not.
+        assert!(violates_interrogative_attribute_gate(
+            "東京にいつ着きますか？",
+            &["東京駅は千代田区にあります。".to_string()],
+        ));
+        assert!(violates_interrogative_attribute_gate(
+            "締め切りいつですか？",
+            &["提出先は事務局です。".to_string()],
+        ));
+        assert!(!violates_interrogative_attribute_gate(
+            "アイデアをおもいつくコツは？",
+            &["散歩すると発想が広がります。".to_string()],
+        ));
+
+        // 3) Duplicate FactId with trailing NaN/negative score must not corrupt assess_pack_confidence.
+        let bpe = crate::tokenizer::O200kTokenizer::new();
+        let (mut store, mut index) = (Store::new(), Index::new());
+        let ids = ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &bpe,
+            "Tokyo Tower is in Minato.",
+            "geo",
+            1,
+        );
+        let p = Pack {
+            facts: vec![ids[0]],
+            total_tokens: 6,
+        };
+        let rep = assess_pack_confidence(
+            &store,
+            &bpe,
+            "Tokyo Tower Minato",
+            &[(ids[0], 3.5), (ids[0], f64::NAN), (ids[0], -1.0)],
+            &p,
+        );
+        assert_eq!(rep.level, PackConfidence::Grounded);
+        assert_eq!(rep.top_score, 3.5);
     }
 }
 

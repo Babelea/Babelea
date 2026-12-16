@@ -60,11 +60,7 @@ fn shared_titles_are_charged_only_when_serialized() {
     for budget in 0..=48 {
         let result = pack(&store, &index, &tok, &[], &scored, &config(budget));
         let tokens = serialize_with_titles(&store, &result, tok.delimiter(), &tok);
-        // The pack reserves one delimiter even after the last fact.
-        assert_eq!(
-            result.total_tokens,
-            tokens.len() + usize::from(!tokens.is_empty())
-        );
+        assert_eq!(result.total_tokens, tokens.len());
         assert!(result.total_tokens <= budget);
         if budget == 48 {
             assert_eq!(result.facts.len(), 3);
@@ -89,5 +85,5 @@ fn negative_length_exponent_can_favor_a_long_title() {
     };
     let result = pack(&store, &index, &tok, &[], &scored, &cfg);
     assert_eq!(result.facts, vec![ids[0], ids[2]]);
-    assert_eq!(result.total_tokens, 8);
+    assert_eq!(result.total_tokens, 7);
 }
