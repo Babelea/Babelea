@@ -222,13 +222,14 @@ fn is_ascii_acronym(raw: &str) -> bool {
 
 /// Extracts phonological consonant skeletons from both Katakana runs (`>= 2` chars) and
 /// ASCII alphabetic runs (`>= 3` chars, non-stopwords, non-acronyms, plus 2-word adjacent compounds).
+const PHONETIC_EN_STOP: &[&str] = &[
+    "what", "where", "when", "who", "how", "why", "which", "are", "was", "were", "the", "and",
+    "for", "from", "with", "that", "this", "does", "did", "can", "now", "long", "much", "many",
+    "into", "after", "per", "uses", "use", "used", "runs", "run", "located", "stored",
+    "hosted", "served", "listens", "expires", "expire",
+];
+
 pub fn extract_phonetic_tokens(text: &str) -> Vec<PhoneticToken> {
-    const EN_STOP: &[&str] = &[
-        "what", "where", "when", "who", "how", "why", "which", "are", "was", "were", "the", "and",
-        "for", "from", "with", "that", "this", "does", "did", "can", "now", "long", "much", "many",
-        "into", "after", "per", "uses", "use", "used", "runs", "run", "located", "stored",
-        "hosted", "served", "listens", "expires", "expire",
-    ];
 
     let mut out: Vec<PhoneticToken> = Vec::new();
     let mut prev_en_skel: Option<(String, usize)> = None;
@@ -249,7 +250,10 @@ pub fn extract_phonetic_tokens(text: &str) -> Vec<PhoneticToken> {
             }
             let raw_word = &text[start..end];
             let word = raw_word.to_ascii_lowercase();
-            if word.len() >= 3 && !is_ascii_acronym(raw_word) && !EN_STOP.contains(&word.as_str()) {
+            if word.len() >= 3
+                && !is_ascii_acronym(raw_word)
+                && !PHONETIC_EN_STOP.contains(&word.as_str())
+            {
                 let sk = english_to_consonant_skeleton(&word);
                 if sk.len() >= 2 {
                     if let Some((ref p_sk, p_pos)) = prev_en_skel {
@@ -451,8 +455,13 @@ pub fn cross_script_covered_query_stems(
                 }
             }
             let word = &query_text[start..end];
-            if has_ev_kata && word.len() >= 3 && !is_ascii_acronym(word) {
-                let sk = english_to_consonant_skeleton(&word.to_ascii_lowercase());
+            let word_low = word.to_ascii_lowercase();
+            if has_ev_kata
+                && word.len() >= 3
+                && !is_ascii_acronym(word)
+                && !PHONETIC_EN_STOP.contains(&word_low.as_str())
+            {
+                let sk = english_to_consonant_skeleton(&word_low);
                 if sk.len() >= 2 {
                     if ev_phons
                         .iter()
@@ -585,7 +594,8 @@ pub fn katakana_to_consonant_skeleton(word: &str) -> String {
 }
 
 pub fn english_to_consonant_skeleton(word: &str) -> String {
-    let mut w = word.to_ascii_lowercase();
+    let orig = word.to_ascii_lowercase();
+    let mut w = orig.clone();
     if w.ends_with("che") && w.len() >= 5 {
         let trunc = w.len() - 3;
         w.replace_range(trunc.., "se");
@@ -628,10 +638,10 @@ pub fn english_to_consonant_skeleton(word: &str) -> String {
                 let prev = if i > 0 { bytes[i - 1] } else { 0 };
                 let nxt = if i + 1 < n { bytes[i + 1] } else { 0 };
                 let hard_gi = nxt == b'i'
-                    && (w.starts_with("login")
-                        || w.starts_with("plugin")
-                        || w == "git"
-                        || w.starts_with("github"));
+                    && (orig.starts_with("login")
+                        || orig.starts_with("plugin")
+                        || orig == "git"
+                        || orig.starts_with("github"));
                 if (prev == b'n' && (i + 1 == n || !is_vowel(nxt))) || hard_gi {
                     raw.push('g');
                 } else if matches!(nxt, b'e' | b'i' | b'y') {
@@ -1818,10 +1828,10 @@ pub fn violates_possessive_target_u4(
         return false;
     }
 
-    // 1. Japanese possessive `XのYは/が...` (applies to same-script Japanese packs;
-    // cross-script pure-English evidence slots cannot carry Kanji for `attr_y` without a dictionary)
+    // 1. Japanese possessive `XのYは/が...` (applies whenever at least one slot contains Japanese;
+    // pure-English evidence packs cannot carry Kanji for `attr_y` without a dictionary)
     if contains_cjk_or_kana(query) {
-        if slot_texts.iter().any(|s| !contains_cjk_or_kana(s)) {
+        if slot_texts.iter().all(|s| !contains_cjk_or_kana(s)) {
             return false;
         }
         let topic = extract_topic_prefix(query);
@@ -1836,13 +1846,48 @@ pub fn violates_possessive_target_u4(
                     "飲み方", "もの", "こと",
                 ];
                 if !IMPLICIT_ATTRS.contains(&attr_y) {
-                    let y_kanji: Vec<char> = attr_y.chars().filter(|&c| is_kanji(c)).collect();
+                    // Require 2+ char Kanji words/compounds (e.g. "自宅", "住所") rather than single
+                    // Kanji overlap (which falsely matched "自宅住所" against "事務所" via '所').
+                    let y_kanji_terms: Vec<String> = {
+                        let mut terms = Vec::new();
+                        let chars: Vec<char> = attr_y.chars().collect();
+                        let mut i = 0usize;
+                        while i < chars.len() {
+                            if is_kanji(chars[i]) {
+                                let start = i;
+                                while i < chars.len() && is_kanji(chars[i]) {
+                                    i += 1;
+                                }
+                                let run = &chars[start..i];
+                                if run.len() >= 2 {
+                                    let full: String = run.iter().collect();
+                                    if !terms.contains(&full) {
+                                        terms.push(full);
+                                    }
+                                    if run.len() >= 3 {
+                                        for w in run.windows(2) {
+                                            let bi: String = w.iter().collect();
+                                            if !terms.contains(&bi) {
+                                                terms.push(bi);
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                i += 1;
+                            }
+                        }
+                        terms
+                    };
                     let y_phon = extract_phonetic_tokens(attr_y);
-                    if y_kanji.len() >= 2 || !y_phon.is_empty() {
+                    if !y_kanji_terms.is_empty() || !y_phon.is_empty() {
                         let x_units = extract_content_units(subj_x);
                         let x_phon = extract_phonetic_tokens(subj_x);
                         let x_matched = slot_texts.iter().any(|s| {
-                            x_units.iter().any(|u| s.contains(u.as_str()))
+                            let s_low = s.to_ascii_lowercase();
+                            x_units
+                                .iter()
+                                .any(|u| s.contains(u.as_str()) || s_low.contains(u.as_str()))
                                 || (!x_phon.is_empty()
                                     && count_cross_script_phonetic_hits(
                                         &x_phon,
@@ -1850,12 +1895,15 @@ pub fn violates_possessive_target_u4(
                                     ) > 0)
                         });
                         if x_matched {
+                            let attr_y_low = attr_y.to_ascii_lowercase();
                             let any_y_evidence = slot_texts.iter().any(|s| {
-                                let kanji_hit =
-                                    !y_kanji.is_empty() && y_kanji.iter().any(|&kc| s.contains(kc));
+                                let kanji_hit = !y_kanji_terms.is_empty()
+                                    && y_kanji_terms.iter().any(|kt| s.contains(kt.as_str()));
                                 let kata_hit = !y_phon.is_empty() && {
+                                    let s_low = s.to_ascii_lowercase();
                                     let s_ph = extract_phonetic_tokens(s);
                                     s.contains(attr_y)
+                                        || s_low.contains(&attr_y_low)
                                         || y_phon.iter().any(|yp| {
                                             s_ph.iter().any(|sp| {
                                                 phonetic_skeletons_match(&yp.skeleton, &sp.skeleton)
@@ -1876,23 +1924,33 @@ pub fn violates_possessive_target_u4(
     }
 
     // 2. English explicit attribute-of-entity pattern: `"What is the <attr_y> of <subj_x>?"`
-    let ql = query.trim().trim_end_matches('?').to_ascii_lowercase();
-    if let Some(rest) = ql
-        .strip_prefix("what is the ")
-        .or_else(|| ql.strip_prefix("where is the "))
-    {
-        if let Some((attr_y, subj_x)) = rest.split_once(" of ") {
+    let q_trimmed = query.trim().trim_end_matches('?');
+    let ql = q_trimmed.to_ascii_lowercase();
+    let prefix_len = if ql.starts_with("what is the ") {
+        Some("what is the ".len())
+    } else if ql.starts_with("where is the ") {
+        Some("where is the ".len())
+    } else {
+        None
+    };
+    if let Some(plen) = prefix_len {
+        let rest_low = &ql[plen..];
+        let rest_orig = &q_trimmed[plen..];
+        if let Some(of_idx) = rest_low.find(" of ") {
+            let y_trimmed = rest_low[..of_idx].trim();
+            let y_orig = rest_orig[..of_idx].trim();
+            let subj_x_low = &rest_low[of_idx + " of ".len()..];
+            let subj_x_orig = rest_orig[of_idx + " of ".len()..].trim();
             const EN_IMPLICIT_ATTRS: &[&str] = &[
                 "name", "value", "type", "kind", "status", "state", "location", "place", "role",
                 "capital", "meaning", "purpose", "result",
             ];
-            let y_trimmed = attr_y.trim();
             if !EN_IMPLICIT_ATTRS.contains(&y_trimmed) {
                 let y_stems: Vec<String> = content_stems(y_trimmed)
                     .into_iter()
                     .filter(|s| s.len() >= 3 && !is_stopword(s))
                     .collect();
-                let x_stems: Vec<String> = content_stems(subj_x)
+                let x_stems: Vec<String> = content_stems(subj_x_low)
                     .into_iter()
                     .filter(|s| s.len() >= 3 && !is_stopword(s))
                     .collect();
@@ -1902,8 +1960,18 @@ pub fn violates_possessive_target_u4(
                         .iter()
                         .flat_map(|s| content_stems(s))
                         .collect();
-                    let x_hit = x_stems.iter().any(|xs| ev_stems.contains(xs));
-                    let y_hit = y_stems.iter().any(|ys| ev_stems.contains(ys));
+                    let ev_phons: Vec<PhoneticToken> = slot_texts
+                        .iter()
+                        .flat_map(|s| extract_phonetic_tokens(s))
+                        .collect();
+                    let x_phon = extract_phonetic_tokens(subj_x_orig);
+                    let y_phon = extract_phonetic_tokens(y_orig);
+                    let x_hit = x_stems.iter().any(|xs| ev_stems.contains(xs))
+                        || (!x_phon.is_empty()
+                            && count_cross_script_phonetic_hits(&x_phon, &ev_phons) > 0);
+                    let y_hit = y_stems.iter().any(|ys| ev_stems.contains(ys))
+                        || (!y_phon.is_empty()
+                            && count_cross_script_phonetic_hits(&y_phon, &ev_phons) > 0);
                     if x_hit && !y_hit {
                         return true;
                     }
@@ -2083,14 +2151,42 @@ pub fn synthesize_symbolic_candidates(
     // C. Comma-aware unit-aligned Numeric Sum (`合計` / `総額` / `total`)
     let asks_sum = query.contains("合計") || query.contains("総額") || ql.contains("total ");
     if asks_sum && slot_texts.len() >= 2 {
+        let mut seen_slots: HashSet<&str> = HashSet::new();
         let mut items: Vec<(f64, String)> = Vec::new();
         for s in slot_texts {
+            let norm = s.trim();
+            if !seen_slots.insert(norm) {
+                continue;
+            }
             if let Some(pair) = extract_primary_amount_and_unit(s) {
                 items.push(pair);
             }
         }
         if items.len() >= 2 {
-            let dom_unit = items[0].1.clone();
+            // Count occurrences per unit (case-insensitive), preferring currency units with >= 2 items.
+            let mut unit_counts: Vec<(String, usize, bool)> = Vec::new();
+            for (_, u) in &items {
+                if let Some(entry) = unit_counts
+                    .iter_mut()
+                    .find(|(eu, _, _)| eu.eq_ignore_ascii_case(u))
+                {
+                    entry.1 += 1;
+                } else {
+                    unit_counts.push((u.clone(), 1, is_currency_unit(u)));
+                }
+            }
+            let dom_unit = unit_counts
+                .iter()
+                .filter(|(_, cnt, is_cur)| *cnt >= 2 && *is_cur)
+                .max_by_key(|(_, cnt, _)| *cnt)
+                .or_else(|| {
+                    unit_counts
+                        .iter()
+                        .filter(|(_, cnt, _)| *cnt >= 2)
+                        .max_by_key(|(_, cnt, _)| *cnt)
+                })
+                .map(|(u, _, _)| u.clone())
+                .unwrap_or_else(|| items[0].1.clone());
             let matching: Vec<f64> = items
                 .iter()
                 .filter(|(_, u)| u.eq_ignore_ascii_case(&dom_unit))
@@ -2183,6 +2279,13 @@ fn substitute_ja_interrogative_count(
     s
 }
 
+fn is_currency_unit(u: &str) -> bool {
+    matches!(
+        u.to_ascii_lowercase().as_str(),
+        "円" | "万円" | "ドル" | "dollars" | "dollar" | "usd" | "yen" | "$" | "¥" | "￥"
+    )
+}
+
 fn extract_primary_amount_and_unit(s: &str) -> Option<(f64, String)> {
     let mut cleaned = s.to_string();
     for m in find_dates(&cleaned, 0).into_iter().rev() {
@@ -2200,6 +2303,7 @@ fn extract_primary_amount_and_unit(s: &str) -> Option<(f64, String)> {
         "万円", "円", "ドル", "dollars", "dollar", "USD", "usd", "yen", "件", "個", "人", "台",
     ];
     let chars: Vec<char> = cleaned.chars().collect();
+    let mut first_non_currency: Option<(f64, String)> = None;
     let mut i = 0usize;
     while i < chars.len() {
         if chars[i].is_ascii_digit() {
@@ -2213,13 +2317,43 @@ fn extract_primary_amount_and_unit(s: &str) -> Option<(f64, String)> {
             if let Ok(val) = num_str.parse::<f64>() {
                 let rest: String = chars[i..].iter().collect();
                 let rest_trim = rest.trim_start();
+                let mut matched: Option<(f64, String)> = None;
                 for &u in UNITS {
                     if rest_trim.starts_with(u)
                         || rest_trim
                             .to_ascii_lowercase()
                             .starts_with(&u.to_ascii_lowercase())
                     {
-                        return Some((val, u.to_string()));
+                        matched = Some(if u == "万円" {
+                            (val * 10_000.0, "円".to_string())
+                        } else if u.eq_ignore_ascii_case("usd") {
+                            (val, "USD".to_string())
+                        } else {
+                            (val, u.to_string())
+                        });
+                        break;
+                    }
+                }
+                // Check prefix currency symbols (`$100`, `¥28,000`, `￥28,000`) if no suffix unit matched.
+                if matched.is_none() {
+                    let mut p = st;
+                    while p > 0 && chars[p - 1].is_ascii_whitespace() {
+                        p -= 1;
+                    }
+                    if p > 0 {
+                        match chars[p - 1] {
+                            '¥' | '￥' => matched = Some((val, "円".to_string())),
+                            '$' => matched = Some((val, "USD".to_string())),
+                            _ => {}
+                        }
+                    }
+                }
+                if let Some((norm_val, unit)) = matched {
+                    if is_currency_unit(&unit) {
+                        return Some((norm_val, unit));
+                    }
+                    if first_non_currency.is_none() {
+                        first_non_currency = Some((norm_val, unit));
                     }
                 }
             }
@@ -2227,7 +2361,7 @@ fn extract_primary_amount_and_unit(s: &str) -> Option<(f64, String)> {
             i += 1;
         }
     }
-    None
+    first_non_currency
 }
 
 // ============================================================================
@@ -2405,15 +2539,31 @@ pub fn reason_over_pack(query: &str, slots: &[String]) -> PackReasoningResult {
         };
     }
 
+    let cleaned_slots: Vec<String> = slots
+        .iter()
+        .map(|s| clean_premise_sentence(s))
+        .collect();
+    if cleaned_slots.iter().all(|s| s.is_empty()) {
+        return PackReasoningResult {
+            abstain: true,
+            abstain_reason: Some("empty_pack"),
+            cross_script_phonetic_hits: 0,
+            multihop_chains: Vec::new(),
+            symbolic_candidates: Vec::new(),
+            coordinated_pair: None,
+            best_synthesis: None,
+        };
+    }
+
     let style = infer_query_style(query);
     let asks_action = query_asks_action(query);
     let q_phon = extract_phonetic_tokens(query);
-    let cross_script_phonetic_hits: usize = slots
+    let cross_script_phonetic_hits: usize = cleaned_slots
         .iter()
         .map(|s| count_cross_script_phonetic_hits(&q_phon, &extract_phonetic_tokens(s)))
         .sum();
 
-    if violates_interrogative_attribute_gate(query, slots) {
+    if violates_interrogative_attribute_gate(query, &cleaned_slots) {
         return PackReasoningResult {
             abstain: true,
             abstain_reason: Some("missing_interrogative_attribute"),
@@ -2424,7 +2574,7 @@ pub fn reason_over_pack(query: &str, slots: &[String]) -> PackReasoningResult {
             best_synthesis: None,
         };
     }
-    if violates_possessive_target_u4(query, slots, asks_action) {
+    if violates_possessive_target_u4(query, &cleaned_slots, asks_action) {
         return PackReasoningResult {
             abstain: true,
             abstain_reason: Some("missing_possessive_target_attribute"),
@@ -2436,9 +2586,9 @@ pub fn reason_over_pack(query: &str, slots: &[String]) -> PackReasoningResult {
         };
     }
 
-    let symbolic_candidates = synthesize_symbolic_candidates(query, slots, style);
-    let multihop_chains = discover_multihop_chains(query, slots, style);
-    let coordinated_pair = synthesize_coordinated_multiclause(query, slots, style);
+    let symbolic_candidates = synthesize_symbolic_candidates(query, &cleaned_slots, style);
+    let multihop_chains = discover_multihop_chains(query, &cleaned_slots, style);
+    let coordinated_pair = synthesize_coordinated_multiclause(query, &cleaned_slots, style);
 
     let best_synthesis = if let Some((ans, _)) = symbolic_candidates.first() {
         Some(ans.clone())
@@ -2486,9 +2636,26 @@ pub fn compute_whitened_span_maxsim(
 
     let total_vecs: usize = q_traj.len() + slot_trajs.iter().map(|s| s.len()).sum::<usize>();
     if total_vecs < 8 {
+        let l2_norm = |v: &[f32]| -> Vec<f32> {
+            let mut out = v.to_vec();
+            let norm_sq: f32 = out.iter().map(|x| x * x).sum();
+            let inv = 1.0f32 / (norm_sq.sqrt() + 1e-6);
+            for x in &mut out {
+                *x *= inv;
+            }
+            out
+        };
+        let q_n: Vec<Vec<f32>> = q_traj.iter().map(|v| l2_norm(v)).collect();
         return slot_trajs
             .iter()
-            .map(|st| raw_span_maxsim(q_traj, st))
+            .map(|st| {
+                if st.is_empty() {
+                    0.0
+                } else {
+                    let s_n: Vec<Vec<f32>> = st.iter().map(|v| l2_norm(v)).collect();
+                    raw_span_maxsim(&q_n, &s_n)
+                }
+            })
             .collect();
     }
 
@@ -3122,5 +3289,185 @@ mod tests {
         let p_ok = render_intrinsic_premise(q_ok, &tagged, &conf_ok, &r_ok);
         assert_eq!(p_ok.mode, EpistemicMode::Intrinsic);
         assert_eq!(p_ok.premise_text, "本番環境は東京リージョンで稼働している。");
+    }
+
+    #[test]
+    fn issue_69_reason_over_pack_cleans_transition_tags_before_operators() {
+        // Metadata date [CURRENT 2026-12-15] and superseded [PAST 2026-10-01] must not pollute date extraction.
+        let tagged_dates = vec![
+            "[CURRENT 2026-12-15] 2026-11-20にv0.3.0をデプロイした。 (supersedes [PAST 2026-10-01] 2026-12-30に仮計画を立てた。)".to_string(),
+            "[CURRENT 2026-12-15] 2026-12-03にv0.4.0をデプロイした。".to_string(),
+        ];
+        let r_latest = reason_over_pack("一番最近のデプロイはいつですか？", &tagged_dates);
+        let ans = r_latest.best_synthesis.as_deref().unwrap();
+        assert!(
+            ans.contains("2026-12-03") && !ans.contains("2026-12-15") && !ans.contains("2026-12-30"),
+            "expected actual premise date 2026-12-03, got: {ans}"
+        );
+
+        // Superseded clause containing "自宅住所" must be stripped so U4 still catches the missing attribute.
+        let tagged_u4 = vec![
+            "[CURRENT 2026-12-15] 決済APIの担当者は高橋である。".to_string(),
+            "[CURRENT 2026-12-15] 高橋の内線番号は4512番である。 (supersedes [PAST 2026-01-01] 高橋の自宅住所は非公開である。)".to_string(),
+        ];
+        let r_u4 = reason_over_pack("決済APIの担当者の自宅住所はどこですか？", &tagged_u4);
+        assert!(
+            r_u4.abstain && r_u4.abstain_reason == Some("missing_possessive_target_attribute"),
+            "superseded clause must not leak into U4 gate: {r_u4:?}"
+        );
+    }
+
+    #[test]
+    fn issue_69_u4_japanese_mixed_ascii_single_kanji_and_case_insensitive_subject() {
+        // 1) One ASCII slot mixed into Japanese slots must NOT disable the Japanese U4 gate.
+        let mixed_slots = vec![
+            "Redis pool max_connections is 64.".to_string(),
+            "決済APIの担当者は高橋である。".to_string(),
+            "高橋の内線番号は4512番である。".to_string(),
+        ];
+        let r_mixed = reason_over_pack("決済APIの担当者の自宅住所はどこですか？", &mixed_slots);
+        assert!(
+            r_mixed.abstain && r_mixed.abstain_reason == Some("missing_possessive_target_attribute"),
+            "mixed ASCII slot must not bypass Japanese U4 gate"
+        );
+
+        // 2) Single Kanji overlap ('所' in "事務所") must NOT falsely satisfy "自宅住所".
+        let kanji_overlap = vec![
+            "決済APIの担当者は高橋である。".to_string(),
+            "高橋の事務所は渋谷にある。".to_string(),
+        ];
+        let r_kanji = reason_over_pack("決済APIの担当者の自宅住所はどこですか？", &kanji_overlap);
+        assert!(
+            r_kanji.abstain && r_kanji.abstain_reason == Some("missing_possessive_target_attribute"),
+            "single Kanji '所' in 事務所 must not satisfy 自宅住所"
+        );
+
+        // 3) Case-insensitive ASCII subject matching ("Redis" vs lowercased unit "redis").
+        let ascii_subj = vec!["Redisの最大接続数は64である。".to_string()];
+        let r_redis = reason_over_pack("Redisの自宅住所はどこですか？", &ascii_subj);
+        assert!(
+            r_redis.abstain && r_redis.abstain_reason == Some("missing_possessive_target_attribute"),
+            "ASCII subject Redis must match case-insensitively in Japanese U4 gate"
+        );
+
+        // 4) Pure-English slots with Japanese query still do not trigger Kanji-based Japanese U4.
+        let pure_en = vec![
+            "Takahashi manages the payment API.".to_string(),
+            "Takahashi lives in Tokyo.".to_string(),
+        ];
+        assert!(!violates_possessive_target_u4(
+            "決済APIの担当者の自宅住所はどこですか？",
+            &pure_en,
+            false
+        ));
+    }
+
+    #[test]
+    fn issue_69_u4_english_cross_script_phonetic_support() {
+        // Cross-script English query x Katakana evidence must NOT be falsely rejected.
+        let kata_rate = vec!["Redisのレートリミットは1000req/minである。".to_string()];
+        let r_ok1 = reason_over_pack("What is the rate limit of Redis?", &kata_rate);
+        assert!(
+            !r_ok1.abstain,
+            "English query x Katakana evidence should pass via cross-script phonetic support"
+        );
+
+        let kata_algo = vec!["キャッシュのチェックサムアルゴリズムはSHA256である。".to_string()];
+        let r_ok2 = reason_over_pack("What is the checksum algorithm of cache?", &kata_algo);
+        assert!(
+            !r_ok2.abstain,
+            "English query x Katakana subject+attribute should pass via cross-script phonetic support"
+        );
+
+        // True missing-attribute trap where subject matches phonetically ("cache" <-> "キャッシュ")
+        // but target attribute ("home address") has neither lexical nor phonetic support.
+        let r_trap = reason_over_pack("What is the home address of cache?", &kata_algo);
+        assert!(
+            r_trap.abstain && r_trap.abstain_reason == Some("missing_possessive_target_attribute"),
+            "missing attribute with phonetically matched subject should still abstain"
+        );
+    }
+
+
+    #[test]
+    fn issue_70_symbolic_sum_normalizes_man_yen_prefix_currency_priority_and_dedup() {
+        // 1. Mixed 万円 and 円 + non-currency leading slot + duplicate slot
+        let mixed = vec![
+            "対象件数は3件である。".to_string(),
+            "宿泊費は2万円である。".to_string(),
+            "宿泊費は2万円である。".to_string(),
+            "交通費は5,000円である。".to_string(),
+        ];
+        let res = reason_over_pack("出張費用の合計はいくらですか？", &mixed);
+        let synth = res.best_synthesis.as_deref().unwrap_or("");
+        assert!(
+            synth.contains("25000円"),
+            "expected 2万円 + 5,000円 = 25000円 without double-counting, got: {synth}"
+        );
+
+        // 2. Prefix Yen (¥ / ￥) mixed with suffix 円
+        let yen_prefix = vec![
+            "航空券は¥28,000である。".to_string(),
+            "ホテル代は￥12,000である。".to_string(),
+            "昼食代は1,500円である。".to_string(),
+        ];
+        let res_yen = reason_over_pack("総額はいくらですか？", &yen_prefix);
+        let synth_yen = res_yen.best_synthesis.as_deref().unwrap_or("");
+        assert!(
+            synth_yen.contains("41500円"),
+            "expected ¥28,000 + ￥12,000 + 1,500円 = 41500円, got: {synth_yen}"
+        );
+
+        // 3. Prefix Dollar ($100) + duplicate deduplication
+        let usd_prefix = vec![
+            "Server costs $100.".to_string(),
+            "Server costs $100.".to_string(),
+            "Storage costs $250.".to_string(),
+        ];
+        let res_usd = reason_over_pack("What is the total cost?", &usd_prefix);
+        let synth_usd = res_usd.best_synthesis.as_deref().unwrap_or("");
+        assert!(
+            synth_usd.contains("350 USD"),
+            "expected $100 + $250 = 350 USD without double-counting, got: {synth_usd}"
+        );
+    }
+
+    #[test]
+    fn issue_70_github_hard_gi_and_en_stop_cross_script_coverage() {
+        // "github" must use hard 'g' (not soft 'j') even after "th" -> "s" replacement
+        let sk = english_to_consonant_skeleton("github");
+        assert!(
+            sk.starts_with('g'),
+            "expected hard 'g' skeleton for github, got: {sk}"
+        );
+
+        // English stop words (e.g. "from" -> "frm") must not be counted in cross_script_covered_query_stems
+        let ev_phons = extract_phonetic_tokens("フォーム"); // skeleton "fm" / "frm"
+        let ev_phons_with_frm = vec![PhoneticToken {
+            skeleton: "frm".to_string(),
+            is_katakana: true,
+            byte_pos: 0,
+        }];
+        let covered = cross_script_covered_query_stems("from here", &ev_phons_with_frm);
+        assert!(
+            !covered.contains("from"),
+            "EN_STOP word 'from' must not inflate cross_script_covered_query_stems: {covered:?}"
+        );
+        let _ = ev_phons;
+    }
+
+    #[test]
+    fn issue_70_whitened_span_maxsim_small_batch_l2_normalizes() {
+        // total_vecs = 3 < 8 with unnormalized large vectors:
+        // s_aligned is parallel to q (cos = 1.0), s_angled is 45 deg off (cos ≈ 0.707).
+        // Without L2 normalization both dot products would saturate at 1.0.
+        let q = vec![vec![10.0f32, 0.0, 0.0]];
+        let s_aligned = vec![vec![10.0f32, 0.0, 0.0]];
+        let s_angled = vec![vec![5.0f32, 5.0, 0.0]];
+        let scores = compute_whitened_span_maxsim(&q, &[s_aligned, s_angled]);
+        assert!(
+            scores[0] > 0.99 && scores[1] < 0.75 && scores[1] > 0.65,
+            "expected L2-normalized scores (~1.0 vs ~0.707), got: {scores:?}"
+        );
     }
 }
