@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-16
+
+### Added
+- `babelea eval-smoke` CLI subcommand for pre-upgrade quality gating (PR #60).
+- Hermes plugin toggles: `prefetch_mode`, `stigmergy_max_waves`, and `recall_mounts` (PR #48), plus runtime kill-switches for the phonetic bridge and Stigmergy max waves (PR #46).
+
+### Fixed
+- Destructive-change audit sweep (PRs #39-#117, issues #33-#85): storage/WAL/compaction durability (torn-tail truncation, async compaction synchronization, shard merge and tombstone correctness), MCP/serve/CLI input validation and fail-closed facet filters, phonetic and stigmergic search gating (confidence gates, skeleton deduplication, superseded-fact filtering), entity extraction and deduplication normalization, UTF-8 boundary panics in code parsers, and quadratic lookup paths.
+- Windows and 32-bit Unix portability: `StoreLockGuard` hardening, 64-bit `off_t` mmap FFI, Unicode paths, and an MSRV 1.85 CI job with hardened CI/Scorecard workflows (PR #115).
+
 ## [0.1.1] - 2026-12-15
 
 ### Changed
