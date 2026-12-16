@@ -15,6 +15,8 @@
   <img src="https://img.shields.io/badge/Neural%20Weights-0-0ea5e9.svg" alt="Zero Neural Weights" />
   <img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-8b5cf6.svg" alt="MCP JSON-RPC 2.0" />
   <img src="https://img.shields.io/badge/Tokenizer-o200k__base%20%2B%20Pluggable%20BPE-f59e0b.svg" alt="Tokenizer: o200k_base + Pluggable BPE" />
+  <a href="https://crates.io/crates/babelea"><img src="https://img.shields.io/crates/v/babelea.svg" alt="crates.io" /></a>
+  <a href="https://docs.rs/babelea"><img src="https://docs.rs/babelea/badge.svg" alt="docs.rs" /></a>
   <a href="https://github.com/Babelea/Babelea/actions/workflows/ci.yml"><img src="https://github.com/Babelea/Babelea/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 </p>
 
@@ -51,7 +53,7 @@ Babelea ships out-of-the-box integrations in [`integrations/`](integrations/READ
 
 - **Hermes Agent (`MemoryProvider` Plugin — [`integrations/hermes/`](integrations/hermes/README.md))**: Automatic pre-turn `prefetch` (`babelea_session_turn` / `babelea_stigmergy` with `0`-token `passthrough: true` on unmatched prompts), non-blocking `sync_turn` capture, and fail-closed Pre-Compress Checkpoint API v2 (`on_pre_compress`) with zero Python dependencies:
   ```bash
-  cargo install --git https://github.com/Babelea/Babelea
+  cargo install babelea
   hermes plugins install Babelea/Babelea#integrations/hermes --enable
   hermes config set memory.provider babelea
   ```
@@ -70,6 +72,18 @@ Evaluated with `o200k_base`, `budget_tokens = 500`, `max_excerpt_tokens = 8`, **
 See [docs/SPEC.md](docs/SPEC.md) for the architectural specification.
 
 ## Quickstart
+
+### Install
+
+```bash
+# CLI / MCP server binary
+cargo install babelea
+
+# Rust library
+cargo add babelea
+```
+
+Prebuilt binaries are not published yet; `cargo install` builds from source (Rust 1.85+). For the latest unreleased `main`, use `cargo install --git https://github.com/Babelea/Babelea`.
 
 ### Build, Test & Run Examples
 

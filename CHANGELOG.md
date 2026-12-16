@@ -55,7 +55,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Fix macOS `MAP_PRIVATE` BsrcStore test and decouple `Bpack::open` O(1) validation from non-Unix `Backing::Owned` fallback for Windows CI parity (Issues #26, #27 / PRs #30, #31).
 - **OSS Quality & Supply Chain**: Add 3-OS GitHub Actions CI (Node 24 native actions), OpenSSF Scorecard workflow (Issue #29 / PR #32), `CONTRIBUTING.md`, `SECURITY.md`, clean `clippy -D warnings`, clean `rustdoc -D warnings`, and updated docs.
 
-## [0.1.0] - 2026-04-01
+## [0.1.0] - 2026-12-15
 
 ### Added
 - Initial release of Babelea deterministic token-space knowledge and cognitive memory engine.
