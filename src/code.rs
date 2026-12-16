@@ -2322,7 +2322,7 @@ impl SyncManifest {
     /// `.js`, `.jsx`, `.go`, `.md`, `.txt`) and compute `(SyncDiff, new_manifest)`.
     pub fn diff_directory(&self, root: &std::path::Path) -> std::io::Result<(SyncDiff, Self)> {
         let mut current = std::collections::BTreeMap::new();
-        collect_sync_files(root, root, &mut current)?;
+        collect_sync_files(root, root, 0, &mut current)?;
 
         let mut diff = SyncDiff::default();
         for (rel, &hash) in &current {
@@ -2341,11 +2341,17 @@ impl SyncManifest {
     }
 }
 
+const MAX_SYNC_DEPTH: usize = 128;
+
 fn collect_sync_files(
     root: &std::path::Path,
     dir: &std::path::Path,
+    depth: usize,
     out: &mut std::collections::BTreeMap<String, u64>,
 ) -> std::io::Result<()> {
+    if depth >= MAX_SYNC_DEPTH {
+        return Ok(());
+    }
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
@@ -2359,7 +2365,7 @@ fn collect_sync_files(
             continue;
         }
         if ft.is_dir() {
-            collect_sync_files(root, &path, out)?;
+            collect_sync_files(root, &path, depth + 1, out)?;
         } else if ft.is_file() {
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
             if matches!(ext, "rs" | "py" | "ts" | "tsx" | "js" | "jsx" | "go" | "md" | "txt") {
@@ -2628,9 +2634,10 @@ mod tests {
         // Cyclic directory symlinks (relative parent loop and self loop)
         symlink("..", sub.join("parent_loop")).unwrap();
         symlink(&root, root.join("self_loop")).unwrap();
-        // Out-of-root file and directory symlinks
+        // Out-of-root file and directory symlinks, plus a dangling symlink
         symlink(outside.join("secret.txt"), root.join("escape_file.txt")).unwrap();
         symlink(&outside, root.join("escape_dir")).unwrap();
+        symlink(base.join("nonexistent.rs"), root.join("dangling.rs")).unwrap();
 
         let (diff, manifest) = SyncManifest::default().diff_directory(&root).unwrap();
         assert_eq!(diff.added, vec!["keep.rs", "sub/inner.py"]);
