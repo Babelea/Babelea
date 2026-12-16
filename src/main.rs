@@ -729,7 +729,7 @@ fn pipe_pack<T: Tokenizer>(
         if trimmed.is_empty() {
             continue;
         }
-        let (id_str, query, budget, top_k, facet_name, line_multihop, line_reason) =
+        let (id_str, query, budget, top_k, facet_mask, line_multihop, line_reason) =
             if trimmed.starts_with('{') {
                 match parse_json(trimmed) {
                     Ok(v) => {
@@ -754,7 +754,15 @@ fn pipe_pack<T: Tokenizer>(
                             .get("top_k")
                             .and_then(|x| x.as_usize())
                             .unwrap_or(default_top_k);
-                        let f = v.get("facet").and_then(|x| x.as_str()).map(str::to_string);
+                        // Fail-closed facet resolution: non-empty unknown or non-string facet => Some(0).
+                        let fm = match v.get("facet") {
+                            None | Some(babelea::serve::JsonVal::Null) => None,
+                            Some(babelea::serve::JsonVal::Str(f)) if f.is_empty() => None,
+                            Some(babelea::serve::JsonVal::Str(f)) => {
+                                Some(pack.facet_mask_for_pack(f).unwrap_or(0))
+                            }
+                            Some(_) => Some(0),
+                        };
                         let r = v
                             .get("reason")
                             .and_then(|x| x.as_bool())
@@ -763,7 +771,7 @@ fn pipe_pack<T: Tokenizer>(
                             .get("multihop")
                             .and_then(|x| x.as_bool())
                             .unwrap_or(default_multihop || r);
-                        (id, q, b, k, f, mh, r)
+                        (id, q, b, k, fm, mh, r)
                     }
                     Err(_) => (
                         line_idx.to_string(),
@@ -788,9 +796,6 @@ fn pipe_pack<T: Tokenizer>(
             };
 
         let t0 = Instant::now();
-        let facet_mask = facet_name
-            .as_deref()
-            .and_then(|f| pack.facet_mask_for_pack(f));
 
         let (packed_tokens, final_text, hits_len, conf_str, coverage, gated) =
             if let Some(prof) = &profile {

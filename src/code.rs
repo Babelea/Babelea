@@ -2458,7 +2458,7 @@ impl SyncManifest {
     /// `.js`, `.jsx`, `.go`, `.md`, `.txt`) and compute `(SyncDiff, new_manifest)`.
     pub fn diff_directory(&self, root: &std::path::Path) -> std::io::Result<(SyncDiff, Self)> {
         let mut current = std::collections::BTreeMap::new();
-        collect_sync_files(root, root, &mut current)?;
+        collect_sync_files(root, root, 0, &mut current)?;
 
         let mut diff = SyncDiff::default();
         for (rel, &hash) in &current {
@@ -2477,11 +2477,17 @@ impl SyncManifest {
     }
 }
 
+const MAX_SYNC_DEPTH: usize = 128;
+
 fn collect_sync_files(
     root: &std::path::Path,
     dir: &std::path::Path,
+    depth: usize,
     out: &mut std::collections::BTreeMap<String, u64>,
 ) -> std::io::Result<()> {
+    if depth >= MAX_SYNC_DEPTH {
+        return Ok(());
+    }
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
@@ -2490,9 +2496,13 @@ fn collect_sync_files(
         if name_str.starts_with('.') || name_str == "target" || name_str == "node_modules" {
             continue;
         }
-        if path.is_dir() {
-            collect_sync_files(root, &path, out)?;
-        } else if path.is_file() {
+        let ft = entry.file_type()?;
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_dir() {
+            collect_sync_files(root, &path, depth + 1, out)?;
+        } else if ft.is_file() {
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
             if matches!(ext, "rs" | "py" | "ts" | "tsx" | "js" | "jsx" | "go" | "md" | "txt") {
                 if let Ok(bytes) = std::fs::read(&path) {
@@ -2867,5 +2877,42 @@ func serve(cfg struct{ Port int }, v interface{}) interface{} {
             "{go_edges:?}"
         );
     }
-}
 
+    #[cfg(unix)]
+    #[test]
+    fn collect_sync_files_skips_cyclic_and_out_of_root_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let base = std::env::temp_dir().join(format!("babelea_issue77_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("root");
+        let sub = root.join("sub");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        std::fs::write(root.join("keep.rs"), "pub fn ok() {}\n").unwrap();
+        std::fs::write(sub.join("inner.py"), "def inner():\n    return 1\n").unwrap();
+        std::fs::write(outside.join("secret.txt"), "top secret\n").unwrap();
+
+        // Cyclic directory symlinks (relative parent loop and self loop)
+        symlink("..", sub.join("parent_loop")).unwrap();
+        symlink(&root, root.join("self_loop")).unwrap();
+        // Out-of-root file and directory symlinks, plus a dangling symlink
+        symlink(outside.join("secret.txt"), root.join("escape_file.txt")).unwrap();
+        symlink(&outside, root.join("escape_dir")).unwrap();
+        symlink(base.join("nonexistent.rs"), root.join("dangling.rs")).unwrap();
+
+        let (diff, manifest) = SyncManifest::default().diff_directory(&root).unwrap();
+        assert_eq!(diff.added, vec!["keep.rs", "sub/inner.py"]);
+        assert_eq!(manifest.files.len(), 2);
+        assert!(manifest.files.contains_key("keep.rs"));
+        assert!(manifest.files.contains_key("sub/inner.py"));
+        assert!(!manifest
+            .files
+            .keys()
+            .any(|k| k.contains("escape") || k.contains("secret") || k.contains("loop")));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
