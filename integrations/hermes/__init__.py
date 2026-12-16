@@ -26,6 +26,7 @@ import hashlib
 import json
 import logging
 import os
+import queue
 import re
 import shutil
 import subprocess
@@ -133,29 +134,49 @@ def _extract_message_text(content: Any) -> str:
     return ""
 
 
+def _norm_slot_text(s: str) -> str:
+    return " ".join(s.strip().split())
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
 def resolve_babelea_binary(
     configured_bin: Optional[str] = None,
     hermes_home: Optional[Path] = None,
 ) -> Optional[str]:
     """Locate the `babelea` executable without network I/O."""
+    is_nt = _is_windows()
+    exe_names = ("babelea.exe", "babelea") if is_nt else ("babelea",)
     candidates: List[Path] = []
     if configured_bin:
-        candidates.append(Path(configured_bin).expanduser())
+        cfg_path = Path(configured_bin).expanduser()
+        candidates.append(cfg_path)
+        if is_nt and cfg_path.suffix.lower() != ".exe":
+            candidates.append(Path(f"{cfg_path}.exe"))
     env_bin = os.environ.get("BABELEA_BIN", "").strip()
     if env_bin:
-        candidates.append(Path(env_bin).expanduser())
+        env_path = Path(env_bin).expanduser()
+        candidates.append(env_path)
+        if is_nt and env_path.suffix.lower() != ".exe":
+            candidates.append(Path(f"{env_path}.exe"))
     if hermes_home is not None:
-        candidates.append(hermes_home / "babelea" / "bin" / "babelea")
-    candidates.append(Path.home() / ".cargo" / "bin" / "babelea")
-    candidates.append(Path.home() / ".local" / "bin" / "babelea")
+        for exe in exe_names:
+            candidates.append(hermes_home / "babelea" / "bin" / exe)
+    for exe in exe_names:
+        candidates.append(Path.home() / ".cargo" / "bin" / exe)
+    for exe in exe_names:
+        candidates.append(Path.home() / ".local" / "bin" / exe)
 
     for cand in candidates:
-        if cand.is_file() and os.access(cand, os.X_OK):
+        if cand.is_file() and (is_nt or os.access(cand, os.X_OK)):
             return str(cand)
 
-    which_hit = shutil.which("babelea")
-    if which_hit:
-        return which_hit
+    for exe in exe_names:
+        which_hit = shutil.which(exe)
+        if which_hit:
+            return which_hit
     return None
 
 
@@ -174,11 +195,18 @@ def atomic_write_json(path: Path, data: Dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}-{threading.get_ident()}")
     content = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write(content)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 class _BabeleaRpcClient:
@@ -327,7 +355,9 @@ class BabeleaMemoryProvider(MemoryProvider):
         self._stigmergy_max_waves: int = 3
         self._recall_mounts: bool = True
         self._client: Optional[_BabeleaRpcClient] = None
-        self._sync_thread: Optional[threading.Thread] = None
+        self._sync_queue: queue.Queue[Optional[Tuple[str, str, str]]] = queue.Queue()
+        self._sync_worker: Optional[threading.Thread] = None
+        self._sync_lock = threading.Lock()
         self._prefetch_thread: Optional[threading.Thread] = None
         self._prefetch_lock = threading.Lock()
         self._state_lock = threading.Lock()
@@ -443,6 +473,7 @@ class BabeleaMemoryProvider(MemoryProvider):
         nv_budget = self._budget_tokens // 3
         nv_used = 0
         nv: Dict[str, Any] = {}
+        core_fused = ""
         if nv_budget > 0:
             nv = client.call_tool(
                 "babelea_neveremem_inject",
@@ -450,8 +481,12 @@ class BabeleaMemoryProvider(MemoryProvider):
             )
             nv_grounded = nv.get("grounded_items")
             has_nv_hit = isinstance(nv_grounded, list) and len(nv_grounded) > 0
-            if has_nv_hit:
-                nv_used = min(nv_budget, int(nv.get("used_tokens") or 0))
+            core_fused = str(nv.get("core_fused") or "").strip()
+            if has_nv_hit or core_fused:
+                raw_used = int(nv.get("used_tokens") or 0)
+                if raw_used <= 0 and core_fused:
+                    raw_used = max(1, len(core_fused.split()))
+                nv_used = min(nv_budget, raw_used)
         else:
             nv_grounded = []
             has_nv_hit = False
@@ -494,7 +529,6 @@ class BabeleaMemoryProvider(MemoryProvider):
                         fact_count += len(kf) if isinstance(kf, list) and kf else 1
 
         if parts or has_nv_hit:
-            core_fused = str(nv.get("core_fused") or "").strip()
             if core_fused and core_fused not in " ".join(parts):
                 parts.append(core_fused)
         if has_nv_hit:
@@ -585,6 +619,38 @@ class BabeleaMemoryProvider(MemoryProvider):
                     {"text": u_clean, "pack": "hermes", "auto_supersede": True},
                 )
 
+    def _ensure_sync_worker_locked(self) -> None:
+        if self._sync_worker is not None and self._sync_worker.is_alive():
+            return
+        q = self._sync_queue
+
+        def _worker() -> None:
+            while True:
+                item = q.get()
+                try:
+                    if item is None:
+                        return
+                    sid, u_content, a_content = item
+                    try:
+                        self._ingest_turn_sync(sid, u_content, a_content)
+                    except Exception as exc:
+                        logger.warning("Babelea sync_turn failed: %s", exc)
+                finally:
+                    q.task_done()
+
+        self._sync_worker = spawn_context_thread(_worker, name="babelea-sync-worker")
+        self._sync_worker.start()
+
+    def _drain_sync_worker(self, *, timeout: float = 5.0) -> None:
+        with self._sync_lock:
+            worker = self._sync_worker
+            if worker is None or not worker.is_alive():
+                self._sync_worker = None
+                return
+            self._sync_queue.put(None)
+            self._sync_worker = None
+        worker.join(timeout=timeout)
+
     def sync_turn(
         self,
         user_content: str,
@@ -598,17 +664,9 @@ class BabeleaMemoryProvider(MemoryProvider):
         if self._client is None or self._agent_context != "primary":
             return
         sid = session_id or self._session_id
-
-        def _bg() -> None:
-            try:
-                self._ingest_turn_sync(sid, user_content, assistant_content)
-            except Exception as exc:
-                logger.warning("Babelea sync_turn failed: %s", exc)
-
-        if self._sync_thread is not None and self._sync_thread.is_alive():
-            self._sync_thread.join(timeout=2.0)
-        self._sync_thread = spawn_context_thread(_bg, name="babelea-sync")
-        self._sync_thread.start()
+        with self._sync_lock:
+            self._ensure_sync_worker_locked()
+            self._sync_queue.put((sid, user_content, assistant_content))
 
     def on_pre_compress(
         self,
@@ -746,12 +804,10 @@ class BabeleaMemoryProvider(MemoryProvider):
 
     def on_session_end(self, messages: List[Dict[str, Any]]) -> None:
         del messages
-        if self._sync_thread is not None and self._sync_thread.is_alive():
-            self._sync_thread.join(timeout=3.0)
+        self._drain_sync_worker(timeout=5.0)
 
     def shutdown(self) -> None:
-        if self._sync_thread is not None and self._sync_thread.is_alive():
-            self._sync_thread.join(timeout=3.0)
+        self._drain_sync_worker(timeout=5.0)
         if self._prefetch_thread is not None and self._prefetch_thread.is_alive():
             self._prefetch_thread.join(timeout=1.0)
         client = self._client
@@ -848,17 +904,51 @@ class BabeleaMemoryProvider(MemoryProvider):
         if tool_name == "babelea_recall":
             query = str(args.get("query") or "").strip()
             raw_budget = args.get("budget_tokens")
-            budget = self._budget_tokens if raw_budget is None else max(0, int(raw_budget))
+            if raw_budget is None:
+                budget = self._budget_tokens
+            elif isinstance(raw_budget, bool):
+                return json.dumps(
+                    {"error": f"invalid 'budget_tokens': {raw_budget!r}"},
+                    ensure_ascii=False,
+                )
+            else:
+                try:
+                    budget = max(0, int(raw_budget))
+                except (TypeError, ValueError):
+                    return json.dumps(
+                        {"error": f"invalid 'budget_tokens': {raw_budget!r}"},
+                        ensure_ascii=False,
+                    )
+
+            if budget == 0:
+                return json.dumps(
+                    {
+                        "passthrough": True,
+                        "epistemic_mode": "silent",
+                        "intrinsic_premise": "",
+                        "best_synthesis": None,
+                        "fact_ids": [],
+                        "hits": [],
+                        "episodic_pack": "",
+                    },
+                    ensure_ascii=False,
+                )
+
+            use_mounts = bool(self._mounts and self._recall_mounts and query)
+            # Pre-allocate budget between primary `babelea_reason` and `babelea_stigmergy`
+            # when peer mounts are active so primary hits cannot starve mounted shards.
+            reason_budget = max(1, (budget + 1) // 2) if use_mounts else budget
             reason = client.call_tool(
                 "babelea_reason",
-                {"query": query, "budget_tokens": budget},
+                {"query": query, "budget_tokens": reason_budget},
             )
+            ep_budget = min(budget, max(1, budget // 2))
             ep = client.call_tool(
                 "babelea_memory_pack",
                 {
                     "query": query,
                     "query_day": _current_utc_day(),
-                    "budget_tokens": max(64, budget // 2),
+                    "budget_tokens": ep_budget,
                 },
             )
             hits: List[Dict[str, Any]] = [
@@ -880,8 +970,8 @@ class BabeleaMemoryProvider(MemoryProvider):
             # so `babelea_recall` stays consistent with `prefetch()`.
             mounted_slots: List[str] = []
             reason_used = 0 if passthrough else max(0, int(reason.get("total_tokens") or 0))
-            stig_budget = max(0, budget - reason_used)
-            if self._mounts and self._recall_mounts and stig_budget > 0 and query:
+            stig_budget = max(0, budget - min(reason_budget, reason_used))
+            if use_mounts and stig_budget > 0:
                 stig = client.call_tool(
                     "babelea_stigmergy",
                     {
@@ -897,19 +987,42 @@ class BabeleaMemoryProvider(MemoryProvider):
                     stig_prem = str(stig.get("intrinsic_premise") or "").strip()
                     if stig_prem and stig_prem not in " ".join(premise_parts):
                         premise_parts.append(stig_prem)
-                    existing_texts = {
-                        str(h.get("text") or "").strip() for h in hits
+                    existing_norm_texts = {
+                        _norm_slot_text(str(h.get("text") or "")) for h in hits
                     }
+                    activated = stig.get("activated_shards")
+                    active_shards = [
+                        str(a.get("shard") or "").strip()
+                        for a in (activated if isinstance(activated, list) else [])
+                        if isinstance(a, dict) and str(a.get("shard") or "").strip()
+                    ]
+                    mount_shards = [s for s in active_shards if s != "primary"]
                     raw_slots = stig.get("slots")
                     if isinstance(raw_slots, list):
                         for slot in raw_slots:
-                            s_txt = str(slot).strip()
+                            if isinstance(slot, dict):
+                                s_txt = str(slot.get("text") or "").strip()
+                                slot_shard = str(slot.get("shard") or "").strip()
+                            else:
+                                s_txt = str(slot).strip()
+                                slot_shard = ""
                             if not s_txt:
                                 continue
-                            mounted_slots.append(s_txt)
-                            if s_txt not in existing_texts:
-                                hits.append({"source": "mount", "text": s_txt})
-                                existing_texts.add(s_txt)
+                            norm_txt = _norm_slot_text(s_txt)
+                            if slot_shard:
+                                source_label = "primary" if slot_shard == "primary" else slot_shard
+                            elif not mount_shards:
+                                source_label = "primary"
+                            elif len(mount_shards) == 1:
+                                source_label = mount_shards[0]
+                            else:
+                                source_label = "mount"
+
+                            if source_label != "primary":
+                                mounted_slots.append(s_txt)
+                            if norm_txt not in existing_norm_texts:
+                                hits.append({"source": source_label, "text": s_txt})
+                                existing_norm_texts.add(norm_txt)
 
             out_payload: Dict[str, Any] = {
                 "passthrough": passthrough,
