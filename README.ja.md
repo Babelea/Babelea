@@ -34,8 +34,8 @@ cargo install babelea   # CLI / MCPサーバー
 cargo add babelea       # Rustライブラリ
 ```
 
-Rust1.85以降。インストールはソースビルドです。
-未リリースの最新 `main` 反映は`cargo install --git https://github.com/Babelea/Babelea`
+Rust 1.85 以降。既定ビルドは外部クレート依存ゼロで、外部の `o200k_base.bvocab`（`$BABELEA_BVOCAB_PATH`）を配置するか `--features tiktoken` を有効にすると厳密な OpenAI `o200k_base` BPE ID で動作します（未配置時は内蔵のフォールバックコーデックを使用）。
+未リリースの最新 `main` 反映は `cargo install --git https://github.com/Babelea/Babelea`
 
 ## Where this product?
 
@@ -103,14 +103,18 @@ assert!(pack.total_tokens <= 500);
 
 ## ベンチマーク
 
+以下はプロジェクト報告による、500 トークン（`o200k_base`）予算における **根拠ターン／セッション再現率（Evidence Recall）** です（ハーネスは `examples/mem_retrieval_bench.rs`、外部 TSV データセットはリポジトリ未同梱。LLM の最終回答正答率ではなく、パック内に正解根拠ターンが含まれた割合を測定しています）。
+
 | ベンチマーク | TURN | MEAN | SESSION |
 |---|---:|---:|---:|
 | LoCoMo（1,978問） | 88.1% | 91.6% | 96.4% |
 | LongMemEval-S（479問） | 96.9% | 97.9% | 98.2% |
 
+リポジトリ内で直接再現可能な合成ベンチマークは `babelea sigma-bench` で実行できます。
+
 ## 状態
 
-Babelea v0.2.0
+Babelea v0.4.0
 
 ## ドキュメント
 
