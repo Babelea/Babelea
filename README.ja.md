@@ -118,6 +118,11 @@ Babelea v0.2.0
 - [APIリファレンス](https://docs.rs/babelea)
 - [変更履歴](CHANGELOG.md) · [貢献](CONTRIBUTING.md) · [セキュリティ](SECURITY.md)
 
+## Super Thanks
+
+- [@sahenjp](https://github.com/sahenjp)
+- [@GrEarl](https://github.com/GrEarl)
+
 ## ライセンス
 
 [MIT](LICENSE)
