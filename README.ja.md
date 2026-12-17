@@ -26,12 +26,6 @@ Babeleaは、次世代のRAGシステムであり、革新的なアーキテク�
 - **embeddingモデルを一切使用しない** 
 - **圧倒的な精度** BM25よりも300分の1軽いトークンで2倍以上の性能
 - **圧倒的なアーキテクチャ** 約412兆文字まで対応でき、RAGのサーチは1msを切る、圧倒的なコストパフォーマンス
-## Where this product?
-
-- CLI,MCP,Rustライブラリ,Hermes Agent,Claude Code,Codex,T3 codeなどのハーネスのネイティブな連携
-- ローカルのSSD,HDDで保存可能なデータストレージであり、ローカルLLMやセキュアな環境に最適
-- コーディングエージェントの性能向上、従来のRAGより圧倒的に実装しやすく、LLMの速度やキャッシュヒットの精度向上
-
 
 ## How do we install it?
 
@@ -42,6 +36,13 @@ cargo add babelea       # Rustライブラリ
 
 Rust1.85以降。インストールはソースビルドです。
 未リリースの最新 `main` 反映は`cargo install --git https://github.com/Babelea/Babelea`
+
+## Where this product?
+
+- CLI,MCP,Rustライブラリ,Hermes Agent,Claude Code,Codex,T3 codeなどのハーネスのネイティブな連携
+- ローカルのSSD,HDDで保存可能なデータストレージであり、ローカルLLMやセキュアな環境に最適
+- コーディングエージェントの性能向上、従来のRAGより圧倒的に実装しやすく、LLMの速度やキャッシュヒットの精度向上
+
 
 ## 使い方
 
