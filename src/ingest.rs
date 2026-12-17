@@ -53,6 +53,7 @@ use crate::store::Store;
 use crate::tokenizer::Tokenizer;
 
 /// A raw atomic fact at the ingest boundary, still in text form.
+#[derive(Clone)]
 pub struct RawFact {
     pub statement: String,
     /// Byte span in the source text this fact was atomized from.
