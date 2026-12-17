@@ -21,6 +21,11 @@
 //!   9. `FacetTable` (`(bit, pack_name)` entries indexed by 32-bit `source_pack_id`)
 //!  10. `PhoneticIndex` (v2 write-time Katakana & ASCII consonant-skeleton CSR + postings)
 
+use crate::atomize::span_scope::{
+    build_scope_record_from_decoded_fact, decode_scope_record_at, encode_scope_section,
+    extract_span_scopes_batch, parse_heading_line_rel, SpanScopeRecord, SPAN_SCOPE_RECORD_BYTES,
+    TAG_SPAN_SCOPE,
+};
 use crate::fact::{fnv1a, Day, Fact, FactId, FactKind, RelationKind, TokenId};
 use crate::index::Index;
 use crate::reasoning::PhoneticToken;
@@ -584,6 +589,15 @@ impl Drop for Backing {
 /// Atomically write `bytes` to `path` via a unique same-directory temp file,
 /// `sync_all()`, and `rename`, preserving existing `mmap`ped inodes (avoiding
 /// `SIGBUS` / torn reads in concurrent readers).
+/// Atomically persist pre-serialized `.bpack` bytes to `path` via a unique
+/// same-directory temporary file, `sync_all()`, and `rename`.
+///
+/// Preserves existing `mmap`ped inodes so concurrent readers never observe
+/// truncated or torn `.bpack` files.
+pub fn write_bpack_bytes_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_atomic_bytes(path, bytes)
+}
+
 pub(crate) fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -748,9 +762,17 @@ pub(crate) fn mmap_readonly(path: &Path) -> io::Result<Backing> {
     Ok(Backing::Mmap { ptr, len })
 }
 
-#[cfg(not(unix))]
+#[cfg(all(not(unix), not(all(target_arch = "wasm32", target_os = "unknown"))))]
 pub(crate) fn mmap_readonly(path: &Path) -> io::Result<Backing> {
     Ok(Backing::Owned(std::fs::read(path)?))
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub(crate) fn mmap_readonly(_path: &Path) -> io::Result<Backing> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "filesystem mmap is not available on wasm32-unknown-unknown; use PagedBpackEdgeView or Bpack::from_bytes",
+    ))
 }
 
 /// Options controlling `.bpack` compilation.
@@ -769,6 +791,9 @@ pub struct Bpack {
     sections: HashMap<u32, (usize, usize)>,
     facet_names: Vec<(u8, String)>,
 }
+
+/// Alias for [`Bpack`] zero-copy view.
+pub type BpackView = Bpack;
 
 /// Encode a `u32` using unsigned LEB128 varint.
 #[inline]
@@ -934,13 +959,13 @@ fn compute_v1_checksum(buf: &[u8]) -> u64 {
 
 /// $O(1)$ `.bpack` v2 header + file-size + section-directory checksum (`< 1 µs` on `mmap` open,
 /// touching only the first 4 KiB page regardless of total `.bpack` size).
-fn compute_v2_header_checksum(buf: &[u8], dir_end: usize) -> u64 {
+fn compute_v2_header_checksum_with_total_len(buf: &[u8], dir_end: usize, total_len: usize) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for &byte in &buf[0..48] {
         hash ^= byte as u64;
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    for &byte in &(buf.len() as u64).to_le_bytes() {
+    for &byte in &(total_len as u64).to_le_bytes() {
         hash ^= byte as u64;
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
@@ -949,6 +974,10 @@ fn compute_v2_header_checksum(buf: &[u8], dir_end: usize) -> u64 {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     hash
+}
+
+fn compute_v2_header_checksum(buf: &[u8], dir_end: usize) -> u64 {
+    compute_v2_header_checksum_with_total_len(buf, dir_end, buf.len())
 }
 
 /// Full-payload FNV-1a stored in `BpackHeader::pad` for `.bpack` v2 (`verify_integrity()`).
@@ -1459,7 +1488,26 @@ pub fn compile_to_bytes<T: Tokenizer>(
     tokenizer: &T,
     opts: &BuildOptions,
 ) -> Vec<u8> {
-    compile_to_bytes_with_version(store, index, tokenizer, opts, BPACK_VERSION)
+    compile_to_bytes_with_version(store, index, tokenizer, opts, BPACK_VERSION, None)
+}
+
+/// Compile an in-memory `Store` + `Index` paired with its verbatim `source_text` into `.bpack` v2 bytes,
+/// extracting exact `.bsrc`-aligned parent headings and `<= 96B` guard spans into `TAG_SPAN_SCOPE`.
+pub fn compile_to_bytes_with_source<T: Tokenizer>(
+    store: &Store,
+    index: &Index,
+    tokenizer: &T,
+    opts: &BuildOptions,
+    source_text: &str,
+) -> Vec<u8> {
+    compile_to_bytes_with_version(
+        store,
+        index,
+        tokenizer,
+        opts,
+        BPACK_VERSION,
+        Some(source_text),
+    )
 }
 
 /// Compile an in-memory `Store` + `Index` into legacy `.bpack` v1 bytes (for backward-compatibility tests).
@@ -1469,7 +1517,7 @@ pub fn compile_to_bytes_v1<T: Tokenizer>(
     tokenizer: &T,
     opts: &BuildOptions,
 ) -> Vec<u8> {
-    compile_to_bytes_with_version(store, index, tokenizer, opts, BPACK_VERSION_V1)
+    compile_to_bytes_with_version(store, index, tokenizer, opts, BPACK_VERSION_V1, None)
 }
 
 fn compile_to_bytes_with_version<T: Tokenizer>(
@@ -1478,6 +1526,7 @@ fn compile_to_bytes_with_version<T: Tokenizer>(
     tokenizer: &T,
     opts: &BuildOptions,
     format_version: u32,
+    source_text: Option<&str>,
 ) -> Vec<u8> {
     let is_v2 = format_version >= BPACK_VERSION;
 
@@ -1524,6 +1573,103 @@ fn compile_to_bytes_with_version<T: Tokenizer>(
 
     let mut kata_phon_map: HashMap<String, Vec<u32>> = HashMap::new();
     let mut ascii_phon_map: HashMap<String, Vec<u32>> = HashMap::new();
+
+    // Pre-decode v2 fact token blocks once so content_bloom40, PhoneticIndex, and TAG_SPAN_SCOPE
+    // share the decoded text with zero extra BPE decode calls.
+    let decoded_v2_stmts: Vec<String> = if is_v2 {
+        facts
+            .iter()
+            .map(|f| {
+                if f.block.tokens.is_empty() {
+                    String::new()
+                } else {
+                    tokenizer.decode(&f.block.tokens)
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let scope_records: Vec<SpanScopeRecord> = if is_v2 {
+        if let Some(src) = source_text {
+            let spans: Vec<(usize, usize)> = facts.iter().map(|f| f.source.span).collect();
+            let subj_hints: Vec<Option<&str>> =
+                facts.iter().map(|f| f.subject.as_deref()).collect();
+            let mut batch = extract_span_scopes_batch(src, &spans, Some(&subj_hints));
+            for (idx, f) in facts.iter().enumerate() {
+                let (s, e) = f.source.span;
+                let valid_in_src =
+                    s < e && e <= src.len() && src.is_char_boundary(s) && src.is_char_boundary(e);
+                if !valid_in_src {
+                    batch[idx] = build_scope_record_from_decoded_fact(
+                        &decoded_v2_stmts[idx],
+                        (0, 0),
+                        None,
+                        f.subject.as_deref(),
+                    );
+                }
+            }
+            batch
+        } else {
+            // Infer per-pack `.bsrc` heading spans when all non-empty direct spans in a pack form
+            // a single disjoint coordinate space (as produced by `SentenceAtomizer` / `babelea export`).
+            let num_packs = pack_names.len();
+            let mut pack_direct_spans: Vec<Vec<(usize, usize)>> = vec![Vec::new(); num_packs];
+            let mut pack_headings: Vec<Vec<(usize, usize)>> = vec![Vec::new(); num_packs];
+            for (idx, f) in facts.iter().enumerate() {
+                let Some(&pid) = pack_to_id.get(&f.source.pack) else {
+                    continue;
+                };
+                let p = pid as usize;
+                let (s, e) = f.source.span;
+                if f.derived_from.is_empty() && s < e {
+                    pack_direct_spans[p].push((s, e));
+                    let dec = &decoded_v2_stmts[idx];
+                    if dec.len() == e - s {
+                        if let Some((rel_hs, rel_he)) = parse_heading_line_rel(dec) {
+                            pack_headings[p].push((s + rel_hs, s + rel_he));
+                        }
+                    }
+                }
+            }
+            let mut valid_pack_headings: Vec<Option<Vec<(usize, usize)>>> =
+                Vec::with_capacity(num_packs);
+            for p in 0..num_packs {
+                let spans = &mut pack_direct_spans[p];
+                spans.sort_unstable();
+                spans.dedup();
+                let disjoint = spans.windows(2).all(|w| w[0].1 <= w[1].0);
+                if disjoint && !pack_headings[p].is_empty() {
+                    let mut hs = std::mem::take(&mut pack_headings[p]);
+                    hs.sort_unstable();
+                    hs.dedup();
+                    valid_pack_headings.push(Some(hs));
+                } else {
+                    valid_pack_headings.push(None);
+                }
+            }
+
+            facts
+                .iter()
+                .enumerate()
+                .map(|(idx, f)| {
+                    let pid = pack_to_id.get(&f.source.pack).copied().unwrap_or(0) as usize;
+                    let headings = valid_pack_headings
+                        .get(pid)
+                        .and_then(|opt| opt.as_deref());
+                    build_scope_record_from_decoded_fact(
+                        &decoded_v2_stmts[idx],
+                        f.source.span,
+                        headings,
+                        f.subject.as_deref(),
+                    )
+                })
+                .collect()
+        }
+    } else {
+        Vec::new()
+    };
 
     for (dense_idx, f) in facts.iter().enumerate() {
         let dense_id = dense_idx as u32;
@@ -1572,9 +1718,9 @@ fn compile_to_bytes_with_version<T: Tokenizer>(
 
         if is_v2 {
             let content_bloom40 = if !f.block.tokens.is_empty() {
-                let decoded = tokenizer.decode(&f.block.tokens);
+                let decoded = &decoded_v2_stmts[dense_idx];
                 if f.superseded_by.is_none() {
-                    for pt in crate::reasoning::extract_phonetic_tokens(&decoded) {
+                    for pt in crate::reasoning::extract_phonetic_tokens(decoded) {
                         if pt.is_katakana {
                             kata_phon_map.entry(pt.skeleton).or_default().push(dense_id);
                         } else {
@@ -1582,7 +1728,7 @@ fn compile_to_bytes_with_version<T: Tokenizer>(
                         }
                     }
                 }
-                let mut bmask = crate::reasoning::compute_fact_content_bloom40(&decoded);
+                let mut bmask = crate::reasoning::compute_fact_content_bloom40(decoded);
                 for ent in &f.entities {
                     for seq in &ent.alias_token_seqs {
                         if !seq.is_empty() {
@@ -1825,6 +1971,7 @@ fn compile_to_bytes_with_version<T: Tokenizer>(
             encode_phonetic_section(&kata_phon_map, &ascii_phon_map),
         ));
         sections_data.push((TAG_SHARD_BLOOM, shard_bloom));
+        sections_data.push((TAG_SPAN_SCOPE, encode_scope_section(&scope_records)));
     }
 
     let num_sections = sections_data.len() as u32;
@@ -1900,6 +2047,21 @@ pub fn write_bpack<T: Tokenizer>(
     opts: &BuildOptions,
 ) -> io::Result<usize> {
     let bytes = compile_to_bytes(store, index, tokenizer, opts);
+    write_atomic_bytes(path, &bytes)?;
+    Ok(bytes.len())
+}
+
+/// Write a compiled `.bpack` v2 file paired with verbatim `source_text` atomically to disk,
+/// populating `TAG_SPAN_SCOPE` directly from `source_text` spans and headings.
+pub fn write_bpack_with_source<T: Tokenizer>(
+    path: &Path,
+    store: &Store,
+    index: &Index,
+    tokenizer: &T,
+    opts: &BuildOptions,
+    source_text: &str,
+) -> io::Result<usize> {
+    let bytes = compile_to_bytes_with_source(store, index, tokenizer, opts, source_text);
     write_atomic_bytes(path, &bytes)?;
     Ok(bytes.len())
 }
@@ -1996,6 +2158,22 @@ impl Bpack {
                 ));
             }
             sections.insert(tag, (off, len));
+        }
+
+        if let Some(&(_off, len)) = sections.get(&TAG_SPAN_SCOPE) {
+            let expected_len = (header.num_facts as usize)
+                .checked_mul(SPAN_SCOPE_RECORD_BYTES)
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "TAG_SPAN_SCOPE length overflow")
+                })?;
+            if len != expected_len {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "TAG_SPAN_SCOPE length {len} != num_facts * {SPAN_SCOPE_RECORD_BYTES} ({expected_len})"
+                    ),
+                ));
+            }
         }
 
         // Parse facet table for human-readable inspection and facet_mask lookup.
@@ -2099,6 +2277,46 @@ impl Bpack {
     #[inline]
     pub fn has_shard_bloom(&self) -> bool {
         self.section_slice(TAG_SHARD_BLOOM).len() >= SHARD_BLOOM_BYTES
+    }
+
+    /// Returns `true` if this pack carries a `TAG_SPAN_SCOPE` (`tag = 15`) section.
+    #[inline]
+    pub fn has_span_scope(&self) -> bool {
+        self.sections.contains_key(&TAG_SPAN_SCOPE)
+    }
+
+    /// Raw zero-copy slice of the `TAG_SPAN_SCOPE` section (`&[]` on legacy v1/v2 shards without tag 15).
+    #[inline]
+    pub fn raw_span_scope_slice(&self) -> &[u8] {
+        self.section_slice(TAG_SPAN_SCOPE)
+    }
+
+    /// $O(1)$ zero-heap lookup of a fact's 16-byte [`SpanScopeRecord`] from `TAG_SPAN_SCOPE`.
+    /// Returns `None` if `dense_id >= num_facts` or if this shard predates `TAG_SPAN_SCOPE`.
+    #[inline]
+    pub fn fact_span_scope(&self, dense_id: u32) -> Option<SpanScopeRecord> {
+        if dense_id >= self.header.num_facts {
+            return None;
+        }
+        decode_scope_record_at(self.section_slice(TAG_SPAN_SCOPE), dense_id)
+    }
+
+    /// $O(1)$ lookup of a fact's [`SpanScopeRecord`], returning `SpanScopeRecord::default()`
+    /// transparently for legacy v1/v2 shards without `TAG_SPAN_SCOPE`.
+    #[inline]
+    pub fn fact_span_scope_or_default(&self, dense_id: u32) -> SpanScopeRecord {
+        self.fact_span_scope(dense_id).unwrap_or_default()
+    }
+
+    #[inline]
+    pub(crate) fn raw_span_scope_record_bytes(&self, dense_id: u32) -> Option<&[u8]> {
+        if dense_id >= self.header.num_facts {
+            return None;
+        }
+        let sec = self.section_slice(TAG_SPAN_SCOPE);
+        let s = (dense_id as usize).checked_mul(SPAN_SCOPE_RECORD_BYTES)?;
+        let e = s.checked_add(SPAN_SCOPE_RECORD_BYTES)?;
+        sec.get(s..e)
     }
 
     /// $O(1)$ zero-false-negative check whether `token` may exist in this shard's `TokenDict`.
@@ -2241,23 +2459,28 @@ impl Bpack {
     }
 
     /// O(log N) binary search over `TAG_FACT_META` (sorted ascending by `fact_id_hash`).
-    /// Returns `true` if `fact_id` is present in this shard (live, tombstoned, or superseded).
+    /// Returns the dense fact index if `fact_id` is present in this shard.
     #[inline]
-    pub fn contains_fact_id(&self, fact_id: FactId) -> bool {
+    pub fn find_dense_id(&self, fact_id: FactId) -> Option<u32> {
         let mut lo = 0u32;
         let mut hi = self.header.num_facts;
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            let Some(meta) = self.fact_meta_v2(mid) else {
-                return false;
-            };
+            let meta = self.fact_meta_v2(mid)?;
             match meta.fact_id_hash.cmp(&fact_id) {
-                std::cmp::Ordering::Equal => return true,
+                std::cmp::Ordering::Equal => return Some(mid),
                 std::cmp::Ordering::Less => lo = mid + 1,
                 std::cmp::Ordering::Greater => hi = mid,
             }
         }
-        false
+        None
+    }
+
+    /// O(log N) binary search over `TAG_FACT_META` (sorted ascending by `fact_id_hash`).
+    /// Returns `true` if `fact_id` is present in this shard (live, tombstoned, or superseded).
+    #[inline]
+    pub fn contains_fact_id(&self, fact_id: FactId) -> bool {
+        self.find_dense_id(fact_id).is_some()
     }
 
     /// O(1) lookup of a fact's fixed metadata by dense id (legacy `FactMeta` API view).
@@ -4058,6 +4281,7 @@ fn merge_bpacks_core(
     let mut string_pool: Vec<u8> = Vec::new();
     let mut token_arena: Vec<u8> = Vec::new();
     let mut fact_metas: Vec<u8> = Vec::new();
+    let mut span_scope_bytes: Vec<u8> = Vec::new();
     let mut fact_kind_weights: Vec<f32> = Vec::new();
     let mut alias_offsets: Vec<u64> = Vec::new();
     let mut alias_payload: Vec<u8> = Vec::new();
@@ -4113,6 +4337,12 @@ fn merge_bpacks_core(
         let src_pack = inputs[winner.shard_idx].0;
         let wm = winner.meta;
         fact_kind_weights.push(kind_weight(wm.kind()) as f32);
+
+        // Stream-copy 16B TAG_SPAN_SCOPE record (or safe 16B zero default for legacy v1/v2 shards).
+        match src_pack.raw_span_scope_record_bytes(winner.dense_id) {
+            Some(rec_bytes) => span_scope_bytes.extend_from_slice(rec_bytes),
+            None => span_scope_bytes.extend_from_slice(&[0u8; SPAN_SCOPE_RECORD_BYTES]),
+        }
 
         // Direct binary copy of TokenArena slice (zero BPE decode).
         let block_off64 = token_word_offset.min(U48_MAX);
@@ -4446,6 +4676,7 @@ fn merge_bpacks_core(
         sections_data.push((TAG_PHONETIC_INDEX, sec));
     }
     sections_data.push((TAG_SHARD_BLOOM, shard_bloom));
+    sections_data.push((TAG_SPAN_SCOPE, span_scope_bytes));
 
     let num_sections = sections_data.len() as u32;
     let dir_end = 64 + sections_data.len() * 24;
@@ -5083,6 +5314,20 @@ pub fn merge_bpacks_partitioned_with_tokenizer<T: Tokenizer>(
 // ============================================================================
 
 const BSRC_MAGIC: [u8; 8] = *b"BSRC\x00\x01\x00\x00";
+
+/// Decode `.bsrc` file bytes into raw UTF-8 source payload bytes.
+///
+/// Accepts both canonical `BsrcStore` files (prefixed with `BSRC\x00\x01\x00\x00`,
+/// validated via [`BsrcStore::from_bytes`]) and raw headerless source text files for
+/// backward compatibility. Shared by CLI `verify-proof` and MCP `sigma_rpc` so both
+/// hash identical page bytes.
+pub fn decode_bsrc_payload_bytes(raw_bytes: Vec<u8>) -> io::Result<Vec<u8>> {
+    if raw_bytes.len() >= BSRC_MAGIC.len() && raw_bytes[..8] == BSRC_MAGIC {
+        let store = BsrcStore::from_bytes(raw_bytes)?;
+        return Ok(store.as_str().as_bytes().to_vec());
+    }
+    Ok(raw_bytes)
+}
 const BSRC_HEADER_LEN: usize = 24;
 
 /// Zero-copy `mmap`-backed verbatim source text store (`.bsrc` sidecar).
@@ -5245,6 +5490,285 @@ impl Bpack {
     }
 }
 
+
+/// Filesystem-independent 4KiB paged `.bpack` edge view for `wasm32-unknown-unknown`,
+/// browsers, and Cloudflare Workers (Phase 14, Sub-Issue #95).
+///
+/// Opens a remote or virtual `.bpack` artifact via [`crate::tokenizer::paged_backing::PagedCacheBacking`]
+/// using $O(1)$ header + section directory verification without downloading untouched payload
+/// pages, enforcing the `< 300 KB` resident cache budget (`48 x 4 KiB = 192 KiB` default) and
+/// per-page FNV-1a integrity verification on every fetched page.
+pub struct PagedBpackEdgeView<F: crate::tokenizer::paged_backing::PageFetcher> {
+    backing: crate::tokenizer::paged_backing::PagedCacheBacking<F>,
+    header: BpackHeader,
+    sections: HashMap<u32, (usize, usize)>,
+}
+
+impl<F: crate::tokenizer::paged_backing::PageFetcher> PagedBpackEdgeView<F> {
+    /// Open a `.bpack` (v1 or v2) over an existing [`crate::tokenizer::paged_backing::PagedCacheBacking`],
+    /// fetching only the 64-byte header and section directory (typically 1 single 4KiB page).
+    pub fn open(
+        backing: crate::tokenizer::paged_backing::PagedCacheBacking<F>,
+    ) -> io::Result<Self> {
+        let total_len = backing.total_len();
+        if total_len < 64 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "truncated .bpack header",
+            ));
+        }
+        let hdr_bytes = backing.read_range(0, 64)?;
+        let header = parse_header(&hdr_bytes)?;
+
+        let dir_end = (header.num_sections as usize)
+            .checked_mul(24)
+            .and_then(|n| n.checked_add(64))
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "section directory overflow")
+            })?;
+        if dir_end > total_len {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "truncated section directory",
+            ));
+        }
+
+        let dir_buf = backing.read_range(0, dir_end)?;
+        if header.version >= BPACK_VERSION {
+            let expected_hdr_crc = compute_v2_header_checksum_with_total_len(&dir_buf, dir_end, total_len);
+            if header.checksum != expected_hdr_crc {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "corrupted .bpack v2 header/directory checksum",
+                ));
+            }
+        }
+
+        let mut sections = HashMap::with_capacity(header.num_sections as usize);
+        for i in 0..(header.num_sections as usize) {
+            let base = 64 + i * 24;
+            let tag = read_u32_le(&dir_buf, base);
+            let raw_off = read_u64_le(&dir_buf, base + 8);
+            let raw_len = read_u64_le(&dir_buf, base + 16);
+            let off = usize::try_from(raw_off).map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("section {tag} offset overflow"),
+                )
+            })?;
+            let len = usize::try_from(raw_len).map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("section {tag} length overflow"),
+                )
+            })?;
+            if off.checked_add(len).is_none_or(|end| end > total_len) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("section {tag} out of bounds"),
+                ));
+            }
+            sections.insert(tag, (off, len));
+        }
+
+        Ok(Self {
+            backing,
+            header,
+            sections,
+        })
+    }
+
+    /// Convenience constructor enforcing the `< 300 KB` `wasm32` resident cache budget
+    /// (`DEFAULT_WASM32_CACHE_PAGES = 48` pages = `192 KiB`) with per-4KiB-page FNV-1a verification.
+    pub fn open_with_wasm32_budget(
+        fetcher: F,
+        expected_page_hashes: Vec<u64>,
+    ) -> io::Result<Self> {
+        let backing = crate::tokenizer::paged_backing::PagedCacheBacking::with_wasm32_budget(
+            fetcher,
+            expected_page_hashes,
+        )?;
+        Self::open(backing)
+    }
+
+    /// Parsed `.bpack` header.
+    #[inline]
+    pub fn header(&self) -> &BpackHeader {
+        &self.header
+    }
+
+    /// Total number of facts indexed in this `.bpack`.
+    #[inline]
+    pub fn num_facts(&self) -> u32 {
+        self.header.num_facts
+    }
+
+    /// Whether the token arena uses 3-byte `u24` packed token IDs.
+    #[inline]
+    pub fn is_u24_arena(&self) -> bool {
+        (self.header.flags & BPACK_FLAG_ARENA_U24) != 0
+    }
+
+    /// Borrow the underlying [`crate::tokenizer::paged_backing::PagedCacheBacking`].
+    #[inline]
+    pub fn backing(&self) -> &crate::tokenizer::paged_backing::PagedCacheBacking<F> {
+        &self.backing
+    }
+
+    /// Mutably borrow the underlying [`crate::tokenizer::paged_backing::PagedCacheBacking`].
+    #[inline]
+    pub fn backing_mut(&mut self) -> &mut crate::tokenizer::paged_backing::PagedCacheBacking<F> {
+        &mut self.backing
+    }
+
+    /// Current resident 4KiB page cache footprint in bytes.
+    #[inline]
+    pub fn resident_cache_bytes(&self) -> usize {
+        self.backing.resident_cache_bytes()
+    }
+
+    /// Cumulative number of physical 4KiB pages fetched so far.
+    #[inline]
+    pub fn pages_fetched(&self) -> usize {
+        self.backing.pages_fetched()
+    }
+
+    /// On-demand 4KiB paged lookup of a fact's `FactMetaV2` record by dense ID.
+    pub fn fact_meta_v2(&self, dense_id: u32) -> io::Result<Option<FactMetaV2>> {
+        if dense_id >= self.header.num_facts {
+            return Ok(None);
+        }
+        let Some(&(sec_off, sec_len)) = self.sections.get(&TAG_FACT_META) else {
+            return Ok(None);
+        };
+        if self.header.version >= BPACK_VERSION {
+            let Some(rel) = (dense_id as usize).checked_mul(64) else {
+                return Ok(None);
+            };
+            if rel.checked_add(64).is_none_or(|end| end > sec_len) {
+                return Ok(None);
+            }
+            let bytes = self.backing.read_range(sec_off + rel, 64)?;
+            Ok(Some(decode_fact_meta_v2(&bytes)))
+        } else {
+            let Some(rel) = (dense_id as usize).checked_mul(56) else {
+                return Ok(None);
+            };
+            if rel.checked_add(56).is_none_or(|end| end > sec_len) {
+                return Ok(None);
+            }
+            let bytes = self.backing.read_range(sec_off + rel, 56)?;
+            let m = decode_fact_meta_v1(&bytes);
+            let span_len = m.span_end.saturating_sub(m.span_start).min(U24_MAX) as u64;
+            Ok(Some(FactMetaV2 {
+                fact_id_hash: m.fact_id_hash,
+                facet_mask: m.facet_mask,
+                block_off_lo: m.block_off,
+                block_off_hi: 0,
+                block_len: m.block_len,
+                kind_flags: m.kind_flags,
+                title_len: m.title_len,
+                source_pack_id: m.source_pack_id as u32,
+                valid_from: m.valid_from,
+                valid_to: m.valid_to,
+                recorded_at: m.recorded_at,
+                title_off: m.title_off,
+                span_start: m.span_start as u64,
+                content_bloom_and_span_len: span_len,
+            }))
+        }
+    }
+
+    /// On-demand $O(\log N)$ binary search over `TAG_FACT_META`, fetching only the 4KiB pages
+    /// touched along the search path.
+    pub fn contains_fact_id(&self, fact_id: FactId) -> io::Result<bool> {
+        let mut lo = 0u32;
+        let mut hi = self.header.num_facts;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let Some(meta) = self.fact_meta_v2(mid)? else {
+                return Ok(false);
+            };
+            match meta.fact_id_hash.cmp(&fact_id) {
+                std::cmp::Ordering::Equal => return Ok(true),
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+            }
+        }
+        Ok(false)
+    }
+
+    /// On-demand 4KiB paged read of a fact's BPE token sequence (`u24` or `u32` `TokenArena`).
+    /// Returns `Ok(true)` if the fact existed and its tokens were populated into `out`.
+    pub fn fact_tokens_into(&self, dense_id: u32, out: &mut Vec<TokenId>) -> io::Result<bool> {
+        out.clear();
+        let Some(meta) = self.fact_meta_v2(dense_id)? else {
+            return Ok(false);
+        };
+        let Some(&(arena_off, arena_len)) = self.sections.get(&TAG_TOKEN_ARENA) else {
+            return Ok(false);
+        };
+        let count = meta.block_len as usize;
+        if count == 0 {
+            return Ok(true);
+        }
+        let Ok(off_elems) = usize::try_from(meta.block_offset()) else {
+            return Ok(false);
+        };
+
+        if self.is_u24_arena() {
+            let Some(start) = off_elems.checked_mul(3) else {
+                return Ok(false);
+            };
+            let Some(byte_len) = count.checked_mul(3) else {
+                return Ok(false);
+            };
+            if start.checked_add(byte_len).is_none_or(|end| end > arena_len) {
+                return Ok(false);
+            }
+            let raw = self.backing.read_range(arena_off + start, byte_len)?;
+            out.reserve(count);
+            for chunk in raw.chunks_exact(3) {
+                out.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], 0]));
+            }
+        } else {
+            let Some(start) = off_elems.checked_mul(4) else {
+                return Ok(false);
+            };
+            let Some(byte_len) = count.checked_mul(4) else {
+                return Ok(false);
+            };
+            if start.checked_add(byte_len).is_none_or(|end| end > arena_len) {
+                return Ok(false);
+            }
+            let raw = self.backing.read_range(arena_off + start, byte_len)?;
+            out.reserve(count);
+            for chunk in raw.chunks_exact(4) {
+                out.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+            }
+        }
+        Ok(true)
+    }
+
+    /// On-demand 4KiB paged check of the 8KiB `TAG_SHARD_BLOOM` filter (at most 2-3 pages)
+    /// to prune non-matching shards before fetching any postings or token arena pages.
+    pub fn bloom_might_match_tokens(&self, query_tokens: &[TokenId]) -> io::Result<bool> {
+        if self.header.num_facts == 0 {
+            return Ok(false);
+        }
+        let Some(&(sec_off, sec_len)) = self.sections.get(&TAG_SHARD_BLOOM) else {
+            return Ok(true);
+        };
+        if sec_len < SHARD_BLOOM_BYTES {
+            return Ok(true);
+        }
+        let bloom = self.backing.read_range(sec_off, SHARD_BLOOM_BYTES)?;
+        Ok(query_tokens
+            .iter()
+            .any(|&t| shard_bloom_test(&bloom, 1, t as u64)))
+    }
+}
+
 #[cfg(test)]
 mod u3_tests {
     use super::*;
@@ -5292,6 +5816,50 @@ mod u3_tests {
         assert!(text.contains("14.82 MPa"), "verbatim excerpt should be promoted, got: {text}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupted_tag_span_scope_length_is_rejected_on_open() {
+        let tok = O200kTokenizer::new();
+        let mut store = Store::new();
+        let mut index = Index::new();
+        crate::ingest::ingest_raw_facts(
+            &mut store,
+            &mut index,
+            &tok,
+            &[crate::ingest::RawFact {
+                statement: "Unless disabled, node retries.".to_string(),
+                source_span: (0, 30),
+                aliases: vec![],
+                title: None,
+            }],
+            "spec",
+            20000,
+        );
+        let mut bytes = compile_to_bytes(&store, &index, &tok, &BuildOptions::default());
+        assert!(Bpack::from_bytes(bytes.clone()).is_ok());
+
+        // Locate TAG_SPAN_SCOPE (tag = 15) in the section directory, shrink its length by 1 byte,
+        // and recompute both v2 checksums so only the record-count check triggers.
+        let num_sec = read_u32_le(&bytes, 32) as usize;
+        let dir_end = 64 + num_sec * 24;
+        let mut found = false;
+        for i in 0..num_sec {
+            let base = 64 + i * 24;
+            if read_u32_le(&bytes, base) == TAG_SPAN_SCOPE {
+                let len = read_u64_le(&bytes, base + 16);
+                assert_eq!(len, 16);
+                bytes[base + 16..base + 24].copy_from_slice(&15u64.to_le_bytes());
+                found = true;
+                break;
+            }
+        }
+        assert!(found, "TAG_SPAN_SCOPE must be emitted in v2 compile_to_bytes");
+        let hdr_crc = compute_v2_header_checksum(&bytes, dir_end);
+        let pay_crc = compute_v2_payload_checksum(&bytes, dir_end);
+        bytes[48..56].copy_from_slice(&hdr_crc.to_le_bytes());
+        bytes[56..64].copy_from_slice(&pay_crc.to_le_bytes());
+        assert!(Bpack::from_bytes(bytes).is_err());
     }
 
     #[test]
