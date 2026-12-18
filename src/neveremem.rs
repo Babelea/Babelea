@@ -617,32 +617,30 @@ fn inject_within_budget_impl<F: Fn(&str) -> usize>(
         .copied()
         .filter(|e| e.depth != Depth::Core)
         .collect();
-    let bm25_map = score_entries_bm25(&non_core, query);
+    let scored: Vec<(&MemoryEntry, f64)> =
+        non_core.iter().copied().zip(score_entries_bm25(&non_core, query)).collect();
 
     let mut pinned: Vec<&MemoryEntry> = non_core.iter().copied().filter(|e| e.pin).collect();
     pinned.sort_by(|a, b| b.salience.cmp(&a.salience).then_with(|| a.id.cmp(&b.id)));
     pinned.truncate(MAX_PINNED);
 
-    let mut intentions: Vec<&MemoryEntry> = non_core
+    let mut intentions: Vec<(&MemoryEntry, f64)> = scored
         .iter()
         .copied()
-        .filter(|e| e.etype == EntryType::Intention && !e.pin)
+        .filter(|(e, _)| e.etype == EntryType::Intention && !e.pin)
         .collect();
-    intentions.sort_by(|a, b| {
-        let sa = bm25_map.get(&a.id).copied().unwrap_or(0.0);
-        let sb = bm25_map.get(&b.id).copied().unwrap_or(0.0);
-        sb.total_cmp(&sa)
+    intentions.sort_by(|(a, sa), (b, sb)| {
+        sb.total_cmp(sa)
             .then_with(|| b.salience.cmp(&a.salience))
             .then_with(|| a.id.cmp(&b.id))
     });
     intentions.truncate(MAX_INTENTIONS);
 
-    let mut relevant: Vec<(&MemoryEntry, f64)> = non_core
+    let mut relevant: Vec<(&MemoryEntry, f64)> = scored
         .iter()
         .copied()
-        .filter(|e| !e.pin && e.etype != EntryType::Intention)
-        .filter_map(|e| {
-            let s = bm25_map.get(&e.id).copied().unwrap_or(0.0);
+        .filter(|(e, _)| !e.pin && e.etype != EntryType::Intention)
+        .filter_map(|(e, s)| {
             if s > 0.0 {
                 let depth_mult = if e.depth == Depth::Surface {
                     1.20
@@ -668,12 +666,12 @@ fn inject_within_budget_impl<F: Fn(&str) -> usize>(
         ordered_candidates.push(p);
     }
     for (re, _) in &relevant {
-        if !ordered_candidates.iter().any(|x| x.id == re.id) {
+        if !ordered_candidates.iter().any(|x| std::ptr::eq(*x, *re)) {
             ordered_candidates.push(re);
         }
     }
-    for it in &intentions {
-        if !ordered_candidates.iter().any(|x| x.id == it.id) {
+    for (it, _) in &intentions {
+        if !ordered_candidates.iter().any(|x| std::ptr::eq(*x, *it)) {
             ordered_candidates.push(it);
         }
     }
@@ -1460,12 +1458,12 @@ pub fn ingest_raw_text_to_repo(
     Ok(report)
 }
 
-fn score_entries_bm25(entries: &[&MemoryEntry], query: &str) -> HashMap<String, f64> {
-    let mut scores = HashMap::new();
+/// The score of each of `entries`, by position: two entry files can carry the same `id`.
+fn score_entries_bm25(entries: &[&MemoryEntry], query: &str) -> Vec<f64> {
     let q_terms = content_stems(query);
     let q_phon = crate::reasoning::extract_phonetic_tokens(query);
     if entries.is_empty() || (q_terms.is_empty() && q_phon.is_empty()) {
-        return scores;
+        return vec![0.0; entries.len()];
     }
 
     let n_docs = entries.len() as f64;
@@ -1539,12 +1537,7 @@ fn score_entries_bm25(entries: &[&MemoryEntry], query: &str) -> HashMap<String, 
         }
     }
 
-    for (idx, e) in entries.iter().enumerate() {
-        if final_scores[idx] > 0.0 {
-            scores.insert(e.id.clone(), final_scores[idx]);
-        }
-    }
-    scores
+    final_scores
 }
 
 fn sentence_overlap_score(sent: &str, query: &str, q_terms: &[String]) -> f64 {
@@ -2398,6 +2391,36 @@ related: []
         assert!(base.join("index").join("subject-仕事/設計.md").is_file());
         assert!(base.join("index").join("subject-趣味/料理.md").is_file());
 
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn entries_sharing_an_id_keep_their_own_scores() {
+        let base = std::env::temp_dir().join(format!("babelea_dup_id_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("entries")).unwrap();
+        for (file, body) in [
+            ("a.md", "Pulsar magnetosphere synchrotron emission spectrum."),
+            ("b.md", "Quasar accretion disk relativistic jet luminosity."),
+        ] {
+            let md = format!(
+                "---\nid: dup-01\ntype: fact\nsubject: astro\nupdated: 2026-05-01\nsalience: 3\nstatus: active\n---\n\n{body}\n"
+            );
+            fs::write(base.join("entries").join(file), md).unwrap();
+        }
+        let loaded = load_memory_repo(&base).unwrap();
+        assert_eq!(loaded.len(), 2);
+        let inject = |entries: &[MemoryEntry], query: &str| {
+            inject_within_budget(entries, query, 256, Some("2026-05-02"), None).to_unlabeled_prose()
+        };
+        for entries in [loaded.clone(), loaded.iter().rev().cloned().collect()] {
+            let only_pulsar = inject(&entries, "pulsar magnetosphere synchrotron");
+            assert!(only_pulsar.contains("Pulsar") && !only_pulsar.contains("Quasar"), "{only_pulsar}");
+            let only_quasar = inject(&entries, "quasar luminosity");
+            assert!(only_quasar.contains("Quasar") && !only_quasar.contains("Pulsar"), "{only_quasar}");
+            let both = inject(&entries, "pulsar synchrotron quasar luminosity");
+            assert!(both.contains("Pulsar") && both.contains("Quasar"), "{both}");
+        }
         let _ = fs::remove_dir_all(&base);
     }
 
