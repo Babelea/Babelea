@@ -1509,15 +1509,38 @@ fn is_temporal_query(q: &str) -> bool {
 
 fn has_temporal_cue(text: &str) -> bool {
     let low = text.to_ascii_lowercase();
-    low.contains("202")
-        || low.contains("201")
+    let bytes = low.as_bytes();
+    // A year `2010`..`2029` counts as a number of its own, `2024`, or as the start of a compact
+    // date, `20241201`, not inside another number (`HTTP 201`, port `20200`, `20240 bytes`); `ago`
+    // counts as a word of its own, not inside one (`Chicago`).
+    let alone = |at: usize, len: usize, joins: fn(&u8) -> bool| {
+        (at == 0 || !joins(&bytes[at - 1])) && !bytes.get(at + len).is_some_and(joins)
+    };
+    let two_digits = |at: usize| {
+        bytes.get(at..at + 2).map_or(0, |d| (d[0] - b'0') * 10 + (d[1] - b'0'))
+    };
+    let year = |prefix: &str| {
+        low.match_indices(prefix).any(|(i, _)| {
+            let run = bytes[i..].iter().take_while(|b| b.is_ascii_digit()).count();
+            (i == 0 || !bytes[i - 1].is_ascii_digit())
+                && (run == 4
+                    || run == 8
+                        && (1..=12).contains(&two_digits(i + 4))
+                        && (1..=31).contains(&two_digits(i + 6)))
+        })
+    };
+    let ago = low
+        .match_indices("ago")
+        .any(|(i, _)| alone(i, 3, u8::is_ascii_alphabetic));
+    year("202")
+        || year("201")
         || low.contains("yesterday")
         || low.contains("last week")
         || low.contains("next week")
         || low.contains("last month")
         || low.contains("last year")
         || low.contains("weekend")
-        || low.contains("ago")
+        || ago
         || low.contains("recently")
         || low.contains("january")
         || low.contains("february")
@@ -4542,6 +4565,28 @@ mod tests {
         let tids: HashSet<&str> = pack.hits.iter().map(|h| h.turn_id.as_str()).collect();
         assert!(tids.contains("D1:1"), "expected painting turn, got {tids:?}");
         assert!(tids.contains("D2:1"), "expected puppy turn, got {tids:?}");
+    }
+
+    #[test]
+    fn temporal_cues_are_whole_years_and_words() {
+        for text in [
+            "HTTP 201 Created response returned.",
+            "Gateway listens on port 20200.",
+            "Payload size is 20240 bytes for ID 92015.",
+            "Order 20249999 shipped.",
+            "The Chicago office owns the router.",
+        ] {
+            assert!(!has_temporal_cue(text), "{text}");
+        }
+        for text in [
+            "Migrated cluster in 2024.",
+            "Release 2026-12-01 shipped.",
+            "FY2025 budget approved.",
+            "Snapshot 20241201 restored.",
+            "Rotated keys two days ago.",
+        ] {
+            assert!(has_temporal_cue(text), "{text}");
+        }
     }
 
     #[test]
