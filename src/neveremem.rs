@@ -2028,7 +2028,12 @@ fn extract_statement_topic_head(s: &str) -> String {
             .trim_start_matches("以前")
             .trim_start_matches("旧")
             .trim();
-        if stripped.chars().count() >= 2 && stripped.chars().count() <= 18 {
+        // A pronoun or demonstrative before `は` names nothing two statements could share.
+        let deictic = [
+            "自分", "私たち", "僕たち", "彼ら", "彼女", "あなた", "これ", "それ", "あれ", "ここ", "そこ",
+            "あそこ", "こちら", "そちら",
+        ];
+        if stripped.chars().count() >= 2 && stripped.chars().count() <= 18 && !deictic.contains(&stripped) {
             return stripped.to_string();
         }
     }
@@ -2046,7 +2051,8 @@ fn extract_statement_topic_head(s: &str) -> String {
                 .trim_start_matches("now ")
                 .trim_start_matches("the ")
                 .trim();
-            if head.len() >= 3 && head.len() <= 32 {
+            let deictic = ["this", "that", "these", "those", "there", "here", "they", "she", "you"];
+            if head.len() >= 3 && head.len() <= 32 && !deictic.contains(&head) {
                 return head.to_string();
             }
         }
@@ -2195,6 +2201,30 @@ mod tests {
         assert!(updated >= 1);
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_pronoun_is_not_a_topic_that_supersedes() {
+        for s in ["自分は毎朝6時に起きる。", "それは3番目の案です。", "There is 1 primary node.", "This is port 8080."] {
+            assert_eq!(extract_statement_topic_head(s), "", "{s}");
+        }
+        assert_eq!(extract_statement_topic_head("本番環境は東京リージョンで稼働している。"), "本番環境");
+        assert_eq!(extract_statement_topic_head("The database is Postgres 16."), "database");
+        let base = std::env::temp_dir().join(format!("babelea_pronoun_topic_{}", std::process::id()));
+        for (old, new) in [
+            ("自分は毎朝6時に起きる。", "自分は週3回ジムに通う。"),
+            ("There is 1 primary node.", "There is 3 replica nodes."),
+            ("This is port 8080.", "This is cluster 2."),
+        ] {
+            let _ = fs::remove_dir_all(&base);
+            let opts = IngestOptions::default();
+            ingest_raw_text_to_repo(&base, old, &opts).unwrap();
+            let report = ingest_raw_text_to_repo(&base, new, &opts).unwrap();
+            assert!(report.superseded_ids.is_empty(), "{old} / {new}");
+            let entries = load_memory_repo(&base).unwrap();
+            assert!(entries.iter().all(|e| e.depth == Depth::Surface), "{old} / {new}");
+        }
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
