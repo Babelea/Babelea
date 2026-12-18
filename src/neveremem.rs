@@ -2108,9 +2108,22 @@ fn shares_strong_keyword_bridge(
     old_kws: &[String],
     old_body: &str,
 ) -> bool {
+    // An ASCII keyword is a word, as `extract_ingest_keywords` reads words, with the same stem in
+    // any case: `cat` is not in `location`, while `API` is `api` and `server` is `servers`. Other
+    // keywords are found anywhere in the body.
+    let stem = |w: &str| crate::text_norm::light_stem(&w.to_ascii_lowercase());
+    let same_word = |a: &str, b: &str| a.eq_ignore_ascii_case(b) || (a.is_ascii() && stem(a) == stem(b));
+    let in_body = |kw: &str| {
+        if !kw.is_ascii() {
+            return old_body.contains(kw);
+        }
+        old_body
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+            .any(|w| !w.is_empty() && same_word(w, kw))
+    };
     let mut hits = 0usize;
     for kw in new_kws {
-        if old_kws.contains(kw) || old_body.contains(kw.as_str()) {
+        if old_kws.iter().any(|k| same_word(k, kw)) || in_body(kw) {
             if kw.chars().count() >= 3 {
                 return true;
             }
@@ -2420,6 +2433,20 @@ related: []
         assert_eq!(fs::read_to_string(genuine.join("index.json")).unwrap(), "[\n\n]\n");
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn keyword_bridge_matches_ascii_words_in_any_case() {
+        let kws = |ws: &[&str]| ws.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let body = "The office location moved to the capital district.";
+        assert!(!shares_strong_keyword_bridge(&kws(&["cat", "api"]), &[], body));
+        assert!(!shares_strong_keyword_bridge(&kws(&["port"]), &[], "Support filed a report."));
+        assert!(shares_strong_keyword_bridge(&kws(&["API"]), &[], "Gateway routes to the billing api service."));
+        assert!(shares_strong_keyword_bridge(&kws(&["API"]), &kws(&["api"]), ""));
+        assert!(shares_strong_keyword_bridge(&kws(&["office"]), &[], body));
+        assert!(shares_strong_keyword_bridge(&kws(&["server"]), &[], "Two servers were added."));
+        assert!(shares_strong_keyword_bridge(&kws(&["deploy"]), &[], "We deployed it on Friday."));
+        assert!(shares_strong_keyword_bridge(&kws(&["決済基盤"]), &[], "新しい決済基盤を導入した。"));
     }
 
     #[test]
