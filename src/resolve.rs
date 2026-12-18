@@ -341,10 +341,14 @@ fn match_relative_at(text: &str, pos: usize, base: Day) -> Option<(Day, usize)> 
 }
 
 /// True when the absolute date at `start..end` is part of a longer number: a serial
-/// (`03-2026-12-09`), a path (`2026/12/09/15`) or a version (`Release 2.9 Dec 2026`).
-/// Two joined dates are a range, and `N.` at the start of a line is a list marker.
+/// (`03-2026-12-09`), a path (`2026/12/09/15`) or a version (`Release 2.9 Dec 2026`,
+/// `version 1.2026年12月9日`). Two joined dates are a range, and `N.` at the start of a line is
+/// a list marker.
 fn is_number_fragment(text: &str, start: usize, end: usize, prev_end: Option<usize>) -> bool {
     let bytes = text.as_bytes();
+    if follows_decimal_point(text, start) {
+        return true;
+    }
     let matched = &bytes[start..end];
     let sep = matched.get(4).copied().filter(|b| matches!(b, b'-' | b'/'));
     let month_name_first_or_second = matched[0].is_ascii_alphabetic()
@@ -364,11 +368,18 @@ fn is_number_fragment(text: &str, start: usize, end: usize, prev_end: Option<usi
     if start < 2 || !digit_at(start - 2) {
         return false;
     }
-    if bytes[start - 1] == b'.' {
-        let line = &text[text[..start].rfind('\n').map_or(0, |i| i + 1)..start - 1];
-        return !line.trim_start().bytes().all(|b| b.is_ascii_digit());
-    }
     Some(bytes[start - 1]) == sep && prev_end != Some(start - 1)
+}
+
+/// Whether `text[..start]` ends with `N.` that is not a list marker at the start of a line, so
+/// that a date at `start` would begin with the fraction of a decimal number.
+fn follows_decimal_point(text: &str, start: usize) -> bool {
+    let bytes = text.as_bytes();
+    if start < 2 || bytes[start - 1] != b'.' || !bytes[start - 2].is_ascii_digit() {
+        return false;
+    }
+    let line = &text[text[..start].rfind('\n').map_or(0, |i| i + 1)..start - 1];
+    !line.trim_start().bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Find all date expressions in `text`, resolved against `base`.
@@ -539,6 +550,22 @@ mod tests {
         assert_eq!(resolve_date("2026, Jan 4294967305", 0), None);
         assert_eq!(resolve_date("Jan 4294967305, 2026", 0), None);
         assert!(find_dates("bad 2026-4294967297-4294967305 date", 0).is_empty());
+    }
+
+    #[test]
+    fn a_year_after_a_decimal_point_is_not_a_date_in_any_form() {
+        let base = days_from_civil(2026, 12, 9);
+        for text in [
+            "version 1.2026年12月9日",
+            "version 1.2026, Dec 9",
+            "version 1.2026/12/09",
+            "Release 2.9 Dec 2026",
+        ] {
+            assert!(find_dates(text, base).is_empty(), "{text}");
+        }
+        // `N.` at the start of a line is a list marker.
+        let listed = find_dates("1.2026年12月9日に公開", base);
+        assert_eq!(listed.iter().map(|m| m.day).collect::<Vec<_>>(), [base]);
     }
 
     #[test]
