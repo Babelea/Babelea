@@ -290,7 +290,7 @@ pub fn extract_phonetic_tokens(text: &str) -> Vec<PhoneticToken> {
             let mut char_cnt = 0usize;
             while end < text.len() {
                 let c = text[end..].chars().next().unwrap();
-                if is_katakana(c) {
+                if continues_katakana(c) {
                     end += c.len_utf8();
                     char_cnt += 1;
                 } else {
@@ -365,7 +365,7 @@ pub fn filter_phonetic_tokens_for_lexical_matches(
         if qt.is_katakana {
             let end = tail
                 .char_indices()
-                .take_while(|(_, c)| is_katakana(*c))
+                .take_while(|(_, c)| continues_katakana(*c))
                 .last()
                 .map(|(i, c)| i + c.len_utf8())
                 .unwrap_or(0);
@@ -557,9 +557,53 @@ pub fn phonetic_skeletons_match(a: &str, b: &str) -> bool {
     false
 }
 
+/// Whether `c` continues a katakana word: a katakana, or a combining voiced or semi-voiced sound
+/// mark (U+3099, U+309A) written after one.
+fn continues_katakana(c: char) -> bool {
+    is_katakana(c) || matches!(c, '\u{3099}' | '\u{309A}')
+}
+
+/// The fullwidth form of a halfwidth katakana (U+FF66..=U+FF9D); any other character unchanged.
+fn fullwidth_katakana(c: char) -> char {
+    const FULLWIDTH: [char; 56] = [
+        'ヲ', 'ァ', 'ィ', 'ゥ', 'ェ', 'ォ', 'ャ', 'ュ', 'ョ', 'ッ', 'ー', 'ア', 'イ', 'ウ', 'エ', 'オ',
+        'カ', 'キ', 'ク', 'ケ', 'コ', 'サ', 'シ', 'ス', 'セ', 'ソ', 'タ', 'チ', 'ツ', 'テ', 'ト', 'ナ',
+        'ニ', 'ヌ', 'ネ', 'ノ', 'ハ', 'ヒ', 'フ', 'ヘ', 'ホ', 'マ', 'ミ', 'ム', 'メ', 'モ', 'ヤ', 'ユ',
+        'ヨ', 'ラ', 'リ', 'ル', 'レ', 'ロ', 'ワ', 'ン',
+    ];
+    match c {
+        '\u{FF66}'..='\u{FF9D}' => FULLWIDTH[(c as u32 - 0xFF66) as usize],
+        _ => c,
+    }
+}
+
+/// The katakana `c` becomes with a voiced sound mark (゛), or with a semi-voiced one (゜) when
+/// `semi` is set; `c` unchanged when it takes none.
+fn voiced_katakana(c: char, semi: bool) -> char {
+    let step = match c {
+        'ハ' | 'ヒ' | 'フ' | 'ヘ' | 'ホ' => 1 + u32::from(semi),
+        'カ' | 'キ' | 'ク' | 'ケ' | 'コ' | 'サ' | 'シ' | 'ス' | 'セ' | 'ソ' | 'タ' | 'チ' | 'ツ'
+        | 'テ' | 'ト'
+            if !semi =>
+        {
+            1
+        }
+        'ウ' if !semi => return 'ヴ',
+        _ => return c,
+    };
+    char::from_u32(c as u32 + step).unwrap_or(c)
+}
+
 pub fn katakana_to_consonant_skeleton(word: &str) -> String {
     let mut raw = String::new();
-    for ch in word.chars() {
+    let mut chars = word.chars().map(fullwidth_katakana).peekable();
+    while let Some(mut ch) = chars.next() {
+        // A sound mark written as its own character, combining (U+3099, U+309A) or halfwidth
+        // (ﾞ, ﾟ), belongs to the kana before it.
+        if let Some(&mark @ ('\u{3099}' | '\u{309A}' | 'ﾞ' | 'ﾟ')) = chars.peek() {
+            chars.next();
+            ch = voiced_katakana(ch, matches!(mark, '\u{309A}' | 'ﾟ'));
+        }
         if matches!(
             ch,
             'ァ' | 'ィ' | 'ゥ' | 'ェ' | 'ォ' | 'ャ' | 'ュ' | 'ョ' | 'ッ' | 'ー' | '・'
@@ -3080,6 +3124,35 @@ mod tests {
                 "expected cross-script phonetic match for {ja} ({jp:?}) <-> {en} ({ep:?})"
             );
         }
+    }
+
+    #[test]
+    fn halfwidth_and_decomposed_katakana_read_like_fullwidth() {
+        let database = extract_phonetic_tokens("database");
+        for word in ["ﾃﾞｰﾀﾍﾞｰｽ", "テ\u{3099}ータヘ\u{3099}ース"] {
+            assert_eq!(katakana_to_consonant_skeleton(word), "dtbs", "{word}");
+            let tokens = extract_phonetic_tokens(word);
+            assert_eq!(count_cross_script_phonetic_hits(&tokens, &database), 1, "{word}");
+        }
+        for (word, fullwidth) in [
+            ("ﾌﾟﾛﾄｺﾙ", "プロトコル"),
+            ("フ\u{309A}ロトコル", "プロトコル"),
+            ("ﾌﾞﾗｳｻﾞ", "ブラウザ"),
+        ] {
+            assert_eq!(
+                katakana_to_consonant_skeleton(word),
+                katakana_to_consonant_skeleton(fullwidth),
+                "{word}"
+            );
+        }
+        assert!(fact_has_content_match(
+            "ﾃﾞｰﾀﾍﾞｰｽの設定は？",
+            "The production database listens on port 5432."
+        ));
+        assert!(fact_has_content_match(
+            "Which port does the database use?",
+            "本番テ\u{3099}ータヘ\u{3099}ースはポート5432で稼働する。"
+        ));
     }
 
     #[test]
