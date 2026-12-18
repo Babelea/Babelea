@@ -1344,7 +1344,10 @@ fn split_speaker(text: &str) -> (Option<String>, &str) {
         if let Some(end) = rest.find(']') {
             let prefix = rest[..end].trim();
             if is_valid_speaker_prefix(prefix) {
-                return (Some(prefix.to_lowercase()), rest[end + 1..].trim());
+                // `[Alice]: text` and `[アリス]：text` carry a label colon after the bracket.
+                let body = rest[end + 1..].trim_start();
+                let body = body.strip_prefix([':', '：']).unwrap_or(body);
+                return (Some(prefix.to_lowercase()), body.trim());
             }
         }
     }
@@ -4936,6 +4939,22 @@ mod tests {
         );
     }
 
+
+    #[test]
+    fn a_bracketed_speaker_label_drops_its_colon() {
+        assert_eq!(
+            split_speaker("[Alice]: Primary vault runs in Tokyo."),
+            (Some("alice".to_string()), "Primary vault runs in Tokyo.")
+        );
+        assert_eq!(
+            split_speaker("[アリス]：本番環境を確認しました。"),
+            (Some("アリス".to_string()), "本番環境を確認しました。")
+        );
+        assert_eq!(
+            split_speaker("[Alice] Primary vault runs in Tokyo."),
+            (Some("alice".to_string()), "Primary vault runs in Tokyo.")
+        );
+    }
 
     #[test]
     fn japanese_and_multiword_english_speakers_match_queries() {
