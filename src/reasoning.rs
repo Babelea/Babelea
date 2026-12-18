@@ -1705,6 +1705,12 @@ pub fn discover_multihop_chains(
 fn split_lhs_rhs(s: &str) -> (&str, &str) {
     let clean = s.trim();
     if contains_cjk_or_kana(clean) {
+        // A leading conjunction is not the subject, and the は or が inside it (`では、`,
+        // `ところが、`) is not a particle.
+        let clean = ["または、", "あるいは、", "しかしながら、", "ところが、", "だが、", "では、", "それでは、"]
+            .iter()
+            .find_map(|c| clean.strip_prefix(c))
+            .map_or(clean, str::trim_start);
         if let Some(idx) = clean.find('は') {
             return (clean[..idx].trim(), clean[idx + 'は'.len_utf8()..].trim());
         }
@@ -3055,6 +3061,31 @@ pub fn render_intrinsic_premise(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_leading_conjunction_is_not_the_subject() {
+        assert_eq!(
+            split_lhs_rhs("では、k8s-batch-east は東京リージョンにある。"),
+            ("k8s-batch-east", "東京リージョンにある。")
+        );
+        assert_eq!(
+            split_lhs_rhs("ところが、待機系が停止した。"),
+            ("待機系", "停止した。")
+        );
+        let slots = vec![
+            "バッチワーカーは k8s-batch-east で動いている。".to_string(),
+            "では、k8s-batch-east は東京リージョンにある。".to_string(),
+        ];
+        let chains = discover_multihop_chains(
+            "バッチワーカーはどのリージョンにありますか？",
+            &slots,
+            StyleRegister::PoliteJa,
+        );
+        assert!(
+            chains.first().is_some_and(|c| c.synthesized_text.contains("東京リージョン")),
+            "{chains:?}"
+        );
+    }
 
     #[test]
     fn zero_dict_phonetic_metaphone_bridge_matches_12_cross_script_pairs() {
