@@ -863,8 +863,7 @@ fn parse_heading_line(
         || trimmed.starts_with("SECTION ")
         || (trimmed.starts_with('第') && (trimmed.contains('条') || trimmed.contains('章'))))
         && trimmed.len() <= 96
-        && !trimmed.ends_with('.')
-        && !trimmed.ends_with('。');
+        && !trimmed.ends_with(['.', '。', '．', '!', '！', '?', '？']);
 
     if is_bracket_hdr || is_legal_article {
         return Some((abs_start, abs_end));
@@ -1058,6 +1057,15 @@ mod tests {
         assert_eq!(decoded, vec![rec]);
         assert_eq!(decode_scope_record_at(&encoded, 0), Some(rec));
         assert_eq!(decode_scope_record_at(&encoded, 1), None);
+    }
+
+    #[test]
+    fn a_numbered_line_ending_like_a_sentence_is_not_a_heading() {
+        let doc = "第1条 適用範囲\n第1条は旧版に適用しない．\n第2章を参照するか？\n第3条に違反してはならない！\n暗号化鍵を保護する。";
+        let start = doc.find("暗号化鍵").unwrap();
+        let rec = extract_span_scope(doc, (start, doc.len()), None);
+        let (hs, he) = rec.heading_span(start).unwrap();
+        assert_eq!(&doc[hs..he], "第1条 適用範囲");
     }
 
     #[test]
