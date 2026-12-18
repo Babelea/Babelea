@@ -1343,6 +1343,11 @@ fn split_speaker(text: &str) -> (Option<String>, &str) {
     if let Some(rest) = text.strip_prefix('[') {
         if let Some(end) = rest.find(']') {
             let prefix = rest[..end].trim();
+            // `[CURRENT]`, `[PAST]` and their dated forms are Babelea's own bi-temporal tags: they
+            // are not part of the statement and name no speaker.
+            if matches!(prefix.split(' ').next(), Some("CURRENT" | "PAST")) {
+                return (None, rest[end + 1..].trim());
+            }
             if is_valid_speaker_prefix(prefix) {
                 return (Some(prefix.to_lowercase()), rest[end + 1..].trim());
             }
@@ -5110,6 +5115,45 @@ mod tests {
         assert_eq!(legacy_lex[0].1.len(), BMEM_AUX_MAX_ALIAS_EXPANSIONS);
         assert_eq!(legacy_lex[1].0, "tail_alias");
         assert_eq!(legacy_lex[1].1, vec!["synced_ok".to_string()]);
+    }
+
+    #[test]
+    fn bi_temporal_tags_are_not_speakers() {
+        for (text, body) in [
+            ("[CURRENT] API cost is 8 dollars per month.", "API cost is 8 dollars per month."),
+            ("[PAST] API cost was 4 dollars per month.", "API cost was 4 dollars per month."),
+            ("[CURRENT 2026-12-14] 本番環境は東京リージョンで稼働している。", "本番環境は東京リージョンで稼働している。"),
+            ("[PAST 2026-10-01] 本番環境は大阪リージョンで稼働している。", "本番環境は大阪リージョンで稼働している。"),
+        ] {
+            assert_eq!(split_speaker(text), (None, body));
+        }
+        assert_eq!(
+            split_speaker("[Alice] deployed the patch."),
+            (Some("alice".to_string()), "deployed the patch.")
+        );
+        let tok = O200kTokenizer::new();
+        let mut idx = MemoryIndex::new();
+        idx.add_turn(&tok, "s1", "t_alice", 20_000, "Alice: The API cost review is done.");
+        idx.add_turn(&tok, "s1", "t_bob", 20_000, "Bob: The API budget was approved.");
+        idx.add_turn(&tok, "s2", "t_cur", 20_000, "[CURRENT] API cost is 8 dollars per month.");
+        idx.add_turn(&tok, "s2", "t_old", 20_000, "API cost is 4 dollars per month on the legacy plan.");
+        idx.add_turn(&tok, "s3", "t_past", 20_000, "[PAST] API cost was 2 dollars per month.");
+        let mut speakers: Vec<&String> = idx.speaker_stems.iter().collect();
+        speakers.sort();
+        assert_eq!(speakers, [&light_stem("alice"), &light_stem("bob")]);
+        let cfg = MemoryConfig::default();
+        let scores = |q: &str| {
+            let pack = idx.retrieve_and_pack_at(&tok, q, Some(20_000), &cfg);
+            pack.hits.iter().map(|h| (h.turn_id.clone(), h.score)).collect::<Vec<_>>()
+        };
+        let plain = scores("What is the API cost?");
+        for q in ["What is the current API cost?", "What was the past API cost?"] {
+            let tagged = scores(q);
+            assert_eq!(tagged.len(), plain.len(), "{q}");
+            for ((t1, s1), (t2, s2)) in tagged.iter().zip(&plain) {
+                assert!(t1 == t2 && (s1 - s2).abs() < 1e-9, "{q}: {tagged:?} {plain:?}");
+            }
+        }
     }
 
     #[test]
