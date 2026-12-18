@@ -228,6 +228,13 @@ fn bind_trigger_immediate_arg(
         }
     }
     if arg_end > arg_start && full_bsrc.is_char_boundary(arg_end) {
+        // An article or `be` is not the argument: bind the word after it as well.
+        let word = &full_bsrc[arg_start..arg_end];
+        if ["a", "an", "the", "be"].iter().any(|w| word.eq_ignore_ascii_case(w)) {
+            let (_, next_end) =
+                bind_trigger_immediate_arg(full_bsrc, (arg_start, arg_end), bound_end);
+            return (ts, next_end);
+        }
         (ts, arg_end)
     } else {
         (ts, te)
@@ -1155,6 +1162,19 @@ mod tests {
         assert_eq!(rendered, "Alpha guard, beta core … omega value.");
         for seg in rendered.split(DISCONTIGUOUS_JOINER) {
             assert!(src.contains(seg), "non-verbatim segment: {seg:?}");
+        }
+    }
+
+    #[test]
+    fn a_trigger_binds_past_an_article_or_be() {
+        for (s, trigger, bound) in [
+            ("Interlock must not be bypassed during purge", "not", "not be bypassed"),
+            ("Rotate keys prior to the 2027-03-01 freeze", "prior to", "prior to the 2027-03-01"),
+            ("Never open a valve under load", "Never", "Never open"),
+        ] {
+            let at = s.find(trigger).unwrap();
+            let (start, end) = bind_trigger_immediate_arg(s, (at, at + trigger.len()), s.len());
+            assert_eq!(&s[start..end], bound);
         }
     }
 
