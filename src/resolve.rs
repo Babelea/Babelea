@@ -105,10 +105,19 @@ pub fn month_abbr(m: u32) -> &'static str {
 }
 
 pub(crate) fn month_from_name(s: &str) -> Option<u32> {
+    // Any letter case (`DEC`, `dec`), and `Sept` besides `Sep`.
+    if s.eq_ignore_ascii_case("Sept") {
+        return Some(9);
+    }
     MONTHS
         .iter()
-        .position(|(abbr, full)| *abbr == s || *full == s)
+        .position(|(abbr, full)| abbr.eq_ignore_ascii_case(s) || full.eq_ignore_ascii_case(s))
         .map(|i| i as u32 + 1)
+}
+
+/// 1 when the month word `rest[..end]` is an abbreviation followed by its dot (`Dec.`, `Sept.`).
+fn abbreviation_dot(rest: &str, end: usize) -> usize {
+    usize::from(end <= 4 && rest[end..].starts_with('.'))
 }
 
 /// A date expression found in text: byte span and resolved day.
@@ -220,7 +229,7 @@ fn match_absolute_at(text: &str, pos: usize) -> Option<(Day, usize)> {
         if word_end > 0 {
             if let Some(month) = month_from_name(&rest[..word_end]) {
                 // "Mon D[,] YYYY"
-                let mut p = pos + word_end;
+                let mut p = pos + word_end + abbreviation_dot(rest, word_end);
                 if bytes.get(p) == Some(&b' ') {
                     p += 1;
                     if let Some((day, p2)) = parse_uint(text, p) {
@@ -251,7 +260,7 @@ fn match_absolute_at(text: &str, pos: usize) -> Option<(Day, usize)> {
                     .unwrap_or(rest2.len());
                 if wend > 0 {
                     if let Some(month) = month_from_name(&rest2[..wend]) {
-                        let mut p2 = p1 + 1 + wend;
+                        let mut p2 = p1 + 1 + wend + abbreviation_dot(rest2, wend);
                         if starts_with_at(text, p2, ",") {
                             p2 += 1;
                         }
@@ -468,6 +477,26 @@ mod tests {
         ] {
             assert_eq!(resolve_date(s, 0), Some(want), "format {s}");
         }
+    }
+
+    #[test]
+    fn month_names_in_any_case_with_an_abbreviation_dot_or_sept() {
+        let dec9 = days_from_civil(2026, 12, 9);
+        for text in [
+            "DEC 9, 2026",
+            "dec 9, 2026",
+            "DECEMBER 9, 2026",
+            "Dec. 9, 2026",
+            "9 dec. 2026",
+            "9 DEC 2026",
+        ] {
+            assert_eq!(resolve_date(text, 0), Some(dec9), "{text}");
+        }
+        let sep9 = days_from_civil(2026, 9, 9);
+        for text in ["Sept 9, 2026", "Sept. 9, 2026", "9 SEPT 2026", "9 sept. 2026"] {
+            assert_eq!(resolve_date(text, 0), Some(sep9), "{text}");
+        }
+        assert_eq!(resolve_date("December. 9, 2026", 0), None);
     }
 
     #[test]
