@@ -1323,6 +1323,9 @@ pub fn ingest_raw_text_to_repo(
     raw_text: &str,
     opts: &IngestOptions,
 ) -> Result<IngestReport, String> {
+    if parse_iso_day(&opts.today_iso).is_none() {
+        return Err(format!("invalid ISO date '{}' (expected YYYY-MM-DD)", opts.today_iso));
+    }
     let root_dir = repo_root_dir(repo_dir);
     let _lock = NeverememLockGuard::acquire(root_dir)?;
     let entries_dir = root_dir.join("entries");
@@ -2366,6 +2369,20 @@ related: []
         assert_eq!(fm, "");
         assert!(body.starts_with("Body before hr"));
         assert!(!is_neveremem_entry_markdown(empty_fm));
+    }
+
+    #[test]
+    fn ingest_rejects_a_today_that_is_not_a_date() {
+        let base = std::env::temp_dir().join(format!("babelea_bad_today_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        for today in ["not-an-iso-date", "2026-13-01", ""] {
+            let opts = IngestOptions { today_iso: today.to_string(), ..IngestOptions::default() };
+            assert!(ingest_raw_text_to_repo(&base, "Valid statement text here.", &opts).is_err(), "{today}");
+        }
+        assert!(load_memory_repo(&base).unwrap_or_default().is_empty());
+        let report = ingest_raw_text_to_repo(&base, "Valid statement text here.", &IngestOptions::default()).unwrap();
+        assert_eq!(report.created_ids.len(), 1);
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
