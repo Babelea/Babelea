@@ -410,7 +410,7 @@ fn find_all_ascii_phrases_ci(
     let last_start = haystack_lower.len() - phrase.len();
     let mut i = 0usize;
     while i <= last_start {
-        if &haystack_lower[i..i + phrase.len()] == phrase {
+        if haystack_lower[i] == phrase[0] && &haystack_lower[i..i + phrase.len()] == phrase {
             let left_ok = i == 0 || !is_ascii_word_byte(haystack_lower[i - 1]);
             let end = i + phrase.len();
             let right_ok =
@@ -499,12 +499,15 @@ pub(crate) fn scan_guard_triggers(stmt: &str) -> (u16, Vec<(usize, usize, u16)>)
         }
     }
 
-    // 2. Multilingual CJK / European UTF-8 marker scan.
-    for &(pat, bit) in CJK_EU_SUBSTR_MARKERS {
-        for (pos, _) in stmt.match_indices(pat) {
-            let end = pos + pat.len();
-            flags |= bit;
-            hits.push((pos, end, bit));
+    // 2. Multilingual CJK / European UTF-8 marker scan. Every marker has a non-ASCII
+    // character, so ASCII text cannot contain one.
+    if !stmt.is_ascii() {
+        for &(pat, bit) in CJK_EU_SUBSTR_MARKERS {
+            for (pos, _) in stmt.match_indices(pat) {
+                let end = pos + pat.len();
+                flags |= bit;
+                hits.push((pos, end, bit));
+            }
         }
     }
 
@@ -1040,6 +1043,13 @@ pub fn extract_span_scopes_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_multilingual_marker_has_a_non_ascii_character() {
+        for &(pat, _) in CJK_EU_SUBSTR_MARKERS {
+            assert!(!pat.is_ascii(), "{pat}");
+        }
+    }
 
     #[test]
     fn span_scope_record_is_16_bytes_and_roundtrips_le() {
