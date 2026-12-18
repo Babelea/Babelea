@@ -2284,7 +2284,11 @@ pub fn synthesize_symbolic_candidates(
             .iter()
             .any(|s| (asks_kai && s.contains("回")) || (asks_ken && s.contains("件")));
         if !already_explicit {
-            let cnt = slot_texts.len();
+            // The same statement retrieved twice is one event.
+            let mut distinct: Vec<&str> = slot_texts.iter().map(|s| s.trim()).collect();
+            distinct.sort_unstable();
+            distinct.dedup();
+            let cnt = distinct.len();
             let anchors = vec![cnt.to_string()];
             if matches!(style, StyleRegister::English) {
                 out.push((format!("It occurred {cnt} times."), anchors));
@@ -3477,6 +3481,17 @@ mod tests {
         let p_ok = render_intrinsic_premise(q_ok, &tagged, &conf_ok, &r_ok);
         assert_eq!(p_ok.mode, EpistemicMode::Intrinsic);
         assert_eq!(p_ok.premise_text, "本番環境は東京リージョンで稼働している。");
+    }
+
+    #[test]
+    fn a_repeated_statement_is_counted_once() {
+        let slots = vec![
+            "2026-04-01に障害が発生した。".to_string(),
+            " 2026-04-01に障害が発生した。 ".to_string(),
+            "2026-05-10に障害が発生した。".to_string(),
+        ];
+        let res = reason_over_pack("障害は何件ありましたか？", &slots);
+        assert_eq!(res.best_synthesis.as_deref(), Some("2件あります。"));
     }
 
     #[test]
