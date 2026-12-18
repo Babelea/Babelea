@@ -460,13 +460,13 @@ pub fn rank_dense_ids_bwt_mem(
         let mut matched_mems = 0usize;
         let mut matched_chars = 0usize;
 
-        for (s, e, char_len, surprisal) in intervals {
-            let _ = s;
+        for (s, e, _, surprisal) in intervals {
             if e > max_end {
+                // Count only the query characters that an earlier, overlapping match left out.
+                matched_chars += query[s.max(max_end)..e].chars().count();
                 max_end = e;
                 total_score += surprisal;
                 matched_mems += 1;
-                matched_chars += char_len;
             }
         }
         if matched_mems > 0 && total_score > 0.0 {
@@ -606,6 +606,20 @@ mod tests {
             let expected = brute_force_mems(corpus, q);
             assert_eq!(got, expected, "MEM mismatch on query {q:?}");
         }
+    }
+
+    #[test]
+    fn overlapping_matches_count_each_query_character_once() {
+        let f0 = "Token ABCD paired with CDEF here.";
+        let f1 = "Unrelated padding text.";
+        let src = format!("{f0}\n{f1}");
+        let spans = [(0, f0.len()), (f0.len() + 1, src.len())];
+        let bfmi = BfmiIndex::from_bytes(BfmiIndex::compile_to_bytes(&src, &spans)).unwrap();
+        let hits = rank_dense_ids_bwt_mem(&bfmi, "ABCDEF", &BwtMemConfig::default(), 4);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].dense_id, 0);
+        assert_eq!(hits[0].matched_mems, 2);
+        assert_eq!(hits[0].matched_chars, 6);
     }
 
     #[test]
