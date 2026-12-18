@@ -84,7 +84,8 @@ impl Atomizer for SentenceAtomizer {
                     continue;
                 }
             }
-            if c == '\n' {
+            // `\r\n`, `\n` and a lone `\r` (classic Mac OS) all end a line.
+            if c == '\n' || c == '\r' {
                 if let Some(s) = sentence_start.take() {
                     Self::push_fact(&mut out, source, s, b);
                 }
@@ -142,6 +143,17 @@ mod tests {
         assert_eq!(stmts, ["田中さんは行った。", "次は京都だ．", "本当か？"]);
         for f in &facts {
             assert_eq!(&ja[f.source_span.0..f.source_span.1], f.statement);
+        }
+    }
+
+    #[test]
+    fn a_lone_carriage_return_ends_a_line() {
+        let src = "First line\rSecond line.\r\nThird line";
+        let facts = SentenceAtomizer.atomize(src);
+        let stmts: Vec<&str> = facts.iter().map(|f| f.statement.as_str()).collect();
+        assert_eq!(stmts, ["First line", "Second line.", "Third line"]);
+        for f in &facts {
+            assert_eq!(&src[f.source_span.0..f.source_span.1], f.statement);
         }
     }
 
