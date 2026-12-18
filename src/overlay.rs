@@ -1197,6 +1197,22 @@ fn has_nonassertive_ja_ending(text: &str) -> bool {
 /// Whether the statement with these content stems, in text order, is about `subject`: the subject
 /// comes before the first predicate word shared with the incoming fact. `Lyon is located in Rhone`
 /// mentions `rhone` only as the object.
+/// The first word of `text`, when `content_stems` gives it as its parts and the whole name: the
+/// stem of the whole name and all the word's stems. `ShardNode8` gives `shardnode8` and `shard`,
+/// `node8`, `shardnode8`; `node-8` gives `node8` and `node8`, `node`, `8`. A word split by `.` or
+/// `_`, such as `api.example.com`, has no whole-name stem and gives nothing.
+fn split_name(text: &str) -> Option<(String, Vec<String>)> {
+    let word = text.split_whitespace().find(|w| !content_stems(w).is_empty())?;
+    let stems = content_stems(word);
+    let joined: String = word
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let whole = crate::text_norm::light_stem(&joined);
+    (word.is_ascii() && stems.len() > 1 && stems.contains(&whole)).then_some((whole, stems))
+}
+
 fn is_about_subject(stems: &[String], subject: &str, shared_predicate: &HashSet<String>) -> bool {
     let names_subject =
         |stem: &String| stem == subject || (!subject.is_ascii() && stem.contains(subject));
@@ -2266,8 +2282,9 @@ impl OverlayEngine {
         let day = today_day();
         let ordered_stems = content_stems(text);
         let new_stems: HashSet<String> = ordered_stems.iter().cloned().collect();
+        let name = split_name(text);
         let mut subject_anchors: Vec<String> = Vec::new();
-        if let Some(first_stem) = ordered_stems.first() {
+        if let Some(first_stem) = name.as_ref().map(|(whole, _)| whole).or(ordered_stems.first()) {
             subject_anchors.push(first_stem.clone());
         }
         for e in extract_entities(text, tokenizer) {
@@ -2279,7 +2296,8 @@ impl OverlayEngine {
 
         let mut superseded = Vec::new();
         if let Some(primary_ent) = subject_anchors.first() {
-            let ent_stems: HashSet<String> = content_stems(primary_ent).into_iter().collect();
+            let mut ent_stems: HashSet<String> = content_stems(primary_ent).into_iter().collect();
+            ent_stems.extend(name.iter().flat_map(|(_, stems)| stems.iter().cloned()));
             let pred_stems: HashSet<String> = new_stems.difference(&ent_stems).cloned().collect();
             let q_toks = tokenizer.encode_text(text);
             let mut cand_locs: Vec<(usize, u32, FactId)> = {
@@ -2464,8 +2482,9 @@ impl OverlayEngine {
         let incoming_slot = BibaConflictTracker::slot_key_for_statement(&effective_text);
         let ordered_stems = content_stems(&effective_text);
         let new_stems: HashSet<String> = ordered_stems.iter().cloned().collect();
+        let name = split_name(&effective_text);
         let mut subject_anchors: Vec<String> = Vec::new();
-        if let Some(first_stem) = ordered_stems.first() {
+        if let Some(first_stem) = name.as_ref().map(|(whole, _)| whole).or(ordered_stems.first()) {
             subject_anchors.push(first_stem.clone());
         }
         for e in extract_entities(&effective_text, tokenizer) {
@@ -2493,7 +2512,8 @@ impl OverlayEngine {
                 }
             }
             if let Some(primary_ent) = subject_anchors.first() {
-                let ent_stems: HashSet<String> = content_stems(primary_ent).into_iter().collect();
+                let mut ent_stems: HashSet<String> = content_stems(primary_ent).into_iter().collect();
+                ent_stems.extend(name.iter().flat_map(|(_, stems)| stems.iter().cloned()));
                 let pred_stems: HashSet<String> = new_stems.difference(&ent_stems).cloned().collect();
                 let ex_stems = content_stems(existing_text);
                 if is_about_subject(&ex_stems, primary_ent, &pred_stems) {
@@ -8289,6 +8309,55 @@ mod tests {
                         usize::from(replaced),
                         "{old} / {new} (delta {in_delta}, biba {biba})"
                     );
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn auto_supersede_takes_a_compound_name_as_one_subject() {
+        let root = std::env::temp_dir().join(format!("babelea_compound_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let tok = O200kTokenizer::new();
+        let mut case = 0;
+        // (kept, replaced or None, incoming)
+        for (kept, replaced, new) in [
+            ("ShardNode3 operates on port 9003.", Some("ShardNode4 operates on port 9004."), "ShardNode4 operates on port 9104."),
+            ("node-3 operates on port 9003.", Some("node-4 operates on port 9004."), "node-4 operates on port 9104."),
+            ("www.example.com points to 10.0.0.2.", None, "api.example.com points to 10.0.0.1."),
+            ("api_port listens on 8080.", None, "db_port listens on 5432."),
+        ] {
+            let olds: Vec<&str> = std::iter::once(kept).chain(replaced).collect();
+            for in_delta in [false, true] {
+                for biba in [false, true] {
+                    case += 1;
+                    let dir = root.join(case.to_string());
+                    std::fs::create_dir_all(&dir).unwrap();
+                    let first: &[&str] = if in_delta { &["Unrelated filler statement."] } else { &olds };
+                    let base = make_temp_bpack(&dir, first);
+                    let mut eng = OverlayEngine::open(&base, None).unwrap();
+                    if in_delta {
+                        for old in &olds {
+                            eng.upsert_fact(&tok, old, "p", None, vec![], None).unwrap();
+                        }
+                    }
+                    let superseded = if biba {
+                        let tier = TrustTier::L2Verified;
+                        eng.upsert_fact_with_biba_policy(&tok, new, "p", None, vec![], tier)
+                            .unwrap()
+                            .superseded_ids
+                    } else {
+                        eng.upsert_fact_auto_supersede(&tok, new, "p", None, vec![]).unwrap().1
+                    };
+                    let label = format!("{new} (delta {in_delta}, biba {biba})");
+                    assert_eq!(superseded.len(), usize::from(replaced.is_some()), "{label}");
+                    let live = |text: &str| {
+                        let (hits, _) = eng.search(&tok, text, &[], None, 5);
+                        hits.iter().any(|h| eng.hit_text(&tok, h).contains(text.trim_end_matches('.')))
+                    };
+                    assert!(live(kept), "{label}");
+                    assert!(replaced.is_none_or(|r| !live(r)), "{label}");
                 }
             }
         }
