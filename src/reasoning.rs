@@ -2943,12 +2943,14 @@ pub fn clean_premise_sentence(raw: &str) -> String {
     if s.is_empty() {
         return s;
     }
-    let ends_punct = s.ends_with('。')
-        || s.ends_with('.')
-        || s.ends_with('！')
-        || s.ends_with('!')
-        || s.ends_with('？')
-        || s.ends_with('?');
+    // The sentence can end inside a closing bracket or quote: `(See RFC 9110.)`, `「完了。」`.
+    let core = s.trim_end_matches([')', '）', ']', '］', '"', '”', '\'', '’', '」', '』']);
+    let ends_punct = core.ends_with('。')
+        || core.ends_with('.')
+        || core.ends_with('！')
+        || core.ends_with('!')
+        || core.ends_with('？')
+        || core.ends_with('?');
     if !ends_punct {
         if contains_cjk_or_kana(&s) {
             s.push('。');
@@ -3463,6 +3465,14 @@ mod tests {
         let other = make_seq(11.0, -4.0, 50, 1.4);
         let scores = compute_whitened_span_maxsim(&q, &[wrong, right, other]);
         assert!(scores[1] > scores[0] && scores[1] > scores[2]);
+    }
+
+    #[test]
+    fn a_premise_ending_inside_a_bracket_gets_no_extra_period() {
+        assert_eq!(clean_premise_sentence("(See RFC 9110.)"), "(See RFC 9110.)");
+        assert_eq!(clean_premise_sentence("He said \"yes.\""), "He said \"yes.\"");
+        assert_eq!(clean_premise_sentence("「設定を完了した。」"), "「設定を完了した。」");
+        assert_eq!(clean_premise_sentence("Done (v2)"), "Done (v2).");
     }
 
     #[test]
