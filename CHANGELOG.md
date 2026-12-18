@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **SpanMDL span retrieval (`src/spanmdl.rs`)**: `spanmdl::SpanIndex` retrieves verbatim spans from raw text without chunking, word segmentation, or embeddings. It ranks character-level copies by description-length gain, packs spans under an exact `Tokenizer` budget, follows dialogue turns and calendar dates, and returns an empty pack when the corpus does not explain the query. Library API only.
+
 ### Changed
 - Web ingestion reuses page fingerprints, and MCP session turns share search results across the regular and KV delta responses.
 - `babelea sync` reuses source bytes and batches file updates. Pack compilation releases intermediate buffers earlier to reduce peak memory.
