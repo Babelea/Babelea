@@ -2102,8 +2102,18 @@ pub fn is_symbolic_calc_query(query: &str) -> bool {
         || ql.contains("latest")
         || ql.contains("earliest")
         || ql.contains("how many days")
-        || ql.contains("total ")
+        || asks_total(&ql)
         || ql.contains("how many times")
+}
+
+/// Whether a lowercased query asks for a total: `total` not continued by an ASCII letter, digit or
+/// `_` (`total cost`, `the total?`, a query ending in `total`; not `totally` or `total_count`).
+fn asks_total(ql: &str) -> bool {
+    ql.match_indices("total").any(|(i, _)| {
+        !ql.as_bytes()
+            .get(i + 5)
+            .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+    })
 }
 
 /// Extracts an absolute date `(days_since_epoch, "YYYY-MM-DD")` from text, supporting both
@@ -2255,7 +2265,7 @@ pub fn synthesize_symbolic_candidates(
     }
 
     // C. Comma-aware unit-aligned Numeric Sum (`合計` / `総額` / `total`)
-    let asks_sum = query.contains("合計") || query.contains("総額") || ql.contains("total ");
+    let asks_sum = query.contains("合計") || query.contains("総額") || asks_total(&ql);
     if asks_sum && slot_texts.len() >= 2 {
         let mut seen_slots: HashSet<&str> = HashSet::new();
         let mut items: Vec<(f64, String)> = Vec::new();
@@ -3696,6 +3706,25 @@ mod tests {
             &pure_en,
             false
         ));
+    }
+
+    #[test]
+    fn total_before_punctuation_or_at_the_end_asks_for_a_sum() {
+        let slots = vec![
+            "Server fee was $120.".to_string(),
+            "Bandwidth fee was $25.".to_string(),
+        ];
+        for query in ["What is the total?", "Calculate the total.", "Give me the total"] {
+            assert!(is_symbolic_calc_query(query), "{query}");
+            assert_eq!(
+                reason_over_pack(query, &slots).best_synthesis.as_deref(),
+                Some("The total is 145 USD."),
+                "{query}"
+            );
+        }
+        for query in ["Is the cache totally warm?", "What is total_count?", "Show total2"] {
+            assert!(!is_symbolic_calc_query(query), "{query}");
+        }
     }
 
     #[test]
