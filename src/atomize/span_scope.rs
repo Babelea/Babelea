@@ -789,7 +789,12 @@ fn infer_subject_hash32(stmt: &str, subject_hint: Option<&str>) -> u32 {
             return fnv1a_hash32(trimmed.to_lowercase().as_bytes());
         }
     }
-    // Japanese topic/subject marker (`は` / `が`) extraction.
+    // Japanese topic/subject marker (`は` / `が`) extraction. A leading conjunction that contains
+    // one of them (`または、`, `しかしながら、`) comes before the subject.
+    let stmt = ["または、", "あるいは、", "しかしながら、", "ところが、", "だが、", "では、", "それでは、"]
+        .iter()
+        .find_map(|conj| stmt.trim_start().strip_prefix(conj))
+        .unwrap_or(stmt);
     for marker in ["は", "が"] {
         if let Some(pos) = stmt.find(marker) {
             let prefix = stmt[..pos].trim_matches(|c: char| {
@@ -1068,6 +1073,18 @@ mod tests {
         assert_eq!(rec.scope_flags & SCOPE_NEGATED, 0);
         let h_span = rec.heading_span(stmt_start).unwrap();
         assert_eq!(&doc[h_span.0..h_span.1], "Release Notes");
+    }
+
+    #[test]
+    fn the_subject_follows_a_leading_conjunction() {
+        for (stmt, subject) in [
+            ("または、キャッシュが無効化される。", "キャッシュ"),
+            ("しかしながら、暗号化鍵が失効する。", "暗号化鍵"),
+            ("キャッシュは手動でパージ可能である。", "キャッシュ"),
+        ] {
+            let rec = extract_span_scope(stmt, (0, stmt.len()), None);
+            assert_eq!(rec.subj_entity_hash32, fnv1a_hash32(subject.as_bytes()), "{stmt}");
+        }
     }
 
     #[test]
