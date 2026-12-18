@@ -2013,6 +2013,16 @@ fn extract_statement_topic_head(s: &str) -> String {
             clean = clean[..b_idx].trim();
         }
     }
+    // A leading time word with `は` (`昨日は本番環境は…`) sets when, not what the statement is about.
+    for time in [
+        "一昨日", "昨日", "今日", "明日", "今朝", "先週", "今週", "来週", "先月", "今月", "来月", "去年",
+        "昨年", "今年", "来年",
+    ] {
+        if let Some(rest) = clean.strip_prefix(time).and_then(|r| r.strip_prefix('は')) {
+            clean = rest.trim_start_matches(['、', '，', ',', ' ']);
+            break;
+        }
+    }
     if let Some(idx) = clean.find('は') {
         let before_wa = clean[..idx].trim();
         // `では` and `には` end in `は`; `本番環境では` is about `本番環境`.
@@ -2323,6 +2333,21 @@ related: []
             "valid Neveremem entry must preserve headings and list markers in disk body: {decayed_valid}"
         );
 
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_leading_time_word_is_not_the_topic() {
+        assert_eq!(extract_statement_topic_head("昨日は本番環境は東京リージョンへ移行した。"), "本番環境");
+        assert_eq!(extract_statement_topic_head("今日は、本番環境は東京リージョンで稼働している。"), "本番環境");
+        assert_eq!(extract_statement_topic_head("昨日は雨だった。"), "");
+        assert_eq!(extract_statement_topic_head("今日子は東京に住んでいる。"), "今日子");
+        let base = std::env::temp_dir().join(format!("babelea_time_topic_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let opts = IngestOptions::default();
+        let old = ingest_raw_text_to_repo(&base, "本番環境は大阪リージョンで稼働している。", &opts).unwrap();
+        let new = ingest_raw_text_to_repo(&base, "昨日は本番環境は東京リージョンへ移行した。", &opts).unwrap();
+        assert_eq!(new.superseded_ids, old.created_ids);
         let _ = fs::remove_dir_all(&base);
     }
 
