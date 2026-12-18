@@ -594,83 +594,117 @@ pub fn katakana_to_consonant_skeleton(word: &str) -> String {
 }
 
 pub fn english_to_consonant_skeleton(word: &str) -> String {
-    let orig = word.to_ascii_lowercase();
-    let mut w = orig.clone();
-    if w.ends_with("che") && w.len() >= 5 {
-        let trunc = w.len() - 3;
-        w.replace_range(trunc.., "se");
+    let mut w = word.to_ascii_lowercase().into_bytes();
+    let hard_gi_word = w.starts_with(b"login")
+        || w.starts_with(b"plugin")
+        || w == b"git"
+        || w.starts_with(b"github");
+    if w.ends_with(b"che") && w.len() >= 5 {
+        w.truncate(w.len() - 3);
+        w.extend_from_slice(b"se");
     }
     for (pat, rep) in [
-        ("tion", "sn"),
-        ("sion", "sn"),
-        ("tch", "C"),
-        ("ch", "C"),
-        ("sh", "s"),
-        ("th", "s"),
-        ("ck", "k"),
-        ("qu", "k"),
-        ("ph", "f"),
-        ("dg", "j"),
+        (&b"tion"[..], &b"sn"[..]),
+        (b"sion", b"sn"),
+        (b"tch", b"C"),
+        (b"ch", b"C"),
+        (b"sh", b"s"),
+        (b"th", b"s"),
+        (b"ck", b"k"),
+        (b"qu", b"k"),
+        (b"ph", b"f"),
+        (b"dg", b"j"),
     ] {
-        w = w.replace(pat, rep);
+        replace_in_place(&mut w, pat, rep);
     }
-    let bytes = w.as_bytes();
+    let bytes = w.as_slice();
     let n = bytes.len();
     let is_vowel = |b: u8| matches!(b, b'a' | b'e' | b'i' | b'o' | b'u' | b'y');
 
-    let mut raw = String::new();
+    let mut out = String::with_capacity(2 * n);
     for i in 0..n {
         let b = bytes[i];
         if is_vowel(b) {
             continue;
         }
         match b {
-            b'C' => raw.push('c'),
+            b'C' => push_collapsed(&mut out, 'c'),
             b'c' => {
                 let nxt = if i + 1 < n { bytes[i + 1] } else { 0 };
                 if matches!(nxt, b'e' | b'i' | b'y') {
-                    raw.push('s');
+                    push_collapsed(&mut out, 's');
                 } else {
-                    raw.push('k');
+                    push_collapsed(&mut out, 'k');
                 }
             }
             b'g' => {
                 let prev = if i > 0 { bytes[i - 1] } else { 0 };
                 let nxt = if i + 1 < n { bytes[i + 1] } else { 0 };
-                let hard_gi = nxt == b'i'
-                    && (orig.starts_with("login")
-                        || orig.starts_with("plugin")
-                        || orig == "git"
-                        || orig.starts_with("github"));
+                let hard_gi = nxt == b'i' && hard_gi_word;
                 if (prev == b'n' && (i + 1 == n || !is_vowel(nxt))) || hard_gi {
-                    raw.push('g');
+                    push_collapsed(&mut out, 'g');
                 } else if matches!(nxt, b'e' | b'i' | b'y') {
-                    raw.push('j');
+                    push_collapsed(&mut out, 'j');
                 } else {
-                    raw.push('g');
+                    push_collapsed(&mut out, 'g');
                 }
             }
-            b'l' => raw.push('r'),
-            b'v' => raw.push('b'),
-            b'z' => raw.push('s'),
-            b'x' => raw.push_str("ks"),
+            b'l' => push_collapsed(&mut out, 'r'),
+            b'v' => push_collapsed(&mut out, 'b'),
+            b'z' => push_collapsed(&mut out, 's'),
+            b'x' => {
+                push_collapsed(&mut out, 'k');
+                push_collapsed(&mut out, 's');
+            }
             b'r' => {
                 let prev_v = i > 0 && is_vowel(bytes[i - 1]);
                 let next_v = i + 1 < n && is_vowel(bytes[i + 1]);
                 if !(prev_v && !next_v) {
-                    raw.push('r');
+                    push_collapsed(&mut out, 'r');
                 }
             }
             b'w' | b'h' => {
                 if i + 1 < n && is_vowel(bytes[i + 1]) {
-                    raw.push(b as char);
+                    push_collapsed(&mut out, b as char);
                 }
             }
-            b'a'..=b'z' => raw.push(b as char),
+            b'a'..=b'z' => push_collapsed(&mut out, b as char),
             _ => {}
         }
     }
-    collapse_repeats(&raw)
+    out
+}
+
+/// Replaces each non-overlapping `pat` in `buf`, left to right as `str::replace` does, with
+/// `rep`, which is not longer than `pat`. Works in place.
+fn replace_in_place(buf: &mut Vec<u8>, pat: &[u8], rep: &[u8]) {
+    let Some(first) = buf
+        .windows(pat.len())
+        .position(|w| w[0] == pat[0] && w == pat)
+    else {
+        return;
+    };
+    let mut read = first;
+    let mut write = first;
+    while read < buf.len() {
+        if buf[read] == pat[0] && buf[read..].starts_with(pat) {
+            buf[write..write + rep.len()].copy_from_slice(rep);
+            write += rep.len();
+            read += pat.len();
+        } else {
+            buf[write] = buf[read];
+            write += 1;
+            read += 1;
+        }
+    }
+    buf.truncate(write);
+}
+
+/// Appends `ch` unless `out` already ends with it, as [`collapse_repeats`] would remove it.
+fn push_collapsed(out: &mut String, ch: char) {
+    if !out.ends_with(ch) {
+        out.push(ch);
+    }
 }
 
 fn collapse_repeats(s: &str) -> String {
@@ -3454,6 +3488,123 @@ mod tests {
             "EN_STOP word 'from' must not inflate cross_script_covered_query_stems: {covered:?}"
         );
         let _ = ev_phons;
+    }
+
+    fn english_to_consonant_skeleton_reference(word: &str) -> String {
+        let orig = word.to_ascii_lowercase();
+        let mut w = orig.clone();
+        if w.ends_with("che") && w.len() >= 5 {
+            let trunc = w.len() - 3;
+            w.replace_range(trunc.., "se");
+        }
+        for (pat, rep) in [
+            ("tion", "sn"),
+            ("sion", "sn"),
+            ("tch", "C"),
+            ("ch", "C"),
+            ("sh", "s"),
+            ("th", "s"),
+            ("ck", "k"),
+            ("qu", "k"),
+            ("ph", "f"),
+            ("dg", "j"),
+        ] {
+            w = w.replace(pat, rep);
+        }
+        let bytes = w.as_bytes();
+        let n = bytes.len();
+        let is_vowel = |b: u8| matches!(b, b'a' | b'e' | b'i' | b'o' | b'u' | b'y');
+
+        let mut raw = String::new();
+        for i in 0..n {
+            let b = bytes[i];
+            if is_vowel(b) {
+                continue;
+            }
+            match b {
+                b'C' => raw.push('c'),
+                b'c' => {
+                    let nxt = if i + 1 < n { bytes[i + 1] } else { 0 };
+                    if matches!(nxt, b'e' | b'i' | b'y') {
+                        raw.push('s');
+                    } else {
+                        raw.push('k');
+                    }
+                }
+                b'g' => {
+                    let prev = if i > 0 { bytes[i - 1] } else { 0 };
+                    let nxt = if i + 1 < n { bytes[i + 1] } else { 0 };
+                    let hard_gi = nxt == b'i'
+                        && (orig.starts_with("login")
+                            || orig.starts_with("plugin")
+                            || orig == "git"
+                            || orig.starts_with("github"));
+                    if (prev == b'n' && (i + 1 == n || !is_vowel(nxt))) || hard_gi {
+                        raw.push('g');
+                    } else if matches!(nxt, b'e' | b'i' | b'y') {
+                        raw.push('j');
+                    } else {
+                        raw.push('g');
+                    }
+                }
+                b'l' => raw.push('r'),
+                b'v' => raw.push('b'),
+                b'z' => raw.push('s'),
+                b'x' => raw.push_str("ks"),
+                b'r' => {
+                    let prev_v = i > 0 && is_vowel(bytes[i - 1]);
+                    let next_v = i + 1 < n && is_vowel(bytes[i + 1]);
+                    if !(prev_v && !next_v) {
+                        raw.push('r');
+                    }
+                }
+                b'w' | b'h' => {
+                    if i + 1 < n && is_vowel(bytes[i + 1]) {
+                        raw.push(b as char);
+                    }
+                }
+                b'a'..=b'z' => raw.push(b as char),
+                _ => {}
+            }
+        }
+        collapse_repeats(&raw)
+    }
+
+    #[test]
+    fn consonant_skeleton_matches_the_replace_chain() {
+        fn words(alphabet: &[&str], max_len: usize) -> Vec<String> {
+            let mut all = vec![String::new()];
+            let mut level = vec![String::new()];
+            for _ in 0..max_len {
+                level = level
+                    .iter()
+                    .flat_map(|w| alphabet.iter().map(move |c| format!("{w}{c}")))
+                    .collect();
+                all.extend(level.iter().cloned());
+            }
+            all
+        }
+        let letters: Vec<String> = (b'a'..=b'z').map(|b| (b as char).to_string()).collect();
+        let letters: Vec<&str> = letters.iter().map(String::as_str).collect();
+        let mut inputs = words(&letters, 3);
+        inputs.extend(words(&["t", "i", "o", "n", "s", "c", "h", "e", "g", "k"], 5));
+        inputs.extend(words(&["q", "u", "p", "h", "d", "g", "x", "r", "w", "Y", "é"], 4));
+        inputs.extend(
+            [
+                "login", "Logins", "plugin", "PLUGINS", "git", "Git", "github", "gitlab", "cache",
+                "Quiche", "match", "catch", "church", "judge", "station", "mission", "MACHE",
+                "naïve", "café", "日本",
+            ]
+            .map(String::from),
+        );
+        inputs.push(format!("{}che", "x".repeat(200)));
+        for w in &inputs {
+            assert_eq!(
+                english_to_consonant_skeleton(w),
+                english_to_consonant_skeleton_reference(w),
+                "{w}"
+            );
+        }
     }
 
     #[test]
