@@ -2326,8 +2326,11 @@ fn extract_primary_amount_and_unit(s: &str) -> Option<(f64, String)> {
                     {
                         matched = Some(if u == "万円" {
                             (val * 10_000.0, "円".to_string())
-                        } else if u.eq_ignore_ascii_case("usd") {
+                        } else if matches!(u, "USD" | "usd" | "dollars" | "dollar" | "ドル") {
+                            // `30.01 dollars` and `$19.99` are the same currency.
                             (val, "USD".to_string())
+                        } else if u == "yen" {
+                            (val, "円".to_string())
                         } else {
                             (val, u.to_string())
                         });
@@ -3314,6 +3317,24 @@ mod tests {
         assert!(
             r_u4.abstain && r_u4.abstain_reason == Some("missing_possessive_target_attribute"),
             "superseded clause must not leak into U4 gate: {r_u4:?}"
+        );
+    }
+
+    #[test]
+    fn dollars_and_yen_written_out_are_the_same_currency_as_their_symbols() {
+        let usd = vec![
+            "License costs $19.50 per seat.".to_string(),
+            "Support costs 30.50 dollars per seat.".to_string(),
+        ];
+        let res = reason_over_pack("What is the total license cost?", &usd);
+        assert_eq!(res.best_synthesis.as_deref(), Some("The total is 50 USD."));
+        assert_eq!(
+            extract_primary_amount_and_unit("料金は20ドルである。"),
+            Some((20.0, "USD".to_string()))
+        );
+        assert_eq!(
+            extract_primary_amount_and_unit("It costs 500 yen."),
+            Some((500.0, "円".to_string()))
         );
     }
 
