@@ -277,8 +277,12 @@ fn match_absolute_at(text: &str, pos: usize) -> Option<(Day, usize)> {
 /// Try to match a relative date expression at byte `pos` against `base`.
 /// Returns (day, end) on success.
 fn match_relative_at(text: &str, pos: usize, base: Day) -> Option<(Day, usize)> {
-    // Japanese fixed expressions, longest first so 一昨日 wins over 昨日.
-    const FIXED: [(&str, i64); 5] = [
+    // Japanese fixed expressions, longest first so 一昨日 wins over 昨日 and 明明後日 over 明後日.
+    const FIXED: [(&str, i64); 9] = [
+        ("明明後日", 3),
+        ("明々後日", 3),
+        ("一昨昨日", -3),
+        ("一昨々日", -3),
         ("一昨日", -2),
         ("明後日", 2),
         ("今日", 0),
@@ -290,14 +294,30 @@ fn match_relative_at(text: &str, pos: usize, base: Day) -> Option<(Day, usize)> 
             return Some((base + delta, pos + pat.len()));
         }
     }
+    // 先々週, 先々月 and 再来年 contain 先週, 先月 and 来年 but are one period further away.
+    for pat in ["先々週", "先先週"] {
+        if starts_with_at(text, pos, pat) {
+            return Some((base - 14, pos + pat.len()));
+        }
+    }
     if starts_with_at(text, pos, "先週") {
         return Some((base - 7, pos + "先週".len()));
+    }
+    for pat in ["先々月", "先先月"] {
+        if starts_with_at(text, pos, pat) {
+            return Some((shift_months(base, -2), pos + pat.len()));
+        }
     }
     if starts_with_at(text, pos, "先月") {
         return Some((shift_months(base, -1), pos + "先月".len()));
     }
     if starts_with_at(text, pos, "去年") {
         return Some((shift_years(base, -1), pos + "去年".len()));
+    }
+    for (pat, years) in [("再々来年", 3), ("再再来年", 3), ("再来年", 2)] {
+        if starts_with_at(text, pos, pat) {
+            return Some((shift_years(base, years), pos + pat.len()));
+        }
     }
     if starts_with_at(text, pos, "来年") {
         return Some((shift_years(base, 1), pos + "来年".len()));
@@ -496,6 +516,28 @@ mod tests {
         let yesterday = base - 1;
         assert_eq!(resolve_date("明日", yesterday), Some(base));
         assert_eq!(resolve_date("一昨日", base + 2), Some(base));
+    }
+
+    #[test]
+    fn longer_japanese_relative_words_are_read_whole() {
+        let base = days_from_civil(2026, 12, 9);
+        for (text, want) in [
+            ("明明後日", base + 3),
+            ("明々後日", base + 3),
+            ("一昨昨日", base - 3),
+            ("一昨々日", base - 3),
+            ("先々週", base - 14),
+            ("先先週", base - 14),
+            ("先々月", days_from_civil(2026, 10, 9)),
+            ("先先月", days_from_civil(2026, 10, 9)),
+            ("再来年", days_from_civil(2028, 12, 9)),
+            ("再々来年", days_from_civil(2029, 12, 9)),
+            ("再再来年", days_from_civil(2029, 12, 9)),
+        ] {
+            assert_eq!(resolve_date(text, base), Some(want), "{text}");
+            let found = find_dates(&format!("予定は{text}です"), base);
+            assert_eq!(found.iter().map(|m| m.day).collect::<Vec<_>>(), [want], "{text}");
+        }
     }
 
     #[test]
