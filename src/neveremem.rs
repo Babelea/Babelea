@@ -2015,6 +2015,8 @@ fn extract_statement_topic_head(s: &str) -> String {
     }
     if let Some(idx) = clean.find('は') {
         let before_wa = clean[..idx].trim();
+        // `では` and `には` end in `は`; `本番環境では` is about `本番環境`.
+        let before_wa = before_wa.strip_suffix(['で', 'に']).unwrap_or(before_wa);
         let clause = before_wa
             .rsplit(['、', '，', ','])
             .next()
@@ -2235,6 +2237,20 @@ mod tests {
         assert!(compressed.used_tokens <= 40);
         assert_eq!(compressed.items.len(), 2);
         assert!(!compressed.to_unlabeled_prose().contains("[CURRENT]"));
+    }
+
+    #[test]
+    fn the_topic_before_dewa_and_niwa_drops_the_particle() {
+        assert_eq!(extract_statement_topic_head("本番環境では大阪リージョンを使用する。"), "本番環境");
+        assert_eq!(extract_statement_topic_head("決済基盤にはポート9443を割り当てる。"), "決済基盤");
+        assert_eq!(extract_statement_topic_head("本番環境は東京リージョンで稼働している。"), "本番環境");
+        let base = std::env::temp_dir().join(format!("babelea_dewa_topic_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let opts = IngestOptions::default();
+        let old = ingest_raw_text_to_repo(&base, "本番環境では大阪リージョンで稼働している。", &opts).unwrap();
+        let new = ingest_raw_text_to_repo(&base, "本番環境は東京リージョンで稼働している。", &opts).unwrap();
+        assert_eq!(new.superseded_ids, old.created_ids);
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
