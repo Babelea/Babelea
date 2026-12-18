@@ -342,9 +342,11 @@ fn match_relative_at(text: &str, pos: usize, base: Day) -> Option<(Day, usize)> 
             }
         }
     }
-    // English fixed expressions, case-insensitive, word-bounded on BOTH sides.
+    // English fixed expressions, case-insensitive, word-bounded on BOTH sides. A digit or `_` next
+    // to the word makes it part of an identifier (`backup_today_2`, `2026today`).
     let bytes = text.as_bytes();
-    let leading_ok = pos == 0 || !bytes[pos - 1].is_ascii_alphabetic();
+    let joins_word = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
+    let leading_ok = pos == 0 || !joins_word(&bytes[pos - 1]);
     if leading_ok {
         let rem = &bytes[pos..];
         for (pat, delta) in [
@@ -354,10 +356,7 @@ fn match_relative_at(text: &str, pos: usize, base: Day) -> Option<(Day, usize)> 
         ] {
             if rem.len() >= pat.len() && rem[..pat.len()].eq_ignore_ascii_case(pat) {
                 let after = pos + pat.len();
-                let boundary_ok = bytes
-                    .get(after)
-                    .map(|b| !b.is_ascii_alphabetic())
-                    .unwrap_or(true);
+                let boundary_ok = bytes.get(after).map(|b| !joins_word(b)).unwrap_or(true);
                 if boundary_ok {
                     return Some((base + delta, after));
                 }
@@ -558,6 +557,19 @@ mod tests {
         assert_eq!(resolve_date("2026-02-30", 0), None);
         assert_eq!(resolve_date("2023-02-29", 0), None);
         assert_eq!(resolve_date("2024-02-29", 0), Some(days_from_civil(2024, 2, 29)));
+    }
+
+    #[test]
+    fn english_relative_words_inside_identifiers_are_not_dates() {
+        let base = days_from_civil(2026, 12, 9);
+        for text in ["backup_today_2", "2026today", "today2", "run_yesterday"] {
+            assert!(find_dates(text, base).is_empty(), "{text}");
+        }
+        let days: Vec<Day> = find_dates("Deploy today, roll back tomorrow.", base)
+            .iter()
+            .map(|m| m.day)
+            .collect();
+        assert_eq!(days, [base, base + 1]);
     }
 
     #[test]
