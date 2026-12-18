@@ -18,6 +18,17 @@ fn is_terminator(c: char) -> bool {
     matches!(c, '。' | '．' | '.' | '!' | '?' | '！' | '？')
 }
 
+/// Whether `rest` starts with a range operator (`..` or `..=`) between two operands, as in `0..10`
+/// or `0..=10`. `prev` is the character before it.
+fn range_operator(prev: Option<char>, rest: &str) -> bool {
+    let operand = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let Some(tail) = rest.strip_prefix("..") else {
+        return false;
+    };
+    let tail = tail.strip_prefix('=').unwrap_or(tail);
+    prev.is_some_and(operand) && tail.chars().next().is_some_and(operand)
+}
+
 /// Byte length of the dots at the start of `rest` that open a name, path or decimal (`.env`,
 /// `../lib`, `.5`) instead of ending a sentence. `prev` is the character before them.
 fn leading_dots(prev: Option<char>, rest: &str) -> Option<usize> {
@@ -92,6 +103,9 @@ impl Atomizer for SentenceAtomizer {
                     Self::push_fact(&mut out, source, s, b);
                 }
                 prev_char = Some(c);
+            } else if c == '.' && range_operator(prev_char, &source[b..]) {
+                chars.next();
+                prev_char = Some('.');
             } else if is_terminator(c) && !is_decimal_or_version_dot {
                 // Consume the run of terminators as one boundary.
                 let mut end = b + c.len_utf8();
@@ -165,6 +179,17 @@ mod tests {
         let facts = SentenceAtomizer.atomize(src);
         let stmts: Vec<&str> = facts.iter().map(|f| f.statement.as_str()).collect();
         assert_eq!(stmts, ["First!!", "Second。"]);
+    }
+
+    #[test]
+    fn a_range_operator_does_not_split() {
+        let src = "Scan 0..10 and 0..=10 over a..b. Stop.. Done.";
+        let facts = SentenceAtomizer.atomize(src);
+        let stmts: Vec<&str> = facts.iter().map(|f| f.statement.as_str()).collect();
+        assert_eq!(stmts, ["Scan 0..10 and 0..=10 over a..b.", "Stop..", "Done."]);
+        for f in &facts {
+            assert_eq!(&src[f.source_span.0..f.source_span.1], f.statement);
+        }
     }
 
     #[test]
