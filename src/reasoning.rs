@@ -2068,7 +2068,16 @@ pub fn extract_date_in_text(s: &str) -> Option<(i64, String)> {
     let bytes = s.as_bytes();
     if bytes.len() >= 10 {
         for i in 0..=bytes.len() - 10 {
-            if bytes[i..i + 4].iter().all(|b| b.is_ascii_digit())
+            // Not part of a longer identifier or number (`550e8400-2026-12-09-4466…`,
+            // `03-2026-12-09`, `2026-12-09-01`).
+            let joined_before =
+                i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'-');
+            let joined_after = bytes.get(i + 10).is_some_and(|b| b.is_ascii_digit())
+                || (bytes.get(i + 10) == Some(&b'-')
+                    && bytes.get(i + 11).is_some_and(|b| b.is_ascii_digit()));
+            if !joined_before
+                && !joined_after
+                && bytes[i..i + 4].iter().all(|b| b.is_ascii_digit())
                 && bytes[i + 4] == b'-'
                 && bytes[i + 5..i + 7].iter().all(|b| b.is_ascii_digit())
                 && bytes[i + 7] == b'-'
@@ -3411,6 +3420,26 @@ mod tests {
         let r_multi = reason_over_pack("博物館の入館料とアクセス方法を教えてください。", &multi);
         let synth = r_multi.best_synthesis.unwrap();
         assert!(synth.contains("8ドル") && synth.contains("徒歩5分") && !synth.contains("4ドル"));
+    }
+
+    #[test]
+    fn an_iso_date_inside_an_identifier_is_not_a_date() {
+        for text in [
+            "UUID 550e8400-2026-12-09-446655440000",
+            "serial 03-2026-12-09",
+            "serial 2026-12-09-01",
+        ] {
+            assert_eq!(extract_date_in_text(text), None, "{text}");
+        }
+        assert_eq!(
+            extract_date_in_text("ID 550e8400-2026-12-09-4466 は2026-10-01から実施された。")
+                .map(|(_, iso)| iso),
+            Some("2026-10-01".to_string())
+        );
+        assert_eq!(
+            extract_date_in_text("Deployed at 2026-12-09T10:30:00Z.").map(|(_, iso)| iso),
+            Some("2026-12-09".to_string())
+        );
     }
 
     #[test]
