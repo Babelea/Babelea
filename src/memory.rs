@@ -1354,10 +1354,15 @@ fn split_speaker(text: &str) -> (Option<String>, &str) {
                 let prefix = text[..byte_idx].trim();
                 let after = &text[byte_idx + ch.len_utf8()..];
                 let is_url = ch == ':' && after.starts_with("//");
+                // An ASCII colon followed by `:`, `/` or `\`, or by a digit after ASCII text, is
+                // inside a token: `std::io`, `fe80::1`, `C:\Users`, `D:/data`, `localhost:8080`.
+                let in_token = ch == ':'
+                    && (after.starts_with([':', '/', '\\'])
+                        || (prefix.is_ascii() && after.starts_with(|c: char| c.is_ascii_digit())));
                 let is_time_or_ratio = ch == ':'
                     && prefix.chars().last().is_some_and(|c| c.is_ascii_digit())
                     && after.chars().next().is_some_and(|c| c.is_ascii_digit());
-                if !is_url && !is_time_or_ratio && is_valid_speaker_prefix(prefix) {
+                if !is_url && !is_time_or_ratio && !in_token && is_valid_speaker_prefix(prefix) {
                     return (Some(prefix.to_lowercase()), after.trim());
                 }
             }
@@ -5010,6 +5015,36 @@ mod tests {
         assert_eq!(
             split_speaker("John Smith: Hello there"),
             (Some("john smith".to_string()), "Hello there")
+        );
+    }
+
+    #[test]
+    fn a_colon_inside_a_token_is_not_a_speaker_label() {
+        for text in [
+            "std::io::Error: connection reset",
+            "fe80::1 unreachable",
+            "C:\\Users\\alice\\config.toml",
+            "D:/data/bmem/shard.bmem",
+            "localhost:8080 connection timed out",
+            "redis:6379 promoted to primary",
+        ] {
+            assert_eq!(split_speaker(text), (None, text));
+        }
+        assert_eq!(
+            split_speaker("Alice: restarted redis:6379 at 10:30"),
+            (Some("alice".to_string()), "restarted redis:6379 at 10:30")
+        );
+        assert_eq!(
+            split_speaker("田中：10時に集合"),
+            (Some("田中".to_string()), "10時に集合")
+        );
+        assert_eq!(
+            split_speaker("田中:10時に集合"),
+            (Some("田中".to_string()), "10時に集合")
+        );
+        assert_eq!(
+            split_speaker("Alice: 3 PRs merged"),
+            (Some("alice".to_string()), "3 PRs merged")
         );
     }
 
