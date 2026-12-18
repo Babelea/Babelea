@@ -2309,6 +2309,7 @@ pub struct MappedMemoryPack {
     v2_stem_dir_offset: usize,
     v2_turn_offsets: Vec<usize>,
     v2_turn_stem_lens: Vec<f64>,
+    v2_turn_speaker_hashes: Vec<u32>,
 }
 
 impl MappedMemoryPack {
@@ -2502,12 +2503,14 @@ impl MappedMemoryPack {
             v2_stem_dir_offset: 0,
             v2_turn_offsets: Vec::new(),
             v2_turn_stem_lens: Vec::new(),
+            v2_turn_speaker_hashes: Vec::new(),
         })
     }
 
     fn from_backing_v2(backing: crate::bpack::Backing) -> std::io::Result<Self> {
         let mut v2_turn_offsets = Vec::new();
         let mut v2_turn_stem_lens = Vec::new();
+        let mut v2_turn_speaker_hashes = Vec::new();
         let (
             num_turns,
             num_stems,
@@ -2582,6 +2585,7 @@ impl MappedMemoryPack {
                 if let Some(ref sp) = speaker {
                     speaker_stems_set.insert(light_stem(sp));
                 }
+                v2_turn_speaker_hashes.push(speaker_hash32(speaker.as_deref().map(light_stem).as_deref()));
                 let dl = (content_stems(body).len() + 2).max(1) as f64;
                 v2_turn_stem_lens.push(dl);
                 total_dl += dl;
@@ -2683,6 +2687,7 @@ impl MappedMemoryPack {
             v2_stem_dir_offset: stem_dir_offset,
             v2_turn_offsets,
             v2_turn_stem_lens,
+            v2_turn_speaker_hashes,
         })
     }
 
@@ -3948,9 +3953,13 @@ pub fn retrieve_and_pack_multi_shard<T: Tokenizer>(
                 .and_then(|t| t.speaker_stem.as_ref())
                 .is_some_and(|ss| target_speakers.contains(ss))
         } else {
-            shards[tref.shard_ord as usize]
-                .turn_meta_v3(tref.turn_idx as usize)
-                .is_some_and(|m| m.speaker_hash32 != 0 && target_speaker_hashes.contains(&m.speaker_hash32))
+            // A v2 shard has no turn metadata; its speaker hashes are read when it is opened.
+            let sh = shards[tref.shard_ord as usize];
+            let ti = tref.turn_idx as usize;
+            sh.turn_meta_v3(ti)
+                .map(|m| m.speaker_hash32)
+                .or_else(|| sh.v2_turn_speaker_hashes.get(ti).copied())
+                .is_some_and(|h| h != 0 && target_speaker_hashes.contains(&h))
         }
     };
 
@@ -4990,6 +4999,33 @@ mod tests {
                 ("coffee".to_string(), vec!["espresso".to_string()]),
             ]
         );
+    }
+
+    #[test]
+    fn legacy_v2_shard_turns_get_the_speaker_boost() {
+        let tok = O200kTokenizer::new();
+        let turns = [
+            (19_800, "s1", "t_alice", "Alice: deployed aurora scheduler cluster"),
+            (19_800, "s2", "t_bob", "Bob: deployed aurora scheduler cluster"),
+        ];
+        let v2 = MappedMemoryPack::from_bytes(build_legacy_bmem_v2(&turns, &[])).unwrap();
+        assert_eq!(v2.version(), 2);
+        let mut live = MemoryIndex::new();
+        for (day, sid, tid, text) in turns {
+            live.add_turn(&tok, sid, tid, day, text);
+        }
+        let v3 = MappedMemoryPack::from_bytes(live.to_bytes_with_tokenizer(&tok)).unwrap();
+        let query = "What did Alice deploy for the aurora scheduler cluster?";
+        let cfg = MemoryConfig::default();
+        let score = |shard: &MappedMemoryPack, tid: &str| {
+            let (pack, _) =
+                retrieve_and_pack_multi_shard(&[shard], &MemoryIndex::new(), &tok, query, None, &cfg);
+            pack.hits.iter().find(|h| h.turn_id == tid).map(|h| h.score).unwrap()
+        };
+        let (v2_alice, v2_bob) = (score(&v2, "t_alice"), score(&v2, "t_bob"));
+        let (v3_alice, v3_bob) = (score(&v3, "t_alice"), score(&v3, "t_bob"));
+        assert!(v3_alice > v3_bob, "{v3_alice} {v3_bob}");
+        assert!(v2_alice > v2_bob, "{v2_alice} {v2_bob}");
     }
 
     #[test]
