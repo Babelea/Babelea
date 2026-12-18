@@ -1137,21 +1137,24 @@ mod tests {
         let path = dir.join("ja.bsrc");
         BsrcStore::write(&path, &doc).unwrap();
         let bsrc = BsrcStore::open(&path).unwrap();
-        // The text has no guard trigger, so the record's guard span is used; byte 1 is inside `日`.
+        // Without a text trigger, projection must validate both endpoints from the record.
         let scope = SpanScopeRecord {
             heading_rel_back_off: 0,
             subj_entity_hash32: 1,
             heading_span_len: 0,
             guard_rel_off: 1,
-            guard_byte_len: 12,
+            guard_byte_len: 8,
             scope_flags: crate::atomize::span_scope::SCOPE_NEGATED,
         };
         let tok = crate::tokenizer::NaiveTokenizer;
         let query = tok.encode_text("技術 仕様");
-        let projected =
-            project_discontiguous_verbatim(&bsrc, (0, doc.len()), &scope, &query, &tok, 8);
+        for guard_rel_off in [1, 0] {
+            let record = SpanScopeRecord { guard_rel_off, ..scope };
+            let projected =
+                project_discontiguous_verbatim(&bsrc, (0, doc.len()), &record, &query, &tok, 8);
+            assert_eq!(projected, None);
+        }
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(projected, None);
     }
 
     #[test]

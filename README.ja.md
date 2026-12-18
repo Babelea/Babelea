@@ -34,7 +34,8 @@ cargo install babelea   # CLI / MCPサーバー
 cargo add babelea       # Rustライブラリ
 ```
 
-Rust 1.85 以降。既定ビルドは外部クレート依存ゼロで、外部の `o200k_base.bvocab`（`$BABELEA_BVOCAB_PATH`）を配置するか `--features tiktoken` を有効にすると厳密な OpenAI `o200k_base` BPE ID で動作します（未配置時は内蔵のフォールバックコーデックを使用）。
+Rust 1.85 以降が必要です。既定のビルドは内蔵トークナイザーを使い、外部クレートに依存しません。OpenAI の `o200k_base` と同じトークン ID を使うには、`BABELEA_BVOCAB_PATH` に `o200k_base.bvocab` のパスを指定するか、`--features tiktoken` でオプションの `tiktoken-rs` を有効にします。
+
 未リリースの最新 `main` 反映は `cargo install --git https://github.com/Babelea/Babelea`
 
 ## Where this product?
@@ -62,7 +63,7 @@ babelea query-pack knowledge.bpack "What region is prod in?" --budget 256 --show
 
 ### MCPサーバーとして
 
-任意のMCPクライアントを同じファイルへ向ける。
+MCP クライアントに同じファイルを指定します。検索、記憶の管理、Web 検索、証明の検証などに使える [21 個のツール](docs/SPEC.md#7-mcp--json-rpc-20-server-babelea-serve) があります。
 
 ```json
 {
@@ -114,7 +115,7 @@ assert!(pack.total_tokens <= 500);
 
 ## 状態
 
-Babelea v0.4.0
+[v0.4.0](CHANGELOG.md#040---2026-12-17) は 2026 年 12 月 17 日にリリースされました。その後の `main` の変更は [Unreleased](CHANGELOG.md#unreleased) に掲載しています。
 
 ## ドキュメント
 

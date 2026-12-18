@@ -51,7 +51,7 @@ Babelea shifts fact atomization, calendar date resolution, entity typing, contra
 
 `MemoryIndex` (`src/memory.rs`) stores and indexes conversational turns using a 4-pass morphological stemmer, `CamelCase` splitter, CJK script-boundary bigrams, cross-script phonetic postings, lightweight common abbreviation normalization, BM25 + Per-Facet RRF, role-aware RM3 pseudo-relevance feedback, 1-hop/2-hop rare-stem expansion, and submodular saturation packing:
 - **`.bmem` v3 `mmap` Shards (`MappedMemoryPack`, with `.bmem` v2 read compatibility)**: Provides $O(1)$ header-and-directory FNV-1a verification on `mmap` open, fixed-width 48-byte `TurnMetaV3` random access, pre-encoded 3-byte `u24` BPE `TokenArena` excerpts (`0` candidate-turn BPE re-encodings at query time), 64-Kbit 2-hash stem-and-phonetic Shard Bloom pruning, and zero-re-stem K-way binary merge (`merge_bmem_shards`).
-- **Zero-WAL-Bloat LSM Integration (`OverlayEngine`)**: `flush_memory_shard`, `set_auto_flush_memory`, `flush_delta_shard`, `compact_to_path`, and `start_async_compaction` flush live `L0` turns into `L1`/`L2+` `.bmem` v3 `mmap` shards tracked by `.bmanifest` (`BMAN v2`), shrinking `.bwal` back to its 8-byte header after flush while querying shards sparsely via `retrieve_and_pack_multi_shard`.
+- **Zero-WAL-Bloat LSM Integration (`OverlayEngine`)**: `flush_memory_shard`, `set_auto_flush_memory`, `flush_delta_shard`, `compact_to_path`, and `start_async_compaction` flush live `L0` turns into `L1`/`L2+` `.bmem` v3 `mmap` shards tracked by `.bmanifest` (`BMAN v3`, with read compatibility for v1 and v2), shrinking `.bwal` back to its 8-byte header after flush while querying shards sparsely via `retrieve_and_pack_multi_shard`.
 
 Evaluated as evidence-turn / session recall (`examples/mem_retrieval_bench.rs`, external TSV datasets not bundled) under `o200k_base` at an exact **500-token budget** (`max_excerpt_tokens = 8`, `0` neural weights, `0` domain thesaurus inside `MemoryIndex`, while `src/reasoning/concept_csr.rs` provides an optional built-in synset table):
 
@@ -62,11 +62,13 @@ Evaluated as evidence-turn / session recall (`examples/mem_retrieval_bench.rs`, 
 
 ## 7. MCP / JSON-RPC 2.0 Server (`babelea serve`)
 
-`babelea serve` runs a zero-dependency newline-delimited JSON-RPC 2.0 / MCP (`protocolVersion: "2024-11-05"`) server on stdio. `babelea serve` provides 21 tools:
+`babelea serve` runs a zero-dependency newline-delimited JSON-RPC 2.0 / MCP (`protocolVersion: "2024-11-05"`) server on stdio. The `tools/list` response advertises 21 tools.
 - **Core & Memory (17 tools in `src/serve.rs`)**: `babelea_query`, `babelea_reason`, `babelea_repack`, `babelea_upsert`, `babelea_tombstone`, `babelea_compact`, `babelea_memory_append`, `babelea_memory_pack`, `babelea_hybrid_pack`, `babelea_neveremem_ingest`, `babelea_neveremem_inject`, `babelea_neveremem_decay`, `babelea_session_turn`, `babelea_preconscious`, `babelea_stigmergy`, `babelea_stats`, and `babelea_web_search`.
 - **Babelea Σ (4 tools in `src/serve/sigma_rpc.rs`)**: `babelea_issue_proof`, `babelea_verify_proof`, `babelea_sigma_capabilities`, and `babelea_sigma_bench`.
 
-Since `v0.1.1`, all 64-bit `fact_id` values in MCP tool responses (including `fact_id`, `fact_ids`, and `superseded_ids`) are serialized as decimal strings to avoid IEEE-754 53-bit precision loss in JavaScript/V8 clients, while request parameters accept either unsigned 64-bit JSON integers or decimal strings.
+64-bit fact IDs in MCP tool responses (including `fact_id`, `fact_ids`, `superseded_ids`, and web search `spans[].fact_id`) are serialized as decimal strings to avoid IEEE-754 53-bit precision loss in JavaScript/V8 clients, while request parameters accept either unsigned 64-bit JSON integers or decimal strings.
+
+When `kv_delta` is enabled, `babelea_session_turn` returns the same text in `content[0].text` and `structuredContent.pack_text`. Turn 1 delivers the frozen prefix within the token budget. Later turns deliver only the delta, which may be empty. The full prefix remains available in `structuredContent.kv_prefix_text`.
 
 ## 8. Babelea Σ & v0.4.0 Subsystems
 
