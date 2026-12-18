@@ -1192,6 +1192,28 @@ fn parse_relative_date_window(query: &str, qday: Day) -> Option<(i64, i64, bool)
         }
     }
 
+    // Words that contain `yesterday`, `昨日`, `先週`, `先月` or `昨年` but name an earlier day, week,
+    // month or year, with the windows of `<N> days ago`, `<N> weeks ago`, `<N> months ago` and
+    // `<N> years ago`.
+    let ago = |days: i64, slack: i64, exact: bool| {
+        let target = qd.saturating_sub(days);
+        Some((target.saturating_sub(slack), target.saturating_add(slack), exact))
+    };
+    if query.contains("一昨昨日") || query.contains("一昨々日") {
+        return ago(3, 2, true);
+    }
+    if low.contains("day before yesterday") || query.contains("一昨日") {
+        return ago(2, 2, true);
+    }
+    if ["先々週", "先先週"].iter().any(|w| query.contains(w)) {
+        return ago(14, 4, true);
+    }
+    if ["先々月", "先先月"].iter().any(|w| query.contains(w)) {
+        return ago(60, 10, false);
+    }
+    if query.contains("一昨年") {
+        return ago(730, 30, false);
+    }
     if low.contains("yesterday") || query.contains("昨日") {
         return Some((qd.saturating_sub(2), qd, true));
     }
@@ -4602,6 +4624,22 @@ mod tests {
         assert!(!pack.hits.is_empty());
         assert_eq!(pack.hits[0].turn_id, "t1");
         assert!(pack.total_tokens <= cfg.budget_tokens);
+    }
+
+    #[test]
+    fn longer_relative_words_are_not_read_as_the_shorter_ones() {
+        let qd = 20_000i64;
+        let window = |q: &str| parse_relative_date_window(q, qd);
+        assert_eq!(window("一昨日の障害報告を見せて"), Some((qd - 4, qd, true)));
+        assert_eq!(window("What did we deploy the day before yesterday?"), Some((qd - 4, qd, true)));
+        assert_eq!(window("一昨々日のログ"), Some((qd - 5, qd - 1, true)));
+        assert_eq!(window("先々週の定例"), Some((qd - 18, qd - 10, true)));
+        assert_eq!(window("先先月の請求"), Some((qd - 70, qd - 50, false)));
+        assert_eq!(window("昨日の障害報告を見せて"), Some((qd - 2, qd, true)));
+        assert_eq!(window("先週の定例"), Some((qd - 10, qd, false)));
+        assert_eq!(window("先月の請求"), Some((qd - 35, qd, false)));
+        assert_eq!(window("一昨年の契約"), Some((qd - 760, qd - 700, false)));
+        assert_eq!(window("昨年の契約"), Some((qd - 730, qd - 1, false)));
     }
 
     #[test]
