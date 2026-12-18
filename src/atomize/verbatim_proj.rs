@@ -270,7 +270,12 @@ fn collect_mandatory_guard_clauses(
 
     if merged_trigs.is_empty() {
         if let Some((gs, ge)) = scope.guard_span(span) {
-            if gs < ge && ge <= span.1 {
+            // The record is read from the pack: its span must also fall on character boundaries.
+            if gs < ge
+                && ge <= span.1
+                && full_bsrc.is_char_boundary(gs)
+                && full_bsrc.is_char_boundary(ge)
+            {
                 return vec![MandatoryGuardClause {
                     abs_clause: (gs, ge),
                     triggers: vec![MandatoryTriggerSpan {
@@ -1116,6 +1121,31 @@ mod tests {
     use crate::atomize::span_scope::extract_span_scope;
     #[cfg(feature = "tiktoken")]
     use crate::tokenizer::O200kTokenizer;
+
+    #[test]
+    fn a_guard_span_inside_a_character_fails_closed() {
+        let doc = "日本語 の 技術 仕様 文 は マルチバイト 文字 を 多く 含む 段落 と して 記録 される。".repeat(4);
+        let dir = std::env::temp_dir().join(format!("babelea_vproj_boundary_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("ja.bsrc");
+        BsrcStore::write(&path, &doc).unwrap();
+        let bsrc = BsrcStore::open(&path).unwrap();
+        // The text has no guard trigger, so the record's guard span is used; byte 1 is inside `日`.
+        let scope = SpanScopeRecord {
+            heading_rel_back_off: 0,
+            subj_entity_hash32: 1,
+            heading_span_len: 0,
+            guard_rel_off: 1,
+            guard_byte_len: 12,
+            scope_flags: crate::atomize::span_scope::SCOPE_NEGATED,
+        };
+        let tok = crate::tokenizer::NaiveTokenizer;
+        let query = tok.encode_text("技術 仕様");
+        let projected =
+            project_discontiguous_verbatim(&bsrc, (0, doc.len()), &scope, &query, &tok, 8);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(projected, None);
+    }
 
     #[test]
     fn adjacent_intervals_within_12_bytes_merge_contiguously() {
