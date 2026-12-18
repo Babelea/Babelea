@@ -2391,19 +2391,37 @@ fn extract_primary_amount_and_unit(s: &str) -> Option<(f64, String)> {
                         break;
                     }
                 }
+                // A minus sign right before the number (`-500円`, `$-20`) or before its currency
+                // symbol (`-$20`) makes the amount negative, unless the minus joins an identifier
+                // (`server-2`).
+                let mut p = st;
+                let minus_before_number = p > 0 && chars[p - 1] == '-';
+                if minus_before_number {
+                    p -= 1;
+                }
                 // Check prefix currency symbols (`$100`, `¥28,000`, `￥28,000`) if no suffix unit matched.
+                let mut q = p;
+                while q > 0 && chars[q - 1].is_ascii_whitespace() {
+                    q -= 1;
+                }
+                let prefix_unit = match q.checked_sub(1).map(|k| chars[k]) {
+                    Some('¥' | '￥') => Some("円"),
+                    Some('$') => Some("USD"),
+                    _ => None,
+                };
+                let minus_at = if minus_before_number {
+                    Some(p)
+                } else if prefix_unit.is_some() && q >= 2 && chars[q - 2] == '-' {
+                    Some(q - 2)
+                } else {
+                    None
+                };
+                let negative = minus_at.is_some_and(|m| m == 0 || !chars[m - 1].is_ascii_alphanumeric());
                 if matched.is_none() {
-                    let mut p = st;
-                    while p > 0 && chars[p - 1].is_ascii_whitespace() {
-                        p -= 1;
-                    }
-                    if p > 0 {
-                        match chars[p - 1] {
-                            '¥' | '￥' => matched = Some((val, "円".to_string())),
-                            '$' => matched = Some((val, "USD".to_string())),
-                            _ => {}
-                        }
-                    }
+                    matched = prefix_unit.map(|u| (val, u.to_string()));
+                }
+                if negative {
+                    matched = matched.map(|(v, u)| (-v, u));
                 }
                 if let Some((norm_val, unit)) = matched {
                     if is_currency_unit(&unit) {
@@ -3331,6 +3349,29 @@ mod tests {
         let trap = reason_over_pack("決済APIの担当者の自宅住所はどこですか？", &trap_slots);
         assert!(trap.abstain);
         assert_eq!(trap.abstain_reason, Some("missing_possessive_target_attribute"));
+    }
+
+    #[test]
+    fn a_minus_sign_makes_an_amount_negative() {
+        for (text, want) in [
+            ("早期割引は-500円である。", (-500.0, "円")),
+            ("Coupon adjustment is -$20.", (-20.0, "USD")),
+            ("Coupon adjustment is $-20 today", (-20.0, "USD")),
+            ("値引きは-¥1,000である。", (-1000.0, "円")),
+            ("server-2 台", (2.0, "台")),
+        ] {
+            assert_eq!(
+                extract_primary_amount_and_unit(text),
+                Some((want.0, want.1.to_string())),
+                "{text}"
+            );
+        }
+        let yen = vec!["基本料金は3000円である。".to_string(), "早期割引は-500円である。".to_string()];
+        let res = reason_over_pack("合計はいくらですか？", &yen);
+        assert_eq!(res.best_synthesis.as_deref(), Some("合計は2500円です。"));
+        let usd = vec!["Base fee is $100.".to_string(), "Coupon adjustment is -$20.".to_string()];
+        let res = reason_over_pack("What is the total cost?", &usd);
+        assert_eq!(res.best_synthesis.as_deref(), Some("The total is 80 USD."));
     }
 
     #[test]
