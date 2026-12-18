@@ -2243,6 +2243,8 @@ pub struct MappedMemoryPack {
     num_sessions: usize,
     total_stem_len: f64,
     sections: [(usize, usize); BMEM_V3_NUM_SECTIONS],
+    /// Turn index by a hash of `(session_id, turn_id)`, built on first use by `has_turn`.
+    turn_keys: std::sync::OnceLock<HashMap<u64, u32>>,
     speaker_stems_cache: Vec<String>,
     lexicon_cache: Vec<(String, Vec<String>)>,
     // Legacy v2 fields (empty on v3, so v3 open does zero O(N) turn scanning!)
@@ -2436,6 +2438,7 @@ impl MappedMemoryPack {
             num_sessions,
             total_stem_len,
             sections,
+            turn_keys: std::sync::OnceLock::new(),
             speaker_stems_cache,
             lexicon_cache,
             v2_stem_dir_offset: 0,
@@ -2616,6 +2619,7 @@ impl MappedMemoryPack {
             num_sessions: num_turns,
             total_stem_len,
             sections: [(0, 0); BMEM_V3_NUM_SECTIONS],
+            turn_keys: std::sync::OnceLock::new(),
             speaker_stems_cache,
             lexicon_cache,
             v2_stem_dir_offset: stem_dir_offset,
@@ -2735,6 +2739,30 @@ impl MappedMemoryPack {
     }
 
     /// Read `(day, session_id, turn_id, norm_text)` for turn `idx` in $O(1)$ with zero heap allocation.
+    /// Whether this shard holds a turn with `session_id` and `turn_id`.
+    fn has_turn(&self, session_id: &str, turn_id: &str) -> bool {
+        use std::hash::{Hash, Hasher};
+        let key = |s: &str, t: &str| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (s, t).hash(&mut h);
+            h.finish()
+        };
+        let is_it = |i: usize| self.turn_view(i).is_some_and(|(_, s, t, _)| s == session_id && t == turn_id);
+        let keys = self.turn_keys.get_or_init(|| {
+            let mut keys = HashMap::with_capacity(self.num_turns);
+            for i in 0..self.num_turns {
+                if let Some((_, s, t, _)) = self.turn_view(i) {
+                    keys.entry(key(s, t)).or_insert(i as u32);
+                }
+            }
+            keys
+        });
+        match keys.get(&key(session_id, turn_id)) {
+            None => false,
+            Some(&i) => is_it(i as usize) || (0..self.num_turns).any(is_it),
+        }
+    }
+
     pub fn turn_view(&self, idx: usize) -> Option<(Day, &str, &str, &str)> {
         if self.version == 3 {
             let meta = self.turn_meta_v3(idx)?;
@@ -4086,6 +4114,24 @@ pub fn retrieve_and_pack_multi_shard<T: Tokenizer>(
         }
     };
 
+    // A shard turn whose `(session_id, turn_id)` a newer shard or the live index also holds was
+    // overwritten there: it takes no part in the search, as a match, a neighbor or a session hit.
+    let shadowed = |tref: MultiTurnRef| -> bool {
+        if tref.shard_ord == live_ord {
+            return false;
+        }
+        let s_idx = tref.shard_ord as usize;
+        let Some((_, sid, tid, _)) = shards[s_idx].turn_view(tref.turn_idx as usize) else {
+            return false;
+        };
+        !tid.is_empty()
+            && (live
+                .session_turns
+                .get(sid)
+                .is_some_and(|ix| ix.iter().any(|&i| live.turns[i].turn_id == tid))
+                || shards[s_idx + 1..].iter().any(|sh| sh.has_turn(sid, tid)))
+    };
+    base_sc.retain(|&tref, _| !shadowed(tref));
     let base_keys: Vec<(MultiTurnRef, f64)> =
         base_sc.iter().map(|(&k, &v)| (k, v)).collect();
     let mut candidate_set: HashSet<MultiTurnRef> = base_keys.iter().map(|(k, _)| *k).collect();
@@ -4119,7 +4165,7 @@ pub fn retrieve_and_pack_multi_shard<T: Tokenizer>(
                     shard_ord: tref.shard_ord,
                     turn_idx: n_ti as u32,
                 };
-                if turn_session_id(nref).as_deref() == Some(sid.as_str()) {
+                if turn_session_id(nref).as_deref() == Some(sid.as_str()) && !shadowed(nref) {
                     candidate_set.insert(nref);
                 }
             }
@@ -4797,6 +4843,31 @@ mod tests {
         out.extend_from_slice(&crc.to_le_bytes());
         out.extend_from_slice(&payload);
         out
+    }
+
+    #[test]
+    fn a_turn_overwritten_later_is_not_found_in_the_older_shard() {
+        let tok = O200kTokenizer::new();
+        let mut old_idx = MemoryIndex::new();
+        old_idx.add_turn(&tok, "s1", "t_over", 19_900, "Alice: Primary vault gateway runs in Osaka datacenter.");
+        old_idx.add_turn(&tok, "s1", "t_next", 19_900, "Alice: Follow standard failover runbook.");
+        let old = MappedMemoryPack::from_bytes(old_idx.to_bytes_with_tokenizer(&tok)).unwrap();
+        let mut new_idx = MemoryIndex::new();
+        new_idx.add_turn(&tok, "s1", "t_over", 19_905, "Alice: Primary vault gateway runs in Tokyo datacenter.");
+        let new = MappedMemoryPack::from_bytes(new_idx.to_bytes_with_tokenizer(&tok)).unwrap();
+        let cfg = MemoryConfig::default();
+        let search = |shards: &[&MappedMemoryPack], live: &MemoryIndex, query: &str| {
+            let (pack, _) = retrieve_and_pack_multi_shard(shards, live, &tok, query, None, &cfg);
+            pack.hits.iter().map(|h| (h.turn_id.clone(), tok.decode(&h.excerpt_tokens))).collect::<Vec<_>>()
+        };
+        let empty = MemoryIndex::new();
+        assert_eq!(search(&[&old, &new], &empty, "Osaka"), []);
+        assert_eq!(search(&[&old], &new_idx, "Osaka"), []);
+        let tokyo = search(&[&old, &new], &empty, "vault Tokyo");
+        assert_eq!(tokyo.len(), 1, "{tokyo:?}");
+        assert!(tokyo[0].1.contains("Tokyo"), "{tokyo:?}");
+        let runbook = search(&[&old, &new], &empty, "failover runbook");
+        assert!(runbook.iter().any(|(t, _)| t == "t_next"), "{runbook:?}");
     }
 
     #[test]
