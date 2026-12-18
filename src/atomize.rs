@@ -43,12 +43,14 @@ fn leading_dots(prev: Option<char>, rest: &str) -> Option<usize> {
 
 impl SentenceAtomizer {
     fn push_fact(out: &mut Vec<RawFact>, source: &str, start: usize, end: usize) {
+        // A byte order mark (U+FEFF) is not text, but `str::trim` keeps it: it is not whitespace.
+        let blank = |c: char| c.is_whitespace() || c == '\u{FEFF}';
         let slice = &source[start..end];
-        let trimmed = slice.trim();
+        let trimmed = slice.trim_matches(blank);
         if trimmed.is_empty() {
             return;
         }
-        let lead = slice.len() - slice.trim_start().len();
+        let lead = slice.len() - slice.trim_start_matches(blank).len();
         let span_start = start + lead;
         out.push(RawFact {
             statement: trimmed.to_string(),
@@ -188,6 +190,18 @@ mod tests {
                 assert_eq!(&src[f.source_span.0..f.source_span.1], f.statement);
             }
         }
+    }
+
+    #[test]
+    fn byte_order_marks_are_not_part_of_a_statement() {
+        let src = "\u{FEFF}.gitignore excludes target/. Next line.\u{FEFF}";
+        let facts = SentenceAtomizer.atomize(src);
+        let stmts: Vec<&str> = facts.iter().map(|f| f.statement.as_str()).collect();
+        assert_eq!(stmts, [".gitignore excludes target/.", "Next line."]);
+        for f in &facts {
+            assert_eq!(&src[f.source_span.0..f.source_span.1], f.statement);
+        }
+        assert!(SentenceAtomizer.atomize("\u{FEFF}  \u{FEFF}").is_empty());
     }
 
     #[test]
