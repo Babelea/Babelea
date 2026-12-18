@@ -28,6 +28,7 @@ use crate::pack::violates_interrogative_attribute_gate;
 use crate::resolve::find_dates;
 use crate::text_norm::{content_stems, is_kanji, is_katakana, is_stopword};
 use crate::tokenizer::Tokenizer;
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1575,9 +1576,11 @@ pub fn discover_multihop_chains(
         || q_low.contains("which region");
 
     let mut raw_chains: Vec<(usize, MultiHopChain)> = Vec::new();
+    let splits: Vec<(&str, &str)> = slot_texts.iter().map(|s| split_lhs_rhs(s)).collect();
+    let lhs_lows: Vec<OnceCell<String>> = splits.iter().map(|_| OnceCell::new()).collect();
 
     for i in 0..slot_texts.len() {
-        let (lhs_1, rhs_1) = split_lhs_rhs(&slot_texts[i]);
+        let (lhs_1, rhs_1) = splits[i];
         if rhs_1.is_empty() {
             continue;
         }
@@ -1613,8 +1616,8 @@ pub fn discover_multihop_chains(
             if j == i {
                 continue;
             }
-            let (lhs_2, rhs_2) = split_lhs_rhs(st_j);
-            let lhs_2_low = lhs_2.to_ascii_lowercase();
+            let (lhs_2, rhs_2) = splits[j];
+            let lhs_2_low = lhs_lows[j].get_or_init(|| lhs_2.to_ascii_lowercase());
             let matched_b1 = bridges_1
                 .iter()
                 .find(|b| lhs_2.contains(b.as_str()) || lhs_2_low.contains(&b.to_ascii_lowercase()));
@@ -1656,8 +1659,8 @@ pub fn discover_multihop_chains(
                 if k == i || k == j {
                     continue;
                 }
-                let (lhs_3, _) = split_lhs_rhs(st_k);
-                let lhs_3_low = lhs_3.to_ascii_lowercase();
+                let (lhs_3, _) = splits[k];
+                let lhs_3_low = lhs_lows[k].get_or_init(|| lhs_3.to_ascii_lowercase());
                 let matched_b2 = bridges_2.iter().find(|b2| {
                     lhs_3.contains(b2.as_str()) || lhs_3_low.contains(&b2.to_ascii_lowercase())
                 });
