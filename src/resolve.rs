@@ -141,6 +141,24 @@ fn parse_uint(text: &str, pos: usize) -> Option<(i64, usize)> {
     text[pos..end].parse::<i64>().ok().map(|v| (v, end))
 }
 
+/// Parse a day of the month at byte `pos`: ASCII digits with an optional English ordinal suffix
+/// that agrees with them (`1st`, `2nd`, `3rd`, `9th`, `11th`, `21st`). Returns (day, end).
+fn parse_day(text: &str, pos: usize) -> Option<(i64, usize)> {
+    let (day, end) = parse_uint(text, pos)?;
+    let suffix = match (day % 100, day % 10) {
+        (11..=13, _) => "th",
+        (_, 1) => "st",
+        (_, 2) => "nd",
+        (_, 3) => "rd",
+        _ => "th",
+    };
+    let rest = &text.as_bytes()[end..];
+    let has_suffix = rest.len() >= 2
+        && rest[..2].eq_ignore_ascii_case(suffix.as_bytes())
+        && !rest.get(2).is_some_and(u8::is_ascii_alphanumeric);
+    Some((day, if has_suffix { end + 2 } else { end }))
+}
+
 fn starts_with_at(text: &str, pos: usize, pat: &str) -> bool {
     text[pos..].starts_with(pat)
 }
@@ -207,7 +225,7 @@ fn match_absolute_at(text: &str, pos: usize) -> Option<(Day, usize)> {
                     if let Some(sp) = rest.find(' ') {
                         if let Some(month) = month_from_name(&rest[..sp]) {
                             let day_pos = p1 + 2 + sp + 1;
-                            if let Some((day, p2)) = parse_uint(text, day_pos) {
+                            if let Some((day, p2)) = parse_day(text, day_pos) {
                                 if let Some(d) = valid_ymd_i64(year, month as i64, day) {
                                     return Some((d, p2));
                                 }
@@ -232,7 +250,7 @@ fn match_absolute_at(text: &str, pos: usize) -> Option<(Day, usize)> {
                 let mut p = pos + word_end + abbreviation_dot(rest, word_end);
                 if bytes.get(p) == Some(&b' ') {
                     p += 1;
-                    if let Some((day, p2)) = parse_uint(text, p) {
+                    if let Some((day, p2)) = parse_day(text, p) {
                         let mut p3 = p2;
                         if starts_with_at(text, p3, ",") {
                             p3 += 1;
@@ -252,7 +270,7 @@ fn match_absolute_at(text: &str, pos: usize) -> Option<(Day, usize)> {
             }
         }
         // "D Mon YYYY"
-        if let Some((day, p1)) = parse_uint(text, pos) {
+        if let Some((day, p1)) = parse_day(text, pos) {
             if day <= 31 && bytes.get(p1) == Some(&b' ') {
                 let rest2 = &text[p1 + 1..];
                 let wend = rest2
@@ -361,7 +379,7 @@ fn is_number_fragment(text: &str, start: usize, end: usize, prev_end: Option<usi
     let matched = &bytes[start..end];
     let sep = matched.get(4).copied().filter(|b| matches!(b, b'-' | b'/'));
     let month_name_first_or_second = matched[0].is_ascii_alphabetic()
-        || matched.iter().position(|b| *b == b' ').is_some_and(|i| i <= 2);
+        || matched.iter().position(|b| *b == b' ').is_some_and(|i| i <= 4);
     if sep.is_none() && !month_name_first_or_second {
         return false;
     }
@@ -464,6 +482,30 @@ mod tests {
         // is 20454, plus 342 days to Dec 9 in a non-leap year.
         assert_eq!(days_from_civil(2026, 12, 9), 20_796);
         assert_eq!(civil_from_days(20_796), (2026, 12, 9));
+    }
+
+    #[test]
+    fn english_ordinal_days() {
+        for (text, want) in [
+            ("Jan 1st, 2026", days_from_civil(2026, 1, 1)),
+            ("2nd May 2026", days_from_civil(2026, 5, 2)),
+            ("Mar 3rd, 2026", days_from_civil(2026, 3, 3)),
+            ("Dec 9TH, 2026", days_from_civil(2026, 12, 9)),
+            ("Nov 11th 2026", days_from_civil(2026, 11, 11)),
+            ("22nd Nov 2026", days_from_civil(2026, 11, 22)),
+            ("2026, Dec 21st", days_from_civil(2026, 12, 21)),
+        ] {
+            assert_eq!(resolve_date(text, 0), Some(want), "{text}");
+        }
+        let base = days_from_civil(2026, 12, 9);
+        for text in ["Jan 1th, 2026", "May 2st, 2026", "Dec 9thing, 2026", "9th Dec 2026.5"] {
+            assert!(find_dates(text, base).is_empty(), "{text}");
+        }
+        let days: Vec<Day> = find_dates("Shipped on Dec 9th, 2026. Next 1st Jan 2027.", base)
+            .iter()
+            .map(|m| m.day)
+            .collect();
+        assert_eq!(days, [base, days_from_civil(2027, 1, 1)]);
     }
 
     #[test]
