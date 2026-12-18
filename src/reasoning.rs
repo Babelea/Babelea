@@ -1040,44 +1040,60 @@ fn is_interrogative_kanji_compound(s: &str) -> bool {
 
 fn extract_ascii_content_stems(text: &str) -> HashSet<String> {
     let mut out = HashSet::new();
-    let chars: Vec<char> = text.chars().collect();
+    visit_ascii_content_stems(text, |stem| {
+        out.insert(stem);
+        false
+    });
+    out
+}
+
+/// Passes each stem [`extract_ascii_content_stems`] collects to `visit`, in text order, and stops
+/// as soon as `visit` returns `true`. Returns whether it stopped.
+fn visit_ascii_content_stems(text: &str, mut visit: impl FnMut(String) -> bool) -> bool {
+    let bytes = text.as_bytes();
     let mut i = 0usize;
-    while i < chars.len() {
-        if chars[i].is_ascii_alphanumeric() {
-            let st = i;
-            while i < chars.len() && chars[i].is_ascii_alphanumeric() {
-                i += 1;
+    while i < bytes.len() {
+        if !bytes[i].is_ascii_alphanumeric() {
+            i += 1;
+            continue;
+        }
+        let st = i;
+        while i < bytes.len() && bytes[i].is_ascii_alphanumeric() {
+            i += 1;
+        }
+        let tok = &text[st..i];
+        let low = tok.to_ascii_lowercase();
+        if low.bytes().all(|b| b.is_ascii_digit()) {
+            if low.len() >= 2 && visit(low) {
+                return true;
             }
-            let tok: String = chars[st..i].iter().collect();
-            let low = tok.to_ascii_lowercase();
-            let all_digits = low.chars().all(|c| c.is_ascii_digit());
-            if all_digits {
-                if low.len() >= 2 {
-                    out.insert(low);
-                }
-                continue;
-            }
-            if low.len() >= 2 && !is_stopword(&low) && !crate::retrieve::is_function_word(&low) {
-                out.insert(crate::text_norm::light_stem(&low));
-                out.insert(low);
-            }
-            let parts = crate::text_norm::split_camel_case(&tok);
+            continue;
+        }
+        if low.len() >= 2
+            && !is_stopword(&low)
+            && !crate::retrieve::is_function_word(&low)
+            && (visit(crate::text_norm::light_stem(&low)) || visit(low))
+        {
+            return true;
+        }
+        // A camel-case boundary is always before an uppercase letter.
+        if tok.bytes().any(|b| b.is_ascii_uppercase()) {
+            let parts = crate::text_norm::split_camel_case(tok);
             if parts.len() > 1 {
                 for p in parts {
                     let plow = p.to_ascii_lowercase();
                     if plow.len() >= 3
                         && !is_stopword(&plow)
                         && !crate::retrieve::is_function_word(&plow)
+                        && visit(crate::text_norm::light_stem(&plow))
                     {
-                        out.insert(crate::text_norm::light_stem(&plow));
+                        return true;
                     }
                 }
             }
-        } else {
-            i += 1;
         }
     }
-    out
+    false
 }
 
 fn extract_katakana_words(text: &str) -> Vec<String> {
@@ -1194,11 +1210,10 @@ impl QueryContentMatcher {
                 return true;
             }
         }
-        if !self.ascii_stems.is_empty() {
-            let f_ascii = extract_ascii_content_stems(fact_text);
-            if self.ascii_stems.iter().any(|s| f_ascii.contains(s)) {
-                return true;
-            }
+        if !self.ascii_stems.is_empty()
+            && visit_ascii_content_stems(fact_text, |s| self.ascii_stems.contains(&s))
+        {
+            return true;
         }
         if !self.katakana_words.is_empty() {
             let f_kata = extract_katakana_words(fact_text);
@@ -1293,9 +1308,10 @@ fn phonetic_edge_bloom40_bits(tag: u8, skel: &str) -> u64 {
 /// Computes the 40-bit zero-false-negative content feature Bloom mask stored in `.bpack` v2 `FactMetaV2`.
 pub(crate) fn compute_fact_content_bloom40(fact_text: &str) -> u64 {
     let mut mask = 0u64;
-    for s in extract_ascii_content_stems(fact_text) {
+    visit_ascii_content_stems(fact_text, |s| {
         mask |= content_bloom40_bit(1, s.as_bytes());
-    }
+        false
+    });
     for fk in extract_katakana_words(fact_text) {
         mask |= katakana_edge_bloom40_bits(&fk);
     }
@@ -3156,6 +3172,96 @@ mod tests {
             1,
             "uncovered Katakana term must remain active for cross-script phonetic fallback"
         );
+    }
+
+    fn extract_ascii_content_stems_reference(text: &str) -> HashSet<String> {
+        let mut out = HashSet::new();
+        let chars: Vec<char> = text.chars().collect();
+        let mut i = 0usize;
+        while i < chars.len() {
+            if chars[i].is_ascii_alphanumeric() {
+                let st = i;
+                while i < chars.len() && chars[i].is_ascii_alphanumeric() {
+                    i += 1;
+                }
+                let tok: String = chars[st..i].iter().collect();
+                let low = tok.to_ascii_lowercase();
+                let all_digits = low.chars().all(|c| c.is_ascii_digit());
+                if all_digits {
+                    if low.len() >= 2 {
+                        out.insert(low);
+                    }
+                    continue;
+                }
+                if low.len() >= 2 && !is_stopword(&low) && !crate::retrieve::is_function_word(&low) {
+                    out.insert(crate::text_norm::light_stem(&low));
+                    out.insert(low);
+                }
+                let parts = crate::text_norm::split_camel_case(&tok);
+                if parts.len() > 1 {
+                    for p in parts {
+                        let plow = p.to_ascii_lowercase();
+                        if plow.len() >= 3
+                            && !is_stopword(&plow)
+                            && !crate::retrieve::is_function_word(&plow)
+                        {
+                            out.insert(crate::text_norm::light_stem(&plow));
+                        }
+                    }
+                }
+            } else {
+                i += 1;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn ascii_content_stems_match_the_char_scan() {
+        let mut inputs: Vec<String> = [
+            "",
+            "getUserById returns HTTPServer config v2",
+            "The gateway listens on port 8080 since 2024-05-01.",
+            "ユーザーIDはabc123、XMLHttpRequestとJSONParserを使う。",
+            "naïve café — Zürich's HTTP2Server ran 3x faster; a B c DE fGh",
+            "Studies were running quickly, then studied: universities' communities.",
+            "x9 99 9 Q AB aB Ab ab_cd ab-cd a.b é1é 1é1",
+        ]
+        .map(String::from)
+        .to_vec();
+        let alphabet = ["a", "B", "1", "x", "Y", "é", " ", "-", "s"];
+        let mut level = vec![String::new()];
+        for _ in 0..5 {
+            level = level
+                .iter()
+                .flat_map(|w| alphabet.iter().map(move |c| format!("{w}{c}")))
+                .collect();
+            inputs.extend(level.iter().cloned());
+        }
+        let probes: Vec<HashSet<String>> = inputs[..100]
+            .iter()
+            .map(|p| extract_ascii_content_stems_reference(p))
+            .collect();
+        for (n, text) in inputs.iter().enumerate() {
+            let stems = extract_ascii_content_stems_reference(text);
+            assert_eq!(extract_ascii_content_stems(text), stems, "{text}");
+            let mut bits = 0u64;
+            visit_ascii_content_stems(text, |s| {
+                bits |= content_bloom40_bit(1, s.as_bytes());
+                false
+            });
+            let expected = stems.iter().fold(0, |m, s| m | content_bloom40_bit(1, s.as_bytes()));
+            assert_eq!(bits, expected, "{text}");
+            if n < 1000 {
+                for probe in &probes {
+                    assert_eq!(
+                        visit_ascii_content_stems(text, |s| probe.contains(&s)),
+                        probe.iter().any(|s| stems.contains(s)),
+                        "{probe:?} / {text}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
