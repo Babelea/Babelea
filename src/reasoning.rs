@@ -2366,6 +2366,10 @@ fn extract_primary_amount_and_unit(s: &str) -> Option<(f64, String)> {
             {
                 i += 1;
             }
+            // A trailing `.` or `,` ends the sentence or clause (`costs $19.99.`).
+            while matches!(chars[i - 1], '.' | ',') {
+                i -= 1;
+            }
             let num_str: String = chars[st..i].iter().filter(|&&c| c != ',').collect();
             if let Ok(val) = num_str.parse::<f64>() {
                 let rest: String = chars[i..].iter().collect();
@@ -3531,6 +3535,26 @@ mod tests {
         );
     }
 
+
+    #[test]
+    fn an_amount_at_the_end_of_a_sentence_is_read() {
+        assert_eq!(
+            extract_primary_amount_and_unit("License costs $19.99."),
+            Some((19.99, "USD".to_string()))
+        );
+        assert_eq!(
+            extract_primary_amount_and_unit("Fees are $1,200, then less."),
+            Some((1200.0, "USD".to_string()))
+        );
+        let slots = vec![
+            "License costs $19.99.".to_string(),
+            "Support costs $30.01.".to_string(),
+        ];
+        let res = reason_over_pack("What is the total license cost?", &slots);
+        assert_eq!(res.best_synthesis.as_deref(), Some("The total is 50 USD."));
+        // Several dots are not one number (`10.0.0.5`).
+        assert_eq!(extract_primary_amount_and_unit("Host 10.0.0.5."), None);
+    }
 
     #[test]
     fn issue_70_symbolic_sum_normalizes_man_yen_prefix_currency_priority_and_dedup() {
