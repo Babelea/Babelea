@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **ChronoResonance (`babelea::chronoresonance`)**: zero-dependency causal-state compiler and temporal resonance engine for multi-session dialogue. It tracks cross-session EN/JA state updates with calendar dates, ranks evidence by shared terms, EN/JA concept links, causal chains, and recency, and packs context within an exact `Tokenizer` budget.
+
 ### Changed
 - Web ingestion reuses page fingerprints, and MCP session turns share search results across the regular and KV delta responses.
 - `babelea sync` reuses source bytes and batches file updates. Pack compilation releases intermediate buffers earlier to reduce peak memory.
