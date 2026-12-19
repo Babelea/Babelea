@@ -33,7 +33,8 @@ cargo install babelea   # CLI / MCP server
 cargo add babelea       # Rust library
 ```
 
-Rust 1.85 or later. The default build has zero external crate dependencies and falls back to a built-in tokenizer codec unless an external `o200k_base.bvocab` file is supplied (`$BABELEA_BVOCAB_PATH`) or `--features tiktoken` is enabled for exact OpenAI `o200k_base` BPE IDs.
+Babelea requires Rust 1.85 or later. The default build uses a built-in tokenizer and has no external crate dependencies. For exact OpenAI `o200k_base` token IDs, point `BABELEA_BVOCAB_PATH` at `o200k_base.bvocab` or enable the optional `tiktoken-rs` dependency with `--features tiktoken`.
+
 For the latest unreleased `main`: `cargo install --git https://github.com/Babelea/Babelea`
 
 ## Where this product?
@@ -60,7 +61,7 @@ babelea query-pack knowledge.bpack "What region is prod in?" --budget 256 --show
 
 ### As an MCP server
 
-Point any MCP client at the same file.
+Point your MCP client at the same file. The server exposes [21 tools](docs/SPEC.md#7-mcp--json-rpc-20-server-babelea-serve) for retrieval, memory, web search, and proof verification.
 
 ```json
 {
@@ -112,7 +113,7 @@ For an in-repo reproducible synthetic check, run `babelea sigma-bench`.
 
 ## Status
 
-Babelea v0.4.0
+[v0.4.0](CHANGELOG.md#040---2026-12-17) was released on December 17, 2026. See [Unreleased](CHANGELOG.md#unreleased) for subsequent changes on `main`.
 
 ## Docs
 

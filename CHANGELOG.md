@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 - **SpanMDL span retrieval (`src/spanmdl.rs`)**: `spanmdl::SpanIndex` retrieves verbatim spans from raw text without chunking, word segmentation, or embeddings. It ranks character-level copies by description-length gain, packs spans under an exact `Tokenizer` budget, follows dialogue turns and calendar dates, and returns an empty pack when the corpus does not explain the query. Library API only.
+- **ChronoResonance (`babelea::chronoresonance`)**: zero-dependency causal-state compiler and temporal resonance engine for multi-session dialogue. It tracks cross-session EN/JA state updates with calendar dates, ranks evidence by shared terms, EN/JA concept links, causal chains, and recency, and packs context within an exact `Tokenizer` budget.
 
 ### Changed
 - Web ingestion reuses page fingerprints, and MCP session turns share search results across the regular and KV delta responses.
@@ -18,6 +19,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Default Biba quarantine on MCP `babelea_upsert` (`src/serve.rs`)**: Route `babelea_upsert` calls without an explicit `trust_tier` (when `supersede_fact_id` is omitted) through `L0Staging` (`IngestGate` + Biba non-overwrite policy) instead of bypassing quarantine.
 
 ### Fixed
+- Preserve the higher trust tier when an identical fact is written again. Default searches exclude staged facts before and after asynchronous compaction.
+- Stop `babelea sync` on file read errors so unreadable files cannot be mistaken for deletions.
+- Return web search `spans[].fact_id` as decimal strings to preserve all 64 bits in JavaScript.
+- Enforce the Turn 1 token budget before recording delivered facts. MCP session turns send only the current KV frame, and Hermes shares pending prefetch results for the same session and query.
 - **Core storage & tokenizer edge cases (`src/bpack.rs`, `src/memory.rs`, `src/tokenizer/bvocab.rs`)**:
   - Make `BsrcStore::excerpt` $O(\text{span})$ instead of re-validating UTF-8 over the entire `.bsrc` payload on every call.
   - Deduplicate per-fact phonetic postings in `compile_to_bytes_with_version`, matching `merge_bpacks_core` and `MemoryIndex`.

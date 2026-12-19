@@ -14,6 +14,7 @@
 
 pub mod atomize;
 pub mod bpack;
+pub mod chronoresonance;
 pub mod code;
 pub mod derive;
 pub mod entities;

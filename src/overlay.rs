@@ -2203,7 +2203,10 @@ impl OverlayEngine {
         let facet_bit = self.facet_mask_for_pack(pack).unwrap_or(u64::MAX);
         for &id in &ids {
             self.delta_facets.insert(id, facet_bit);
-            self.delta_tiers.insert(id, trust_tier);
+            self.delta_tiers
+                .entry(id)
+                .and_modify(|tier| *tier = (*tier).max(trust_tier))
+                .or_insert(trust_tier);
         }
         if ids.iter().any(|&id| self.is_live_premise(id)) {
             self.refresh_derived_tiers();
@@ -3566,11 +3569,7 @@ impl OverlayEngine {
                         (total_docs / (fids.len().max(1) as f64)).log2().max(0.5)
                     };
                     for &fid in fids {
-                        let fact_tier = self
-                            .delta_tiers
-                            .get(&fid)
-                            .copied()
-                            .unwrap_or(TrustTier::L2Verified);
+                        let fact_tier = self.delta_tier(fid);
                         if !shard_matches_trust_mask(fact_tier, allowed_trust_mask) {
                             continue;
                         }
@@ -3596,11 +3595,7 @@ impl OverlayEngine {
                 (top_k * 2).max(32),
             );
             for (fid, s) in delta_scored {
-                let fact_tier = self
-                    .delta_tiers
-                    .get(&fid)
-                    .copied()
-                    .unwrap_or(TrustTier::L2Verified);
+                let fact_tier = self.delta_tier(fid);
                 if !shard_matches_trust_mask(fact_tier, allowed_trust_mask) {
                     continue;
                 }
@@ -3743,11 +3738,7 @@ impl OverlayEngine {
                 let base_idf = (total_docs / 1.5).log2().max(1.5);
                 let phon_mult = crate::reasoning::phonetic_weight_multiplier();
                 for fact in self.delta_store.active_facts() {
-                    let fact_tier = self
-                        .delta_tiers
-                        .get(&fact.id)
-                        .copied()
-                        .unwrap_or(TrustTier::L2Verified);
+                    let fact_tier = self.delta_tier(fact.id);
                     if !shard_matches_trust_mask(fact_tier, allowed_trust_mask) {
                         continue;
                     }
@@ -7611,6 +7602,10 @@ mod tests {
         assert_eq!(texts(TRUST_MASK_VERIFIED_DEFAULT, false), verified);
         assert_eq!(texts(TRUST_MASK_VERIFIED_DEFAULT, true), verified);
         assert_eq!(texts(u8::MAX, false).len(), 2);
+        assert_eq!(
+            texts(TrustTier::L0Staging.bit_mask(), false),
+            ["Staging rumor claims MD5 checksums."]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -8915,6 +8910,19 @@ mod tests {
             assert!(texts("staging rumor", verified).is_empty());
             assert_eq!(texts("staging rumor", u8::MAX), l0_texts);
         };
+        let text = "Gateway timeout is 8991.";
+        for tier in [TrustTier::L2Verified, TrustTier::L0Staging] {
+            eng.upsert_fact_with_biba_policy_options(&tok, text, "web", None, vec![], tier, false)
+                .unwrap();
+        }
+        let check_duplicate = |eng: &OverlayEngine| {
+            let hits = eng.search(&tok, "Gateway 8991", &[], None, 5).0;
+            assert!(hits.iter().any(|hit| eng.hit_text(&tok, hit) == text));
+            let mask = TrustTier::L0Staging.bit_mask();
+            let staging = eng.search_with_trust_mask(&tok, "Gateway 8991", &[], None, mask, 5).0;
+            assert!(staging.iter().all(|hit| eng.hit_text(&tok, hit) != text));
+        };
+        check_duplicate(&eng);
         // The first round compacts an L0 delta over the L2 base, the second an L0 shard as well.
         let rumors = ["Staging rumor claims MD5 checksums.", "Staging rumor mentions a Berlin outage."];
         for round in 0..2 {
@@ -8932,7 +8940,10 @@ mod tests {
             eng.start_async_compaction(tokenizer, base.clone()).unwrap();
             eng.wait_compaction().unwrap().unwrap();
             check(&eng, &rumors[..=round]);
-            check(&OverlayEngine::open(&base, None).unwrap(), &rumors[..=round]);
+            let reopened = OverlayEngine::open(&base, None).unwrap();
+            check(&reopened, &rumors[..=round]);
+            check_duplicate(&eng);
+            check_duplicate(&reopened);
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
