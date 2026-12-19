@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from pathlib import Path
@@ -44,6 +45,49 @@ def _find_test_binary() -> str | None:
 
 
 class HermesHelperTests(unittest.TestCase):
+    def test_slow_kv_prefetch_shares_one_turn_and_consumes_it_once(self) -> None:
+        started = threading.Event()
+        release = threading.Event()
+        duplicate = threading.Event()
+        calls = []
+
+        class Client:
+            def call_tool(self, name: str, args: dict) -> dict:
+                if name != "babelea_query":
+                    return {}
+                calls.append(args["session_id"])
+                if args["session_id"] == "other":
+                    return {"turn": 1, "pack_text": "Other prefix"}
+                if calls.count("main") > 1:
+                    duplicate.set()
+                    return {"turn": 2, "pack_text": ""}
+                started.set()
+                release.wait(5)
+                return {"turn": 1, "pack_text": "First prefix"}
+
+        provider = BabeleaMemoryProvider()
+        provider._prefetch_mode = "kv_delta"
+        provider._client = Client()
+        query = "What is the gateway port?"
+        provider.queue_prefetch(query, session_id="main")
+        self.assertTrue(started.wait(2))
+        provider.queue_prefetch(query, session_id="main")
+        self.assertEqual(provider.prefetch(query, session_id="other"), "Other prefix")
+        received = []
+        reader = threading.Thread(
+            target=lambda: received.append(provider.prefetch(query, session_id="main"))
+        )
+        reader.start()
+        try:
+            self.assertFalse(duplicate.wait(0.4))
+        finally:
+            release.set()
+            reader.join(2)
+        self.assertEqual(received, ["First prefix"])
+        self.assertEqual(calls, ["main", "other"])
+        self.assertEqual(provider.prefetch(query, session_id="main"), "")
+        self.assertEqual(calls, ["main", "other", "main"])
+
     def test_expand_mount_spec_expands_tilde_rhs(self) -> None:
         expanded = _expand_mount_spec("code:repo=~/packs/repo.bpack")
         expected = f"code:repo={Path('~/packs/repo.bpack').expanduser()}"

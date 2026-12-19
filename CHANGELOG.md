@@ -15,6 +15,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Default Biba quarantine on MCP `babelea_upsert` (`src/serve.rs`)**: Route `babelea_upsert` calls without an explicit `trust_tier` (when `supersede_fact_id` is omitted) through `L0Staging` (`IngestGate` + Biba non-overwrite policy) instead of bypassing quarantine.
 
 ### Fixed
+- Preserve the higher trust tier when an identical fact is written again. Default searches exclude staged facts before and after asynchronous compaction.
+- Stop `babelea sync` on file read errors so unreadable files cannot be mistaken for deletions.
+- Return web search `spans[].fact_id` as decimal strings to preserve all 64 bits in JavaScript.
+- Enforce the Turn 1 token budget before recording delivered facts. MCP session turns send only the current KV frame, and Hermes shares pending prefetch results for the same session and query.
 - **Core storage & tokenizer edge cases (`src/bpack.rs`, `src/memory.rs`, `src/tokenizer/bvocab.rs`)**:
   - Make `BsrcStore::excerpt` $O(\text{span})$ instead of re-validating UTF-8 over the entire `.bsrc` payload on every call.
   - Deduplicate per-fact phonetic postings in `compile_to_bytes_with_version`, matching `merge_bpacks_core` and `MemoryIndex`.
