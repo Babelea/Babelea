@@ -35,6 +35,7 @@ pub mod resolve;
 pub mod retrieve;
 pub mod serialize;
 pub mod serve;
+pub mod spanmdl;
 pub mod store;
 pub mod text_norm;
 pub mod tokenizer;

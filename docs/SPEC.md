@@ -78,3 +78,13 @@ When `kv_delta` is enabled, `babelea_session_turn` returns the same text in `con
 - **`.bproof` Integrity Certificates (`src/serve/bproof.rs`)**: Pure-Rust FIPS 180-4 SHA-256 and 4 KiB-page binary Merkle inclusion proofs (`BPRF\x00\x01\x00\x00`) with `(fact_id, span)` and envelope hash commitments. Note: `.bproof` v1 certificates provide SHA-256 Merkle integrity commitments only and do not yet carry asymmetric digital signatures (such as Ed25519); verify against an externally pinned `expected_merkle_root` / `expected_commitment_digest` or live engine state.
 - **Localhost RustXNG Web Bridge (`src/web/`)**: Loopback-only HTTP client (`127.0.0.1:29483` default), non-redirecting fetch, heuristic prompt-injection quarantine, and `.bpack`/`.bsrc`/`.bproof` TTL cache (`babelea web-search`, `babelea web-sync`, `babelea_web_search`).
 - **C-ABI FFI & WASM32 (`src/ffi.rs`, `include/babelea.h`)**: Zero-allocation C11 interface for speculative continuation draft trees (`babelea_draft_propose`) and 25 KB `o200k` vocabulary bitmask DFAs (`babelea_dfa_vocab_mask`), alongside `wasm32-unknown-unknown` builds.
+
+## 9. SpanMDL Span Retrieval (`src/spanmdl.rs`)
+
+`SpanIndex` is a library-only retriever over raw text, independent of the `.bpack` fact store. It needs no atomization, chunking, word segmentation, or embeddings.
+
+- **Gain**: an order-3 character model prices the query. A range copied from a record saves its bits and pays `1.35 * log2(window) + rarity(df)` for the pointer. Each copy is capped at the information it carries about which record to select, so text found in half of the records carries none.
+- **Selection**: greedy over the residual query bits, discounted for sentences that repeat selected text. Nearby turns of the same `(source, session)` corroborate each other.
+- **Verdict**: `Grounded`, `Partial`, or `Abstain`, from the share of informative query words that evidence windows attest. The cut rises with corpus size, because larger corpora match unrelated queries by chance more often. A name or identifier that was never recorded always abstains.
+- **Budget**: spans are encoded independently with `Tokenizer::encode_fact` and joined by `Tokenizer::delimiter()`. `SpanPack::total_tokens()` is the length of that sequence and never exceeds `budget_tokens`.
+- **Verbatim text**: `RetrievedSpan::text` is always the byte-exact slice `bytes` of its record. Only `rendered` may append `[YYYY-MM-DD]` to lines with a relative date.
