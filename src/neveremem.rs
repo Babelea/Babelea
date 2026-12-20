@@ -833,6 +833,27 @@ pub fn apply_deterministic_decay(
     repo_dir: &Path,
     today_iso: &str,
 ) -> Result<(usize, usize), String> {
+    apply_deterministic_decay_impl(repo_dir, today_iso, None)
+}
+
+/// Biba-guarded Neveremem deterministic decay for MCP / tiered administrative callers.
+///
+/// Any entry whose `trust_tier` exceeds `caller_tier` (with untagged legacy entries
+/// conservatively defaulting to [`TrustTier::L2Verified`]) is completely skipped:
+/// no depth demotion, salience decay, archival, metadata update, or disk rewrite.
+pub(crate) fn apply_deterministic_decay_with_biba_policy(
+    repo_dir: &Path,
+    today_iso: &str,
+    caller_tier: TrustTier,
+) -> Result<(usize, usize), String> {
+    apply_deterministic_decay_impl(repo_dir, today_iso, Some(caller_tier))
+}
+
+fn apply_deterministic_decay_impl(
+    repo_dir: &Path,
+    today_iso: &str,
+    max_mutable_tier: Option<TrustTier>,
+) -> Result<(usize, usize), String> {
     let now_days = parse_iso_day(today_iso)
         .ok_or_else(|| format!("invalid ISO date '{today_iso}' (expected YYYY-MM-DD)"))?;
     if !is_initialized_memory_repo(repo_dir) {
@@ -849,6 +870,11 @@ pub fn apply_deterministic_decay(
     for mut e in entries {
         if e.locked {
             continue;
+        }
+        if let Some(caller_tier) = max_mutable_tier {
+            if e.trust_tier > caller_tier {
+                continue;
+            }
         }
         let ref_date = if !e.decayed.is_empty() {
             &e.decayed
@@ -2805,6 +2831,166 @@ related: []
         let parsed = parse_entry_markdown(&fs::read_to_string(&l2_path).unwrap(), &l2_path).unwrap();
         assert_eq!(parsed.depth, Depth::Surface);
         assert_eq!(parsed.trust_tier, TrustTier::L2Verified);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn r3_p1_d_l2_guarded_decay_protects_unlocked_l3_entries_from_demotion_and_archival() {
+        let base = std::env::temp_dir().join(format!(
+            "babelea_r3_p1_d_l2_protects_l3_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let entries_dir = base.join("entries");
+        fs::create_dir_all(&entries_dir).unwrap();
+
+        // Unlocked L3Sovereign entries covering every decay/archive trigger:
+        // 1. Surface fact >90 days old (would demote to settled + lower salience + set decayed)
+        let l3_fact_raw = "---\nid: l3-fact-01\ntype: fact\nsubject: constitution\nupdated: 2026-01-01\nsalience: 4\nstatus: active\nrelated: []\ntrust_tier: L3Sovereign\n---\n\nConstitutional rule must never be demoted by L2 decay.\n";
+        let l3_fact_path = entries_dir.join("l3-fact-01.md");
+        fs::write(&l3_fact_path, l3_fact_raw).unwrap();
+
+        // 2. Episode salience=1 >30 days old (would decay to 0 and archive)
+        let l3_ep_raw = "---\nid: l3-ep-01\ntype: episode\nsubject: audit\nupdated: 2026-01-01\nsalience: 1\nstatus: active\nrelated: []\ntrust_tier: L3Sovereign\n---\n\nSovereign audit record must not be archived by L2 decay.\n";
+        let l3_ep_path = entries_dir.join("l3-ep-01.md");
+        fs::write(&l3_ep_path, l3_ep_raw).unwrap();
+
+        // 3. Done intention (would archive immediately)
+        let l3_int_raw = "---\nid: l3-int-01\ntype: intention\nsubject: self\nupdated: 2026-01-01\nsalience: 3\nstatus: done\nrelated: []\ntrust_tier: L3Sovereign\n---\n\nCompleted sovereign intention must not be archived by L2 decay.\n";
+        let l3_int_path = entries_dir.join("l3-int-01.md");
+        fs::write(&l3_int_path, l3_int_raw).unwrap();
+
+        // 4. Fact with expired ttl_days (would archive immediately)
+        let l3_ttl_raw = "---\nid: l3-ttl-01\ntype: fact\nsubject: policy\nupdated: 2026-01-01\nsalience: 3\nstatus: active\nrelated: []\nttl_days: 7\ntrust_tier: L3Sovereign\n---\n\nSovereign TTL entry must not be archived by L2 decay.\n";
+        let l3_ttl_path = entries_dir.join("l3-ttl-01.md");
+        fs::write(&l3_ttl_path, l3_ttl_raw).unwrap();
+
+        // 5. Untagged legacy L2 fact (conservatively treated as L2Verified)
+        let legacy_l2_raw = "---\nid: legacy-l2-01\ntype: fact\nsubject: ops\nupdated: 2026-01-01\nsalience: 4\nstatus: active\nrelated: []\n---\n\nLegacy untagged L2 entry.\n";
+        let legacy_l2_path = entries_dir.join("legacy-l2-01.md");
+        fs::write(&legacy_l2_path, legacy_l2_raw).unwrap();
+
+        // 6. Explicit L2 episode salience=1 (should archive under L2 decay)
+        let l2_ep_raw = "---\nid: l2-ep-01\ntype: episode\nsubject: ops\nupdated: 2026-01-01\nsalience: 1\nstatus: active\nrelated: []\ntrust_tier: L2Verified\n---\n\nTemporary L2 episode.\n";
+        let l2_ep_path = entries_dir.join("l2-ep-01.md");
+        fs::write(&l2_ep_path, l2_ep_raw).unwrap();
+
+        // L1 caller must not touch untagged legacy L2, explicit L2, or L3 entries.
+        let (u_l1, a_l1) = apply_deterministic_decay_with_biba_policy(
+            &base,
+            "2026-06-01",
+            TrustTier::L1Corroborated,
+        )
+        .unwrap();
+        assert_eq!((u_l1, a_l1), (0, 0));
+        assert_eq!(fs::read_to_string(&legacy_l2_path).unwrap(), legacy_l2_raw);
+        assert_eq!(fs::read_to_string(&l2_ep_path).unwrap(), l2_ep_raw);
+        assert!(!base.join("archive").exists());
+
+        // L2 caller decays/archives L2 entries normally, while ALL unlocked L3 entries
+        // remain completely untouched on disk and absent from archive/.
+        let (u_l2, a_l2) = apply_deterministic_decay_with_biba_policy(
+            &base,
+            "2026-06-01",
+            TrustTier::L2Verified,
+        )
+        .unwrap();
+        assert_eq!((u_l2, a_l2), (1, 1));
+
+        // Verify all 4 unlocked L3 entries are byte-for-byte identical and not archived.
+        for (path, orig, fname) in [
+            (&l3_fact_path, l3_fact_raw, "l3-fact-01.md"),
+            (&l3_ep_path, l3_ep_raw, "l3-ep-01.md"),
+            (&l3_int_path, l3_int_raw, "l3-int-01.md"),
+            (&l3_ttl_path, l3_ttl_raw, "l3-ttl-01.md"),
+        ] {
+            assert!(path.is_file(), "{fname} must remain in entries/");
+            assert_eq!(
+                fs::read_to_string(path).unwrap(),
+                orig,
+                "{fname} must remain byte-for-byte untouched by L2 guarded decay"
+            );
+            assert!(
+                !base.join("archive").join(fname).exists(),
+                "{fname} must not be archived by L2 guarded decay"
+            );
+        }
+
+        // Verify L2 entries decayed / archived as expected.
+        let legacy_after = parse_entry_markdown(
+            &fs::read_to_string(&legacy_l2_path).unwrap(),
+            &legacy_l2_path,
+        )
+        .unwrap();
+        assert_eq!(legacy_after.depth, Depth::Settled);
+        assert_eq!(legacy_after.salience, 3);
+        assert!(!l2_ep_path.exists());
+        assert!(base.join("archive").join("l2-ep-01.md").is_file());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn r3_p1_d_l3_guarded_and_direct_decay_mutate_unlocked_l3_entries() {
+        let base = std::env::temp_dir().join(format!(
+            "babelea_r3_p1_d_l3_and_direct_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+
+        // 1. L3 guarded decay mutates unlocked L3 entries while respecting `locked: true`.
+        let repo_l3 = base.join("l3_guarded");
+        fs::create_dir_all(repo_l3.join("entries")).unwrap();
+        let unlocked_fact = "---\nid: l3-unlocked-fact\ntype: fact\nsubject: sys\nupdated: 2026-01-01\nsalience: 4\nstatus: active\nrelated: []\ntrust_tier: L3Sovereign\n---\n\nUnlocked L3 fact.\n";
+        let unlocked_ep = "---\nid: l3-unlocked-ep\ntype: episode\nsubject: sys\nupdated: 2026-01-01\nsalience: 1\nstatus: active\nrelated: []\ntrust_tier: L3Sovereign\n---\n\nUnlocked L3 episode.\n";
+        let locked_fact = "---\nid: l3-locked-fact\ntype: fact\nsubject: sys\nupdated: 2026-01-01\nsalience: 4\nstatus: active\nrelated: []\nlocked: true\ntrust_tier: L3Sovereign\n---\n\nLocked L3 fact.\n";
+        fs::write(repo_l3.join("entries/l3-unlocked-fact.md"), unlocked_fact).unwrap();
+        fs::write(repo_l3.join("entries/l3-unlocked-ep.md"), unlocked_ep).unwrap();
+        fs::write(repo_l3.join("entries/l3-locked-fact.md"), locked_fact).unwrap();
+
+        let (u_l3, a_l3) = apply_deterministic_decay_with_biba_policy(
+            &repo_l3,
+            "2026-06-01",
+            TrustTier::L3Axiom,
+        )
+        .unwrap();
+        assert_eq!((u_l3, a_l3), (1, 1));
+        let parsed_fact = parse_entry_markdown(
+            &fs::read_to_string(repo_l3.join("entries/l3-unlocked-fact.md")).unwrap(),
+            &repo_l3.join("entries/l3-unlocked-fact.md"),
+        )
+        .unwrap();
+        assert_eq!(parsed_fact.depth, Depth::Settled);
+        assert_eq!(parsed_fact.salience, 3);
+        assert!(!repo_l3.join("entries/l3-unlocked-ep.md").exists());
+        assert!(repo_l3.join("archive/l3-unlocked-ep.md").is_file());
+        assert_eq!(
+            fs::read_to_string(repo_l3.join("entries/l3-locked-fact.md")).unwrap(),
+            locked_fact
+        );
+
+        // 2. Direct unrestricted library decay mutates unlocked L3 entries normally.
+        let repo_direct = base.join("direct");
+        fs::create_dir_all(repo_direct.join("entries")).unwrap();
+        fs::write(
+            repo_direct.join("entries/l3-unlocked-fact.md"),
+            unlocked_fact,
+        )
+        .unwrap();
+        fs::write(repo_direct.join("entries/l3-unlocked-ep.md"), unlocked_ep).unwrap();
+
+        let (u_dir, a_dir) = apply_deterministic_decay(&repo_direct, "2026-06-01").unwrap();
+        assert_eq!((u_dir, a_dir), (1, 1));
+        let parsed_dir = parse_entry_markdown(
+            &fs::read_to_string(repo_direct.join("entries/l3-unlocked-fact.md")).unwrap(),
+            &repo_direct.join("entries/l3-unlocked-fact.md"),
+        )
+        .unwrap();
+        assert_eq!(parsed_dir.depth, Depth::Settled);
+        assert_eq!(parsed_dir.salience, 3);
+        assert!(!repo_direct.join("entries/l3-unlocked-ep.md").exists());
+        assert!(repo_direct.join("archive/l3-unlocked-ep.md").is_file());
 
         let _ = fs::remove_dir_all(&base);
     }

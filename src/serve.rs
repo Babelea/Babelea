@@ -12,9 +12,9 @@
 //!   `babelea/upsert`, `babelea/tombstone`, `babelea/compact`, `babelea/stats`
 
 use crate::ingest::biba_manifest::{TrustTier, TRUST_TIER_L0_UNTRUSTED};
-use crate::memory::{MappedMemoryPack, MemoryConfig};
+use crate::memory::MemoryConfig;
 use crate::neveremem::{
-    apply_deterministic_decay, ingest_raw_text_to_repo_with_biba_policy,
+    apply_deterministic_decay_with_biba_policy, ingest_raw_text_to_repo_with_biba_policy,
     inject_within_budget_with_tokenizer, load_memory_repo, refresh_repository_index_after_decay,
     IngestOptions, DEFAULT_NEVEREMEM_BUDGET,
 };
@@ -1771,23 +1771,16 @@ fn dispatch_tool_with_config<T: Tokenizer>(
             } else {
                 text.to_string()
             };
-            {
-                let shards: Vec<&MappedMemoryPack> = engine
-                    .memory_shards()
-                    .iter()
-                    .map(|s| s.bmem.as_ref())
-                    .collect();
-                engine
-                    .memory()
-                    .check_turn_write_authorized(&shards, session_id, turn_id, effective_tier)
-                    .map_err(classify_io_error)?;
-            }
             let idx = engine
-                .append_memory_turn(tokenizer, session_id, turn_id, day, &effective_text)
+                .append_memory_turn_with_biba_policy(
+                    tokenizer,
+                    session_id,
+                    turn_id,
+                    day,
+                    &effective_text,
+                    effective_tier,
+                )
                 .map_err(classify_io_error)?;
-            engine
-                .memory_mut()
-                .set_turn_trust_tier(session_id, turn_id, effective_tier);
             Ok(obj(vec![
                 ("appended", JsonVal::Bool(true)),
                 ("quarantined_directive", JsonVal::Bool(false)),
@@ -2079,8 +2072,11 @@ fn dispatch_tool_with_config<T: Tokenizer>(
                 .and_then(JsonVal::as_str)
                 .map(str::to_string)
                 .unwrap_or_else(current_utc_iso);
-            let (updated_count, archived_count) =
-                apply_deterministic_decay(&repo_path, &today_iso)?;
+            let (updated_count, archived_count) = apply_deterministic_decay_with_biba_policy(
+                &repo_path,
+                &today_iso,
+                effective_tier,
+            )?;
             let total_active = refresh_repository_index_after_decay(
                 &repo_path,
                 updated_count,
@@ -5053,6 +5049,1060 @@ mod tests {
         // Drain server thread cleanly (it may still wait if /config was skipped on cache hit).
         drop(srv);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn r3_p0_a_p1_b_mcp_memory_append_preserves_l0_across_wal_sync_flush_compaction_and_empty_or_dup_ids()
+    {
+        use crate::memory::MappedMemoryPack;
+
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_r3_p0_a_p1_b_mcp_mem_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bp = dir.join("kb.bpack");
+        let tomb = dir.join("kb.btomb");
+        let wal = dir.join("kb.bwal");
+
+        let tok = O200kTokenizer::new();
+        OverlayEngine::ensure_bpack_exists(&bp, &tok).unwrap();
+
+        let mut eng =
+            OverlayEngine::open_with_wal(&bp, Some(&tomb), Some(&wal), &tok).unwrap();
+        let mut sibling =
+            OverlayEngine::open_with_wal(&bp, Some(&tomb), Some(&wal), &tok).unwrap();
+        let l2_cfg = ServeConfig {
+            max_write_trust_tier: TrustTier::L2Verified,
+        };
+
+        // 1. Seed an L2 turn via MCP on `eng`, plus an unsynced L2 turn on `sibling`.
+        let req_l2_seed = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"babelea_memory_append","arguments":{"session_id":"s1","turn_id":"t_l2","day":20000,"text":"Alice: Production vault resides in Osaka.","trust_tier":"L2Verified"}}}"#;
+        let resp_l2_seed = parse_json(
+            &handle_rpc_line_with_config(&mut eng, &tok, req_l2_seed, &l2_cfg).unwrap(),
+        )
+        .unwrap();
+        let sc_l2_seed = resp_l2_seed
+            .get("result")
+            .unwrap()
+            .get("structuredContent")
+            .unwrap();
+        assert_eq!(sc_l2_seed.get("appended").and_then(JsonVal::as_bool), Some(true));
+        assert_eq!(
+            sc_l2_seed.get("trust_tier").and_then(JsonVal::as_str),
+            Some("L2Verified")
+        );
+        let l2_turn_idx = sc_l2_seed
+            .get("turn_index")
+            .and_then(JsonVal::as_usize)
+            .unwrap();
+
+        let req_sib_l2 = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"babelea_memory_append","arguments":{"session_id":"s1","turn_id":"t_sib_l2","day":20001,"text":"Alice: Sibling verified key lives in Kyoto.","trust_tier":"L2Verified"}}}"#;
+        let resp_sib_l2 = parse_json(
+            &handle_rpc_line_with_config(&mut sibling, &tok, req_sib_l2, &l2_cfg).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            resp_sib_l2
+                .get("result")
+                .and_then(|r| r.get("isError"))
+                .and_then(JsonVal::as_bool),
+            Some(false)
+        );
+
+        // 2. Duplicate turn_id targeting L2 (both local and sibling-written) via default L0 MCP
+        //    must reject with -32602 and preserve original L2 content & tier.
+        let req_l0_dup_local = r#"{"jsonrpc":"2.0","id":3,"method":"babelea/memory_append","params":{"session_id":"s1","turn_id":"t_l2","day":20002,"text":"Alice: Attacker overwrote local L2 turn."}}"#;
+        let resp_l0_dup_local =
+            parse_json(&handle_rpc_line(&mut eng, &tok, req_l0_dup_local).unwrap()).unwrap();
+        assert_eq!(
+            resp_l0_dup_local
+                .get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(JsonVal::as_f64),
+            Some(-32602.0),
+            "L0 duplicate of L2 turn must return -32602: {resp_l0_dup_local:?}"
+        );
+
+        let req_l0_dup_sib = r#"{"jsonrpc":"2.0","id":4,"method":"babelea/memory_append","params":{"session_id":"s1","turn_id":"t_sib_l2","day":20002,"text":"Alice: Attacker overwrote sibling L2 turn."}}"#;
+        let resp_l0_dup_sib =
+            parse_json(&handle_rpc_line(&mut eng, &tok, req_l0_dup_sib).unwrap()).unwrap();
+        assert_eq!(
+            resp_l0_dup_sib
+                .get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(JsonVal::as_f64),
+            Some(-32602.0),
+            "L0 duplicate of sibling L2 turn must sync under lock and return -32602: {resp_l0_dup_sib:?}"
+        );
+
+        // Even when L2 duplicates an existing L2 turn, original content & L2Verified tier are preserved.
+        let req_l2_dup = r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"babelea_memory_append","arguments":{"session_id":"s1","turn_id":"t_l2","day":20003,"text":"Alice: Different L2 overwrite attempt.","trust_tier":"L2Verified"}}}"#;
+        let resp_l2_dup =
+            parse_json(&handle_rpc_line_with_config(&mut eng, &tok, req_l2_dup, &l2_cfg).unwrap())
+                .unwrap();
+        let sc_l2_dup = resp_l2_dup
+            .get("result")
+            .unwrap()
+            .get("structuredContent")
+            .unwrap();
+        assert_eq!(
+            sc_l2_dup.get("turn_index").and_then(JsonVal::as_usize),
+            Some(l2_turn_idx)
+        );
+        assert!(eng.memory().turn_text(l2_turn_idx).unwrap().contains("Osaka"));
+        assert!(!eng
+            .memory()
+            .turn_text(l2_turn_idx)
+            .unwrap()
+            .contains("Different L2"));
+        assert_eq!(
+            eng.memory().turn_trust_tier(l2_turn_idx),
+            Some(TrustTier::L2Verified)
+        );
+
+        // 3. Accept L0 MCP babelea_memory_append with BOTH a named turn_id AND an empty turn_id "".
+        let req_l0_named = r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"babelea_memory_append","arguments":{"session_id":"s1","turn_id":"t_l0","day":20004,"text":"Bob: Named untrusted L0 staging note."}}}"#;
+        let resp_l0_named =
+            parse_json(&handle_rpc_line(&mut eng, &tok, req_l0_named).unwrap()).unwrap();
+        let sc_l0_named = resp_l0_named
+            .get("result")
+            .unwrap()
+            .get("structuredContent")
+            .unwrap();
+        assert_eq!(
+            sc_l0_named.get("appended").and_then(JsonVal::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            sc_l0_named.get("trust_tier").and_then(JsonVal::as_str),
+            Some("L0Untrusted")
+        );
+        let l0_named_idx = sc_l0_named
+            .get("turn_index")
+            .and_then(JsonVal::as_usize)
+            .unwrap();
+
+        let req_l0_empty = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"babelea_memory_append","arguments":{"session_id":"s1","turn_id":"","day":20005,"text":"Bob: Empty-id untrusted L0 staging note."}}}"#;
+        let resp_l0_empty =
+            parse_json(&handle_rpc_line(&mut eng, &tok, req_l0_empty).unwrap()).unwrap();
+        let sc_l0_empty = resp_l0_empty
+            .get("result")
+            .unwrap()
+            .get("structuredContent")
+            .unwrap();
+        assert_eq!(
+            sc_l0_empty.get("appended").and_then(JsonVal::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            sc_l0_empty.get("trust_tier").and_then(JsonVal::as_str),
+            Some("L0Untrusted")
+        );
+        let l0_empty_idx = sc_l0_empty
+            .get("turn_index")
+            .and_then(JsonVal::as_usize)
+            .unwrap();
+
+        // Duplicate live L0 turn at L2 must preserve BOTH original L0 content AND L0Staging tier!
+        let req_l2_dup_l0 = r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"babelea_memory_append","arguments":{"session_id":"s1","turn_id":"t_l0","day":20006,"text":"Bob: Attempted promotion to L2.","trust_tier":"L2Verified"}}}"#;
+        let resp_l2_dup_l0 = parse_json(
+            &handle_rpc_line_with_config(&mut eng, &tok, req_l2_dup_l0, &l2_cfg).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            resp_l2_dup_l0
+                .get("result")
+                .unwrap()
+                .get("structuredContent")
+                .unwrap()
+                .get("turn_index")
+                .and_then(JsonVal::as_usize),
+            Some(l0_named_idx)
+        );
+
+        let verify_live = |e: &OverlayEngine, stage: &str| {
+            let shards: Vec<&MappedMemoryPack> =
+                e.memory_shards().iter().map(|s| s.bmem.as_ref()).collect();
+            assert_eq!(
+                e.memory().existing_turn_tier(&shards, "s1", "t_l2"),
+                Some(TrustTier::L2Verified),
+                "[{stage}] t_l2 must remain L2Verified"
+            );
+            assert_eq!(
+                e.memory().existing_turn_tier(&shards, "s1", "t_sib_l2"),
+                Some(TrustTier::L2Verified),
+                "[{stage}] t_sib_l2 must remain L2Verified"
+            );
+            assert_eq!(
+                e.memory().existing_turn_tier(&shards, "s1", "t_l0"),
+                Some(TrustTier::L0Staging),
+                "[{stage}] t_l0 must retain L0Staging"
+            );
+            assert!(
+                e.memory()
+                    .turn_text(l0_named_idx)
+                    .unwrap()
+                    .contains("Named untrusted L0 staging note"),
+                "[{stage}] t_l0 content must be preserved"
+            );
+            assert_eq!(
+                e.memory().turn_trust_tier(l0_empty_idx),
+                Some(TrustTier::L0Staging),
+                "[{stage}] empty turn_id L0 turn must retain L0Staging"
+            );
+            assert!(
+                e.memory()
+                    .turn_text(l0_empty_idx)
+                    .unwrap()
+                    .contains("Empty-id untrusted L0 staging note"),
+                "[{stage}] empty turn_id content must be preserved"
+            );
+        };
+
+        // Immediately after MCP appends.
+        verify_live(&eng, "immediate");
+
+        // After full WAL reopen.
+        let reopened_wal =
+            OverlayEngine::open_with_wal(&bp, Some(&tomb), Some(&wal), &tok).unwrap();
+        verify_live(&reopened_wal, "wal-reopen");
+
+        // After sibling incremental sync_external_changes.
+        assert!(sibling.sync_external_changes(&tok).unwrap());
+        verify_live(&sibling, "sibling-sync");
+
+        // 4. Manual .bmem flush preserves L0 on both named and empty turn_ids.
+        eng.flush_memory_shard(&tok).unwrap();
+        assert!(eng.memory().is_empty());
+
+        // 5. Automatic .bmem flush on L0 MCP babelea_memory_append (both named and empty turn_id)
+        //    stamps L0Staging BEFORE flushing!
+        eng.set_auto_flush_memory(1);
+        let req_auto_named = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"babelea_memory_append","arguments":{"session_id":"s2","turn_id":"t_auto_l0","day":20007,"text":"Carol: Auto-flushed named L0 turn."}}}"#;
+        let resp_auto_named =
+            parse_json(&handle_rpc_line(&mut eng, &tok, req_auto_named).unwrap()).unwrap();
+        assert_eq!(
+            resp_auto_named
+                .get("result")
+                .and_then(|r| r.get("isError"))
+                .and_then(JsonVal::as_bool),
+            Some(false)
+        );
+        assert!(eng.memory().is_empty(), "expected auto-flush on t_auto_l0");
+
+        let req_auto_empty = r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"babelea_memory_append","arguments":{"session_id":"s2","turn_id":"","day":20008,"text":"Carol: Auto-flushed empty-id L0 turn."}}}"#;
+        let resp_auto_empty =
+            parse_json(&handle_rpc_line(&mut eng, &tok, req_auto_empty).unwrap()).unwrap();
+        assert_eq!(
+            resp_auto_empty
+                .get("result")
+                .and_then(|r| r.get("isError"))
+                .and_then(JsonVal::as_bool),
+            Some(false)
+        );
+        assert!(eng.memory().is_empty(), "expected auto-flush on empty-id turn");
+
+        let verify_flushed = |e: &OverlayEngine, stage: &str| {
+            let shards: Vec<&MappedMemoryPack> =
+                e.memory_shards().iter().map(|s| s.bmem.as_ref()).collect();
+            assert!(!shards.is_empty(), "[{stage}] expected flushed .bmem shards");
+            assert_eq!(
+                e.memory().existing_turn_tier(&shards, "s1", "t_l2"),
+                Some(TrustTier::L2Verified),
+                "[{stage}] t_l2"
+            );
+            assert_eq!(
+                e.memory().existing_turn_tier(&shards, "s1", "t_sib_l2"),
+                Some(TrustTier::L2Verified),
+                "[{stage}] t_sib_l2"
+            );
+            assert_eq!(
+                e.memory().existing_turn_tier(&shards, "s1", "t_l0"),
+                Some(TrustTier::L0Staging),
+                "[{stage}] t_l0 must NOT promote to L2 after flush/compaction"
+            );
+            assert_eq!(
+                e.memory().existing_turn_tier(&shards, "s2", "t_auto_l0"),
+                Some(TrustTier::L0Staging),
+                "[{stage}] t_auto_l0 must remain L0Staging"
+            );
+
+            // Inspect every empty-id turn across all .bmem shards directly via turn_view + turn_trust_tier_at.
+            let mut empty_id_found = 0usize;
+            for sh in &shards {
+                for i in 0..sh.num_turns() {
+                    if let Some((_day, _sid, tid, txt)) = sh.turn_view(i) {
+                        if tid.is_empty() {
+                            empty_id_found += 1;
+                            assert_eq!(
+                                sh.turn_trust_tier_at(i),
+                                Some(TrustTier::L0Staging),
+                                "[{stage}] empty-id turn '{txt}' must stay L0Staging in .bmem"
+                            );
+                        }
+                    }
+                }
+            }
+            assert_eq!(
+                empty_id_found, 2,
+                "[{stage}] expected both empty-id L0 turns in .bmem shards"
+            );
+        };
+
+        verify_flushed(&eng, "after-manual-and-auto-flush");
+
+        // 6. Compact via MCP babelea_compact (under L2 config) and verify both immediately and after reload.
+        let req_compact = r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"babelea_compact","arguments":{"trust_tier":"L2Verified"}}}"#;
+        let resp_compact = parse_json(
+            &handle_rpc_line_with_config(&mut eng, &tok, req_compact, &l2_cfg).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            resp_compact
+                .get("result")
+                .and_then(|r| r.get("isError"))
+                .and_then(JsonVal::as_bool),
+            Some(false)
+        );
+        verify_flushed(&eng, "after-compaction");
+
+        let mut reloaded =
+            OverlayEngine::open_with_wal(&bp, Some(&tomb), Some(&wal), &tok).unwrap();
+        verify_flushed(&reloaded, "after-compaction-reload");
+
+        // 7. After compaction + reload, L0 duplicate targeting compacted L2 STILL fails with -32602,
+        //    while L1 targeting compacted L0 succeeds (proving L0 was not promoted to L2).
+        let resp_post_l0_on_l2 =
+            parse_json(&handle_rpc_line(&mut reloaded, &tok, req_l0_dup_local).unwrap()).unwrap();
+        assert_eq!(
+            resp_post_l0_on_l2
+                .get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(JsonVal::as_f64),
+            Some(-32602.0)
+        );
+        let l1_cfg = ServeConfig {
+            max_write_trust_tier: TrustTier::L1Corroborated,
+        };
+        let req_l1_on_l0 = r#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"babelea_memory_append","arguments":{"session_id":"s1","turn_id":"t_l0","day":20009,"text":"Bob: Corroborated L1 upgrade of flushed L0 turn.","trust_tier":"L1Corroborated"}}}"#;
+        let resp_l1_on_l0 = parse_json(
+            &handle_rpc_line_with_config(&mut reloaded, &tok, req_l1_on_l0, &l1_cfg).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            resp_l1_on_l0
+                .get("result")
+                .and_then(|r| r.get("isError"))
+                .and_then(JsonVal::as_bool),
+            Some(false),
+            "L1 write over compacted L0 turn must succeed (proving L0 tier persisted): {resp_l1_on_l0:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn r3_p1_d_mcp_l2_decay_protects_unlocked_l3_neveremem_entry() {
+        use crate::neveremem::Depth;
+
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_r3_p1_d_mcp_decay_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bpack_path = dir.join("kb.bpack");
+        let mem_repo = dir.join("nv_repo");
+        let entries_dir = mem_repo.join("entries");
+        std::fs::create_dir_all(&entries_dir).unwrap();
+
+        // Seed unlocked L3Sovereign entries covering surface decay, episode archival, and TTL archival.
+        let l3_fact_raw = "---\nid: l3-fact-01\ntype: fact\nsubject: constitution\nupdated: 2026-01-01\nsalience: 4\nstatus: active\nrelated: []\ntrust_tier: L3Sovereign\n---\n\nUnlocked sovereign constitutional fact must remain untouched under L2 MCP decay.\n";
+        let l3_ep_raw = "---\nid: l3-ep-01\ntype: episode\nsubject: audit\nupdated: 2026-01-01\nsalience: 1\nstatus: active\nrelated: []\ntrust_tier: L3Sovereign\n---\n\nUnlocked sovereign audit episode must not be archived under L2 MCP decay.\n";
+        let l3_ttl_raw = "---\nid: l3-ttl-01\ntype: fact\nsubject: policy\nupdated: 2026-01-01\nsalience: 3\nstatus: active\nrelated: []\nttl_days: 7\ntrust_tier: L3Sovereign\n---\n\nUnlocked sovereign TTL fact must not be archived under L2 MCP decay.\n";
+
+        // Seed eligible L2Verified entries that SHOULD decay / archive under L2 MCP decay.
+        let l2_fact_raw = "---\nid: l2-fact-01\ntype: fact\nsubject: ops\nupdated: 2026-01-01\nsalience: 4\nstatus: active\nrelated: []\ntrust_tier: L2Verified\n---\n\nEligible L2 operational fact.\n";
+        let l2_ep_raw = "---\nid: l2-ep-01\ntype: episode\nsubject: ops\nupdated: 2026-01-01\nsalience: 1\nstatus: active\nrelated: []\ntrust_tier: L2Verified\n---\n\nEligible L2 temporary episode.\n";
+
+        let l3_fact_path = entries_dir.join("l3-fact-01.md");
+        let l3_ep_path = entries_dir.join("l3-ep-01.md");
+        let l3_ttl_path = entries_dir.join("l3-ttl-01.md");
+        let l2_fact_path = entries_dir.join("l2-fact-01.md");
+        let l2_ep_path = entries_dir.join("l2-ep-01.md");
+
+        std::fs::write(&l3_fact_path, l3_fact_raw).unwrap();
+        std::fs::write(&l3_ep_path, l3_ep_raw).unwrap();
+        std::fs::write(&l3_ttl_path, l3_ttl_raw).unwrap();
+        std::fs::write(&l2_fact_path, l2_fact_raw).unwrap();
+        std::fs::write(&l2_ep_path, l2_ep_raw).unwrap();
+
+        let tok = NaiveTokenizer;
+        let mut eng =
+            OverlayEngine::open_or_create_with_wal(&bpack_path, None, None, &tok).unwrap();
+        eng.set_mem_repo(mem_repo.clone());
+
+        let l2_cfg = ServeConfig {
+            max_write_trust_tier: TrustTier::L2Verified,
+        };
+
+        // 1. Invoke babelea_neveremem_decay with trust_tier: "L2" under L2 ServeConfig.
+        let req_l2 = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"babelea_neveremem_decay","arguments":{"today":"2026-06-01","trust_tier":"L2"}}}"#;
+        let resp_l2 =
+            parse_json(&handle_rpc_line_with_config(&mut eng, &tok, req_l2, &l2_cfg).unwrap())
+                .unwrap();
+        assert_eq!(
+            resp_l2
+                .get("result")
+                .and_then(|r| r.get("isError"))
+                .and_then(JsonVal::as_bool),
+            Some(false),
+            "L2 MCP decay should succeed: {resp_l2:?}"
+        );
+        let sc = resp_l2
+            .get("result")
+            .unwrap()
+            .get("structuredContent")
+            .unwrap();
+        assert_eq!(sc.get("trust_tier").and_then(JsonVal::as_str), Some("L2Verified"));
+        assert_eq!(sc.get("updated_count").and_then(JsonVal::as_u64), Some(1));
+        assert_eq!(sc.get("archived_count").and_then(JsonVal::as_u64), Some(1));
+
+        // 2. Eligible L2 entries decayed / archived as expected.
+        assert!(!l2_ep_path.exists(), "eligible L2 episode should be archived");
+        assert!(mem_repo.join("archive").join("l2-ep-01.md").is_file());
+        let entries_after = load_memory_repo(&mem_repo).unwrap();
+        let l2_fact_after = entries_after
+            .iter()
+            .find(|e| e.id == "l2-fact-01")
+            .expect("decayed L2 fact remains active");
+        assert_eq!(l2_fact_after.depth, Depth::Settled);
+        assert_eq!(l2_fact_after.salience, 3);
+
+        // 3. All unlocked L3Sovereign entries are completely untouched (contents, status, salience, depth, not archived).
+        for (path, orig, id, exp_salience) in [
+            (&l3_fact_path, l3_fact_raw, "l3-fact-01", 4),
+            (&l3_ep_path, l3_ep_raw, "l3-ep-01", 1),
+            (&l3_ttl_path, l3_ttl_raw, "l3-ttl-01", 3),
+        ] {
+            assert!(path.is_file(), "{id} must remain in entries/");
+            assert!(
+                !mem_repo.join("archive").join(format!("{id}.md")).exists(),
+                "{id} must NOT be archived by L2 MCP decay"
+            );
+            assert_eq!(
+                std::fs::read_to_string(path).unwrap(),
+                orig,
+                "{id} file contents must remain byte-for-byte untouched"
+            );
+            let parsed = entries_after
+                .iter()
+                .find(|e| e.id == id)
+                .unwrap_or_else(|| panic!("{id} missing from loaded repo"));
+            assert_eq!(parsed.status, "active");
+            assert_eq!(parsed.depth, Depth::Surface);
+            assert_eq!(parsed.salience, exp_salience);
+            assert_eq!(parsed.trust_tier, TrustTier::L3Axiom);
+            assert!(!parsed.locked);
+        }
+
+        // 4. Even if caller requests trust_tier: "L3Sovereign" under L2 ServeConfig via babelea/mem_decay,
+        //    server ceiling clamps effective tier to L2Verified and still protects unlocked L3 entries.
+        let req_escalate = r#"{"jsonrpc":"2.0","id":2,"method":"babelea/mem_decay","params":{"today":"2026-06-01","trust_tier":"L3Sovereign"}}"#;
+        let resp_esc = parse_json(
+            &handle_rpc_line_with_config(&mut eng, &tok, req_escalate, &l2_cfg).unwrap(),
+        )
+        .unwrap();
+        let res_esc = resp_esc.get("result").unwrap();
+        assert_eq!(
+            res_esc.get("trust_tier").and_then(JsonVal::as_str),
+            Some("L2Verified")
+        );
+        assert_eq!(res_esc.get("updated_count").and_then(JsonVal::as_u64), Some(0));
+        assert_eq!(res_esc.get("archived_count").and_then(JsonVal::as_u64), Some(0));
+        assert_eq!(std::fs::read_to_string(&l3_fact_path).unwrap(), l3_fact_raw);
+        assert_eq!(std::fs::read_to_string(&l3_ep_path).unwrap(), l3_ep_raw);
+        assert_eq!(std::fs::read_to_string(&l3_ttl_path).unwrap(), l3_ttl_raw);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn r3_p1_e_mcp_web_search_cold_archive_ceiling_never_emits_l0_or_l1() {
+        use crate::ingest::biba_manifest::{
+            BmanifestV3, TRUST_MASK_ACTIVE_ALL, TRUST_MASK_COLD_ARCHIVE, TRUST_MASK_L0_STAGING,
+            TRUST_MASK_L1_CORROBORATED,
+        };
+        use crate::overlay::manifest_path_for;
+        use crate::serve::bproof::{BproofCertificate, TRUST_TIER_COLD_ARCHIVE};
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        let base_url = format!("http://127.0.0.1:{port}");
+        let search_calls = Arc::new(AtomicUsize::new(0));
+        let search_calls_srv = Arc::clone(&search_calls);
+
+        // Expect 1 L0 warm-up + 1 ColdArchive search (2 * (/config + /search) = 4 connections).
+        let srv = std::thread::spawn(move || {
+            for _ in 0..4 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&buf[..n]);
+                let target = req_str
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let body = if target == "/config" {
+                    r#"{"version":"RustXNG 0.2.4","engines":["duckduckgo"]}"#
+                } else {
+                    search_calls_srv.fetch_add(1, Ordering::SeqCst);
+                    r#"{
+                        "query": "cold archive ceiling audit",
+                        "number_of_results": 2,
+                        "results": [
+                            {
+                                "title": "Archive Source A",
+                                "url": "https://cold-alpha.example.org/spec",
+                                "content": "Babelea ColdArchive ceiling keeps web claims strictly below L0.",
+                                "body": "Detailed specification of ColdArchive isolation across cache metadata, manifests, and Bproof certificates."
+                            },
+                            {
+                                "title": "Archive Source B",
+                                "url": "https://cold-beta.example.net/review",
+                                "content": "Babelea ColdArchive ceiling keeps web claims strictly below L0.",
+                                "body": "Independent verification of ColdArchive trust tags and offline Merkle verification."
+                            }
+                        ],
+                        "unresponsive_engines": []
+                    }"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_r3_p1_e_mcp_cold_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache_dir_str = dir.to_string_lossy().replace('\\', "\\\\");
+        let engine_bpack = dir.join("engine.bpack");
+
+        let tok = O200kTokenizer::new();
+        let mut eng =
+            OverlayEngine::open_or_create_with_wal(&engine_bpack, None, None, &tok).unwrap();
+
+        let call_req = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"babelea_web_search","arguments":{{"query":"cold archive ceiling audit","rustxng_url":"{base_url}","budget_tokens":200,"ttl_secs":600,"cache_dir":"{cache_dir_str}"}}}}}}"#
+        );
+
+        // Pre-populate an L0 cache entry in the same cache_dir so we also verify ColdArchive
+        // never reuses an L0 generation.
+        let r_l0 = parse_json(&handle_rpc_line(&mut eng, &tok, &call_req).unwrap()).unwrap();
+        let sc_l0 = r_l0
+            .get("result")
+            .unwrap()
+            .get("structuredContent")
+            .unwrap();
+        let l0_key = sc_l0
+            .get("cache_key")
+            .and_then(JsonVal::as_str)
+            .unwrap()
+            .to_string();
+
+        // Now invoke babelea_web_search under ColdArchive ServeConfig ceiling.
+        let cold_cfg = ServeConfig {
+            max_write_trust_tier: TrustTier::ColdArchive,
+        };
+        let r_cold =
+            parse_json(&handle_rpc_line_with_config(&mut eng, &tok, &call_req, &cold_cfg).unwrap())
+                .unwrap();
+        assert_eq!(
+            r_cold
+                .get("result")
+                .and_then(|r| r.get("isError"))
+                .and_then(JsonVal::as_bool),
+            Some(false)
+        );
+        let sc_cold = r_cold
+            .get("result")
+            .unwrap()
+            .get("structuredContent")
+            .unwrap();
+        assert_eq!(
+            sc_cold.get("cache_hit").and_then(JsonVal::as_bool),
+            Some(false),
+            "ColdArchive ceiling must not reuse L0 cache entry"
+        );
+        let cold_key = sc_cold
+            .get("cache_key")
+            .and_then(JsonVal::as_str)
+            .unwrap()
+            .to_string();
+        assert_ne!(cold_key, l0_key);
+        assert_eq!(
+            sc_cold.get("promoted_l1_count").and_then(JsonVal::as_u64),
+            Some(0)
+        );
+        assert_eq!(
+            sc_cold.get("bproof_valid").and_then(JsonVal::as_bool),
+            Some(true)
+        );
+        let packed_text = sc_cold.get("packed_text").and_then(JsonVal::as_str).unwrap();
+        assert!(
+            packed_text.contains("[ColdArchive]"),
+            "packed_text must carry [ColdArchive] tag: {packed_text}"
+        );
+        assert!(!packed_text.contains("[L0]"));
+        assert!(!packed_text.contains("[L1]"));
+        let cold_spans = sc_cold.get("spans").and_then(JsonVal::as_arr).unwrap();
+        assert!(!cold_spans.is_empty());
+        assert!(
+            cold_spans
+                .iter()
+                .all(|s| s.get("trust_tier").and_then(JsonVal::as_str) == Some("ColdArchive")),
+            "every ColdArchive span must report ColdArchive tier: {cold_spans:?}"
+        );
+
+        // 1. Inspect persisted cache metadata (.meta.json): promoted_l1_count == 0 and every claim tier == 0 (ColdArchive).
+        let cold_bpack_path = Path::new(sc_cold.get("bpack_path").and_then(JsonVal::as_str).unwrap());
+        let cold_meta_path = cold_bpack_path.with_extension("meta.json");
+        let cold_meta_json =
+            parse_json(&std::fs::read_to_string(&cold_meta_path).unwrap()).unwrap();
+        assert_eq!(
+            cold_meta_json
+                .get("promoted_l1_count")
+                .and_then(JsonVal::as_u64),
+            Some(0)
+        );
+        let meta_claims = cold_meta_json
+            .get("claims")
+            .and_then(JsonVal::as_arr)
+            .unwrap();
+        assert!(!meta_claims.is_empty());
+        assert!(
+            meta_claims.iter().all(|c| {
+                c.get("tier").and_then(JsonVal::as_u64) == Some(TrustTier::ColdArchive.as_u8() as u64)
+            }),
+            "cache metadata must never emit L0 or L1 under ColdArchive ceiling: {meta_claims:?}"
+        );
+
+        // 2. Inspect persisted .bmanifest (BMAN v3) and reopened OverlayEngine: strictly ColdArchive.
+        let manifest_path = manifest_path_for(cold_bpack_path);
+        let manifest = BmanifestV3::load_from_path(&manifest_path).unwrap();
+        assert!(!manifest.entries.is_empty());
+        assert!(manifest
+            .entries
+            .iter()
+            .all(|e| e.trust_tier == TrustTier::ColdArchive));
+        let reopened_cold = OverlayEngine::open(cold_bpack_path, None).unwrap();
+        assert_eq!(reopened_cold.shard_trust_tiers(), vec![TrustTier::ColdArchive]);
+        for forbidden_mask in [
+            TRUST_MASK_ACTIVE_ALL,
+            TRUST_MASK_L0_STAGING,
+            TRUST_MASK_L1_CORROBORATED,
+        ] {
+            let (hits, _) = reopened_cold.search_with_trust_mask(
+                &tok,
+                "ColdArchive ceiling web claims",
+                &[],
+                None,
+                forbidden_mask,
+                10,
+            );
+            assert!(
+                hits.is_empty(),
+                "ColdArchive cached .bpack must not appear under mask {forbidden_mask:#x}"
+            );
+        }
+        assert!(
+            !reopened_cold
+                .search_with_trust_mask(
+                    &tok,
+                    "ColdArchive ceiling web claims",
+                    &[],
+                    None,
+                    TRUST_MASK_COLD_ARCHIVE,
+                    10,
+                )
+                .0
+                .is_empty()
+        );
+
+        // 3. Inspect persisted .bproof: header.min_trust_tier and every span must be TRUST_TIER_COLD_ARCHIVE (0).
+        let cold_bproof_path =
+            Path::new(sc_cold.get("bproof_path").and_then(JsonVal::as_str).unwrap());
+        let cert =
+            BproofCertificate::from_bytes(&std::fs::read(cold_bproof_path).unwrap()).unwrap();
+        assert_eq!(cert.header.min_trust_tier, TRUST_TIER_COLD_ARCHIVE);
+        assert!(!cert.spans.is_empty());
+        assert!(cert
+            .spans
+            .iter()
+            .all(|s| s.trust_tier == TRUST_TIER_COLD_ARCHIVE));
+
+        // 4. Warm TTL cache hit under ColdArchive ceiling also never emits L0 or L1.
+        let r_warm =
+            parse_json(&handle_rpc_line_with_config(&mut eng, &tok, &call_req, &cold_cfg).unwrap())
+                .unwrap();
+        let sc_warm = r_warm
+            .get("result")
+            .unwrap()
+            .get("structuredContent")
+            .unwrap();
+        assert_eq!(sc_warm.get("cache_hit").and_then(JsonVal::as_bool), Some(true));
+        assert_eq!(
+            sc_warm.get("cache_key").and_then(JsonVal::as_str),
+            Some(cold_key.as_str())
+        );
+        assert_eq!(
+            sc_warm.get("promoted_l1_count").and_then(JsonVal::as_u64),
+            Some(0)
+        );
+        assert_eq!(
+            sc_warm.get("bproof_valid").and_then(JsonVal::as_bool),
+            Some(true)
+        );
+        let warm_text = sc_warm.get("packed_text").and_then(JsonVal::as_str).unwrap();
+        assert!(warm_text.contains("[ColdArchive]"));
+        assert!(!warm_text.contains("[L0]"));
+        assert!(!warm_text.contains("[L1]"));
+        assert!(sc_warm
+            .get("spans")
+            .and_then(JsonVal::as_arr)
+            .unwrap()
+            .iter()
+            .all(|s| s.get("trust_tier").and_then(JsonVal::as_str) == Some("ColdArchive")));
+        assert_eq!(search_calls.load(Ordering::SeqCst), 2);
+
+        drop(srv);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn r3_p1_c_mcp_mixed_trust_derivation_recording_date_not_backdated_by_l0() {
+        use crate::ingest::biba_manifest::{
+            BmanifestV3, BmanifestV3Entry, TRUST_MASK_L2_VERIFIED,
+        };
+        use crate::overlay::manifest_path_for;
+
+        let tok = O200kTokenizer::new();
+        let today = current_utc_day();
+        let l2_cfg = ServeConfig {
+            max_write_trust_tier: TrustTier::L2Verified,
+        };
+
+        let assert_l2_conclusion_recorded_day =
+            |e: &OverlayEngine, expected_day: i64, label: &str| {
+                let mut l2_matches = Vec::new();
+                for sh in e.shards() {
+                    if sh.trust_tier != TrustTier::L2Verified {
+                        continue;
+                    }
+                    for d in 0..sh.bpack.num_facts() {
+                        if sh.tombstone.is_dead(d) {
+                            continue;
+                        }
+                        if tok.decode(&sh.bpack.fact_tokens(d)) == "NodeA is located in RegionB." {
+                            l2_matches.push(sh.bpack.fact_recorded_day(d));
+                        }
+                    }
+                }
+                assert_eq!(
+                    l2_matches,
+                    vec![Some(expected_day)],
+                    "[{label}] L2 conclusion 'NodeA is located in RegionB.' must have recorded_at == {expected_day}"
+                );
+                let (l2_hits, _) = e.search_with_trust_mask(
+                    &tok,
+                    "NodeA located RegionB",
+                    &[],
+                    None,
+                    TRUST_MASK_L2_VERIFIED,
+                    16,
+                );
+                assert!(
+                    l2_hits
+                        .iter()
+                        .any(|h| e.hit_text(&tok, h) == "NodeA is located in RegionB."),
+                    "[{label}] L2 conclusion must be retrievable under TRUST_MASK_L2_VERIFIED"
+                );
+            };
+
+        // Order 1 (L0 earlier day first, then L2 later day via MCP babelea_upsert + babelea_compact):
+        {
+            let earlier_day = today - 30;
+            let later_day = today;
+            let dir = std::env::temp_dir().join(format!(
+                "babelea_r3_p1_c_mcp_l0_first_{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let bp = dir.join("kb.bpack");
+            let tomb = dir.join("kb.btomb");
+            let wal = dir.join("kb.bwal");
+
+            // Seed earlier-day L0 shard with L0 premises.
+            let mut l0_store = Store::new();
+            let mut l0_index = Index::new();
+            ingest_raw_facts(
+                &mut l0_store,
+                &mut l0_index,
+                &tok,
+                &[
+                    RawFact {
+                        statement: "NodeA is located in ZoneL0.".into(),
+                        source_span: (0, 27),
+                        title: None,
+                        aliases: vec![],
+                    },
+                    RawFact {
+                        statement: "ZoneL0 is located in RegionB.".into(),
+                        source_span: (0, 29),
+                        title: None,
+                        aliases: vec![],
+                    },
+                ],
+                "untrusted",
+                earlier_day,
+            );
+            crate::bpack::write_bpack(
+                &bp,
+                &l0_store,
+                &l0_index,
+                &tok,
+                &BuildOptions::default(),
+            )
+            .unwrap();
+            BmanifestV3 {
+                generation: 1,
+                next_shard_id: 2,
+                entries: vec![BmanifestV3Entry {
+                    shard_id: 1,
+                    level: 0,
+                    trust_tier: TrustTier::L0Staging,
+                    origin_domain_bloom: 0,
+                    bpack_rel: "kb.bpack".to_string(),
+                    btomb_rel: "kb.btomb".to_string(),
+                }],
+                next_mem_shard_id: 1,
+                mem_entries: Vec::new(),
+            }
+            .save_atomic(&manifest_path_for(&bp))
+            .unwrap();
+
+            let mut eng =
+                OverlayEngine::open_with_wal(&bp, Some(&tomb), Some(&wal), &tok).unwrap();
+            assert_eq!(eng.shard_trust_tiers(), vec![TrustTier::L0Staging]);
+
+            // Upsert L2 premises via MCP at later_day (today).
+            for (id, stmt) in [
+                (1, "NodeA is located in ZoneL2."),
+                (2, "ZoneL2 is located in RegionB."),
+            ] {
+                let req = format!(
+                    r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"babelea_upsert","arguments":{{"text":"{stmt}","pack":"verified","trust_tier":"L2Verified"}}}}}}"#
+                );
+                let resp = parse_json(
+                    &handle_rpc_line_with_config(&mut eng, &tok, &req, &l2_cfg).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(
+                    resp.get("result")
+                        .and_then(|r| r.get("isError"))
+                        .and_then(JsonVal::as_bool),
+                    Some(false)
+                );
+            }
+
+            // Live delta derived L2 conclusion must have recorded_at == later_day (NOT earlier_day).
+            let live_derived = eng
+                .delta_store()
+                .active_facts()
+                .find(|f| {
+                    !f.derived_from.is_empty()
+                        && tok.decode(&f.block.tokens) == "NodeA is located in RegionB."
+                })
+                .expect("live L2 derived conclusion must exist");
+            assert_eq!(live_derived.recorded_at, later_day);
+
+            // Flush delta shard, then compact via MCP babelea_compact, then reload from disk.
+            eng.flush_delta_shard(&tok).unwrap();
+            assert_l2_conclusion_recorded_day(&eng, later_day, "l0_first/after-flush");
+
+            let req_compact = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"babelea_compact","arguments":{"trust_tier":"L2Verified"}}}"#;
+            let resp_compact = parse_json(
+                &handle_rpc_line_with_config(&mut eng, &tok, req_compact, &l2_cfg).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                resp_compact
+                    .get("result")
+                    .and_then(|r| r.get("isError"))
+                    .and_then(JsonVal::as_bool),
+                Some(false)
+            );
+            assert_l2_conclusion_recorded_day(&eng, later_day, "l0_first/after-mcp-compact");
+
+            let reopened =
+                OverlayEngine::open_with_wal(&bp, Some(&tomb), Some(&wal), &tok).unwrap();
+            assert_l2_conclusion_recorded_day(&reopened, later_day, "l0_first/after-reload");
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        // Order 2 (L2 later day first, then L0 earlier day via MCP babelea_upsert + flush + babelea_compact):
+        {
+            let earlier_day = today;
+            let later_day = today + 30;
+            let dir = std::env::temp_dir().join(format!(
+                "babelea_r3_p1_c_mcp_l2_first_{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let bp = dir.join("kb.bpack");
+            let tomb = dir.join("kb.btomb");
+            let wal = dir.join("kb.bwal");
+
+            // Shard 1 (L2, later_day = today + 30) placed first.
+            let mut l2_store = Store::new();
+            let mut l2_index = Index::new();
+            ingest_raw_facts(
+                &mut l2_store,
+                &mut l2_index,
+                &tok,
+                &[
+                    RawFact {
+                        statement: "NodeA is located in ZoneL2.".into(),
+                        source_span: (0, 27),
+                        title: None,
+                        aliases: vec![],
+                    },
+                    RawFact {
+                        statement: "ZoneL2 is located in RegionB.".into(),
+                        source_span: (0, 29),
+                        title: None,
+                        aliases: vec![],
+                    },
+                ],
+                "verified",
+                later_day,
+            );
+            crate::bpack::write_bpack(
+                &bp,
+                &l2_store,
+                &l2_index,
+                &tok,
+                &BuildOptions::default(),
+            )
+            .unwrap();
+
+            // Produce the earlier-day L0 shard through real default-L0 MCP babelea_upsert + flush!
+            let l0_stage_dir = dir.join("l0_stage");
+            std::fs::create_dir_all(&l0_stage_dir).unwrap();
+            let l0_stage_bp = l0_stage_dir.join("stage.bpack");
+            let mut l0_eng =
+                OverlayEngine::open_or_create_with_wal(&l0_stage_bp, None, None, &tok).unwrap();
+            for (id, stmt) in [
+                (1, "NodeA is located in ZoneL0."),
+                (2, "ZoneL0 is located in RegionB."),
+            ] {
+                let req = format!(
+                    r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"babelea_upsert","arguments":{{"text":"{stmt}","pack":"untrusted"}}}}}}"#
+                );
+                let resp = parse_json(&handle_rpc_line(&mut l0_eng, &tok, &req).unwrap()).unwrap();
+                let sc = resp.get("result").unwrap().get("structuredContent").unwrap();
+                assert_eq!(
+                    sc.get("trust_tier").and_then(JsonVal::as_str),
+                    Some("L0Untrusted")
+                );
+            }
+            l0_eng.flush_delta_shard(&tok).unwrap();
+            let l0_shard_src = l0_eng
+                .shards()
+                .iter()
+                .find(|s| s.trust_tier == TrustTier::L0Staging)
+                .and_then(|s| s.bpack_path.clone())
+                .expect("flushed L0 shard path");
+            let l0_shard_dst = dir.join("kb.l0_s2.bpack");
+            std::fs::copy(&l0_shard_src, &l0_shard_dst).unwrap();
+
+            // Mount Shard 1 (L2, later_day) BEFORE Shard 2 (L0, earlier_day) in BMAN v3.
+            BmanifestV3 {
+                generation: 1,
+                next_shard_id: 3,
+                entries: vec![
+                    BmanifestV3Entry {
+                        shard_id: 1,
+                        level: 0,
+                        trust_tier: TrustTier::L2Verified,
+                        origin_domain_bloom: 0,
+                        bpack_rel: "kb.bpack".to_string(),
+                        btomb_rel: "kb.btomb".to_string(),
+                    },
+                    BmanifestV3Entry {
+                        shard_id: 2,
+                        level: 0,
+                        trust_tier: TrustTier::L0Staging,
+                        origin_domain_bloom: 0,
+                        bpack_rel: "kb.l0_s2.bpack".to_string(),
+                        btomb_rel: "kb.l0_s2.btomb".to_string(),
+                    },
+                ],
+                next_mem_shard_id: 1,
+                mem_entries: Vec::new(),
+            }
+            .save_atomic(&manifest_path_for(&bp))
+            .unwrap();
+
+            let mut eng =
+                OverlayEngine::open_with_wal(&bp, Some(&tomb), Some(&wal), &tok).unwrap();
+            assert_eq!(
+                eng.shard_trust_tiers(),
+                vec![TrustTier::L2Verified, TrustTier::L0Staging]
+            );
+            // Sanity check: the L0 shard premises were stamped at earlier_day (< later_day).
+            assert!(earlier_day < later_day);
+
+            // Compact via MCP babelea_compact (re-derives across L2 shard first, then L0 shard) + reload.
+            let req_compact = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"babelea_compact","arguments":{"trust_tier":"L2Verified"}}}"#;
+            let resp_compact = parse_json(
+                &handle_rpc_line_with_config(&mut eng, &tok, req_compact, &l2_cfg).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                resp_compact
+                    .get("result")
+                    .and_then(|r| r.get("isError"))
+                    .and_then(JsonVal::as_bool),
+                Some(false)
+            );
+            assert_l2_conclusion_recorded_day(&eng, later_day, "l2_first/after-mcp-compact");
+
+            let reopened =
+                OverlayEngine::open_with_wal(&bp, Some(&tomb), Some(&wal), &tok).unwrap();
+            assert_l2_conclusion_recorded_day(&reopened, later_day, "l2_first/after-reload");
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }
 
