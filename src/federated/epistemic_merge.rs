@@ -49,6 +49,7 @@ pub struct EpistemicBranchInput<'a> {
     pub pack: &'a Bpack,
     pub tombstone: Option<&'a Tombstone>,
     pub sidecars: Option<&'a EpistemicSidecarMap>,
+    pub max_peer_trust_tier: Option<TrustTier>,
 }
 
 impl<'a> EpistemicBranchInput<'a> {
@@ -57,6 +58,7 @@ impl<'a> EpistemicBranchInput<'a> {
             pack,
             tombstone: None,
             sidecars: None,
+            max_peer_trust_tier: None,
         }
     }
 
@@ -70,12 +72,63 @@ impl<'a> EpistemicBranchInput<'a> {
         self
     }
 
+    pub fn with_max_peer_trust_tier(mut self, max_tier: TrustTier) -> Self {
+        self.max_peer_trust_tier = Some(max_tier);
+        self
+    }
+
+    #[inline]
+    fn clamp_tier(&self, tier: TrustTier) -> TrustTier {
+        match self.max_peer_trust_tier {
+            Some(cap) if tier > cap => cap,
+            _ => tier,
+        }
+    }
+
     #[inline]
     fn sidecar_for(&self, fact_id: FactId) -> FactEpistemicSidecar {
-        self.sidecars
+        let mut sc = self
+            .sidecars
             .and_then(|m| m.get(&fact_id).copied())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        sc.trust_tier = self.clamp_tier(sc.trust_tier);
+        sc
     }
+
+    #[inline]
+    fn effective_sidecar_for(&self, fact_id: FactId) -> FactEpistemicSidecar {
+        let sc = self.sidecar_for(fact_id);
+        let eff_tier = self.clamp_tier(sc.effective_trust_tier());
+        FactEpistemicSidecar {
+            trust_tier: eff_tier,
+            ..sc
+        }
+    }
+}
+
+/// Recorded when both `ours` and `theirs` concurrently modify the validity window
+/// or non-bloom sidecar metadata of the same `FactId` relative to `base`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MetadataConflict {
+    pub fact_id: FactId,
+    pub validity_conflict: bool,
+    pub sidecar_conflict: bool,
+    pub base_validity: (Option<Day>, Option<Day>),
+    pub ours_validity: (Option<Day>, Option<Day>),
+    pub theirs_validity: (Option<Day>, Option<Day>),
+    pub base_sidecar: FactEpistemicSidecar,
+    pub ours_sidecar: FactEpistemicSidecar,
+    pub theirs_sidecar: FactEpistemicSidecar,
+}
+
+#[inline]
+fn sidecar_meta_key(sc: &FactEpistemicSidecar) -> (TrustTier, Option<u64>, Option<u64>, bool) {
+    (
+        sc.trust_tier,
+        sc.subject_hash,
+        sc.relation_hash,
+        sc.single_valued,
+    )
 }
 
 /// Snapshot of one branch's fact participating in a [`MergeConflictFork`].
@@ -131,6 +184,7 @@ pub struct MergeExecutionStats {
     pub bilateral_retractions: usize,
     pub trust_promotions: usize,
     pub conflict_forks: usize,
+    pub metadata_conflicts: usize,
     pub bpe_reencodes_performed: usize,
     pub bpe_decodes_on_surviving_base: usize,
     pub bpe_decodes_on_changed_deltas: usize,
@@ -143,6 +197,7 @@ pub struct EpistemicMergeResult {
     pub merged_sidecars: EpistemicSidecarMap,
     pub trust_promotions: Vec<TrustPromotion>,
     pub conflict_forks: Vec<MergeConflictFork>,
+    pub metadata_conflicts: Vec<MetadataConflict>,
     pub stats: MergeExecutionStats,
 }
 
@@ -380,6 +435,7 @@ pub fn three_way_merge_epistemic_with_tokenizer<T: Tokenizer>(
     let mut stats = MergeExecutionStats::default();
     let mut merged_sidecars = EpistemicSidecarMap::new();
     let mut trust_promotions: Vec<TrustPromotion> = Vec::new();
+    let mut metadata_conflicts: Vec<MetadataConflict> = Vec::new();
 
     // Changed-only pools for divergent single-valued update fork detection.
     let mut retired_base_both: Vec<(u32, FactMetaV2)> = Vec::new();
@@ -471,9 +527,13 @@ pub fn three_way_merge_epistemic_with_tokenizer<T: Tokenizer>(
                 let b_sc = base.sidecar_for(fid);
                 let o_sc = ours.sidecar_for(fid);
                 let t_sc = theirs.sidecar_for(fid);
-                let merged_sc = merge_sidecars(&[b_sc, o_sc, t_sc]);
-                let base_eff_tier = b_sc.effective_trust_tier();
-                let new_eff_tier = merged_sc.effective_trust_tier();
+                let merged_sc = merge_sidecars_capped(&[
+                    (b_sc, base.max_peer_trust_tier),
+                    (o_sc, ours.max_peer_trust_tier),
+                    (t_sc, theirs.max_peer_trust_tier),
+                ]);
+                let base_eff_tier = base.effective_sidecar_for(fid).trust_tier;
+                let new_eff_tier = merged_sc.trust_tier;
                 if new_eff_tier > base_eff_tier {
                     stats.trust_promotions += 1;
                     trust_promotions.push(TrustPromotion {
@@ -490,6 +550,28 @@ pub fn three_way_merge_epistemic_with_tokenizer<T: Tokenizer>(
                 let (bd, bm, _) = b_slot.unwrap();
                 let (od, om, _) = o_slot.unwrap();
                 let (td, tm, _) = t_slot.unwrap();
+                let b_val = decode_meta_validity(&bm);
+                let o_val = decode_meta_validity(&om);
+                let t_val = decode_meta_validity(&tm);
+                let validity_conflict = o_val != b_val && t_val != b_val && o_val != t_val;
+                let bk = sidecar_meta_key(&b_sc);
+                let ok = sidecar_meta_key(&o_sc);
+                let tk = sidecar_meta_key(&t_sc);
+                let sidecar_conflict = ok != bk && tk != bk && ok != tk;
+                if validity_conflict || sidecar_conflict {
+                    stats.metadata_conflicts += 1;
+                    metadata_conflicts.push(MetadataConflict {
+                        fact_id: fid,
+                        validity_conflict,
+                        sidecar_conflict,
+                        base_validity: b_val,
+                        ours_validity: o_val,
+                        theirs_validity: t_val,
+                        base_sidecar: b_sc,
+                        ours_sidecar: o_sc,
+                        theirs_sidecar: t_sc,
+                    });
+                }
                 shared_live_decisions.push(SharedLiveCandidate { base_slot: Some((bd, bm)), ours_slot: (od, om), theirs_slot: (td, tm) });
             }
             // Single-sided retraction candidate by `theirs` (`base` had it, `ours` kept it, `theirs` deleted/tombstoned).
@@ -530,11 +612,7 @@ pub fn three_way_merge_epistemic_with_tokenizer<T: Tokenizer>(
                     ours_select_tomb.revive(od);
                     ours_only_added_raw.push((od, om));
                 }
-                let o_sc = ours.sidecar_for(fid);
-                let eff_sc = FactEpistemicSidecar {
-                    trust_tier: o_sc.effective_trust_tier(),
-                    ..o_sc
-                };
+                let eff_sc = ours.effective_sidecar_for(fid);
                 insert_nondefault_sidecar(&mut merged_sidecars, fid, eff_sc);
             }
             // `theirs`-only live fact (new addition OR revival on `theirs` while dead/superseded/absent on `base` & `ours`).
@@ -545,11 +623,7 @@ pub fn three_way_merge_epistemic_with_tokenizer<T: Tokenizer>(
                     theirs_select_tomb.revive(td);
                     theirs_only_added_raw.push((td, tm));
                 }
-                let t_sc = theirs.sidecar_for(fid);
-                let eff_sc = FactEpistemicSidecar {
-                    trust_tier: t_sc.effective_trust_tier(),
-                    ..t_sc
-                };
+                let eff_sc = theirs.effective_sidecar_for(fid);
                 insert_nondefault_sidecar(&mut merged_sidecars, fid, eff_sc);
             }
             // Convergent independent addition/revival of identical `FactId` on both `ours` and `theirs`!
@@ -558,11 +632,15 @@ pub fn three_way_merge_epistemic_with_tokenizer<T: Tokenizer>(
                 stats.merged_live_facts += 1;
                 let o_sc = ours.sidecar_for(fid);
                 let t_sc = theirs.sidecar_for(fid);
-                let prior_max_tier = o_sc
-                    .effective_trust_tier()
-                    .max(t_sc.effective_trust_tier());
-                let merged_sc = merge_sidecars(&[o_sc, t_sc]);
-                let new_eff_tier = merged_sc.effective_trust_tier();
+                let prior_max_tier = ours
+                    .effective_sidecar_for(fid)
+                    .trust_tier
+                    .max(theirs.effective_sidecar_for(fid).trust_tier);
+                let merged_sc = merge_sidecars_capped(&[
+                    (o_sc, ours.max_peer_trust_tier),
+                    (t_sc, theirs.max_peer_trust_tier),
+                ]);
+                let new_eff_tier = merged_sc.trust_tier;
                 if new_eff_tier > prior_max_tier {
                     stats.trust_promotions += 1;
                     trust_promotions.push(TrustPromotion {
@@ -855,6 +933,7 @@ pub fn three_way_merge_epistemic_with_tokenizer<T: Tokenizer>(
         merged_sidecars,
         trust_promotions,
         conflict_forks,
+        metadata_conflicts,
         stats,
     })
 }
@@ -1153,6 +1232,38 @@ fn merge_sidecars(items: &[FactEpistemicSidecar]) -> FactEpistemicSidecar {
     }
 }
 
+fn merge_sidecars_capped(
+    items: &[(FactEpistemicSidecar, Option<TrustTier>)],
+) -> FactEpistemicSidecar {
+    let capped: Vec<FactEpistemicSidecar> = items
+        .iter()
+        .map(|&(mut sc, cap)| {
+            if let Some(c) = cap {
+                if sc.trust_tier > c {
+                    sc.trust_tier = c;
+                }
+            }
+            sc
+        })
+        .collect();
+    let mut merged = merge_sidecars(&capped);
+    let combined_cap = items
+        .iter()
+        .map(|&(_, cap)| cap)
+        .try_fold(None::<TrustTier>, |acc, cap| match (acc, cap) {
+            (_, None) => None,
+            (None, Some(c)) => Some(Some(c)),
+            (Some(a), Some(c)) => Some(Some(a.max(c))),
+        })
+        .flatten();
+    if let Some(cap) = combined_cap {
+        if merged.trust_tier > cap {
+            merged.trust_tier = cap;
+        }
+    }
+    merged
+}
+
 fn insert_nondefault_sidecar(
     map: &mut EpistemicSidecarMap,
     fact_id: FactId,
@@ -1264,4 +1375,98 @@ mod tests {
         assert_eq!(fork.ours_fact.numeric_value.as_deref(), Some("12.0 MPa"));
         assert_eq!(fork.theirs_fact.numeric_value.as_deref(), Some("16.5 MPa"));
     }
+
+
+    #[test]
+    fn unit_issue_202_bloom_threshold_peer_cap_and_metadata_conflict() {
+        use crate::ingest::biba_manifest::domain_bloom64_mask;
+
+        let single_domain = domain_bloom64_mask(0x1234_5678);
+        assert_eq!(single_domain.count_ones(), 2);
+        assert_eq!(
+            TrustTier::L0.effective_with_domain_bloom(single_domain),
+            TrustTier::L0
+        );
+
+        let two_domains = domain_bloom64_mask(0x1111_2222) | domain_bloom64_mask(0x3333_4444);
+        assert!(two_domains.count_ones() >= 3);
+        assert_eq!(
+            TrustTier::L0.effective_with_domain_bloom(two_domains),
+            TrustTier::L1
+        );
+
+        let tok = O200kTokenizer::new();
+        let stmt_shared = "Shared pump rating is 42 bar.";
+        let stmt_remote_only = "Remote peer injected sovereign claim.";
+        let base = make_pack(&tok, &[stmt_shared]);
+        let ours = make_pack(&tok, &[stmt_shared]);
+        let theirs = make_pack(&tok, &[stmt_shared, stmt_remote_only]);
+
+        let shared_id = base.fact_meta_v2(0).unwrap().fact_id_hash;
+        let remote_id = (0..theirs.num_facts())
+            .find_map(|d| {
+                (theirs.fact_tokens(d) == tok.encode_text(stmt_remote_only))
+                    .then(|| theirs.fact_meta_v2(d).unwrap().fact_id_hash)
+            })
+            .unwrap();
+
+        let mut base_sc = EpistemicSidecarMap::new();
+        base_sc.insert(
+            shared_id,
+            FactEpistemicSidecar {
+                trust_tier: TrustTier::L0,
+                origin_domain_bloom: domain_bloom64_mask(0xaaaa_0001),
+                ..Default::default()
+            },
+        );
+        let mut ours_sc = EpistemicSidecarMap::new();
+        ours_sc.insert(
+            shared_id,
+            FactEpistemicSidecar {
+                trust_tier: TrustTier::L0,
+                subject_hash: Some(0x10),
+                origin_domain_bloom: domain_bloom64_mask(0xaaaa_0001),
+                ..Default::default()
+            },
+        );
+        let mut theirs_sc = EpistemicSidecarMap::new();
+        theirs_sc.insert(
+            shared_id,
+            FactEpistemicSidecar {
+                trust_tier: TrustTier::L3,
+                subject_hash: Some(0x20),
+                origin_domain_bloom: domain_bloom64_mask(0xbbbb_0002),
+                ..Default::default()
+            },
+        );
+        theirs_sc.insert(
+            remote_id,
+            FactEpistemicSidecar {
+                trust_tier: TrustTier::L3,
+                origin_domain_bloom: two_domains,
+                ..Default::default()
+            },
+        );
+
+        let res = three_way_merge_epistemic_with_tokenizer(
+            EpistemicBranchInput::new(&base).with_sidecars(Some(&base_sc)),
+            EpistemicBranchInput::new(&ours).with_sidecars(Some(&ours_sc)),
+            EpistemicBranchInput::new(&theirs)
+                .with_sidecars(Some(&theirs_sc))
+                .with_max_peer_trust_tier(TrustTier::L0),
+            Some(&tok),
+            &BuildOptions::default(),
+        )
+        .unwrap();
+
+        let remote_merged = res.merged_sidecars.get(&remote_id).unwrap();
+        assert_eq!(remote_merged.trust_tier, TrustTier::L0);
+        assert_eq!(res.metadata_conflicts.len(), 1);
+        assert_eq!(res.metadata_conflicts[0].fact_id, shared_id);
+        assert!(res.metadata_conflicts[0].sidecar_conflict);
+        assert_eq!(res.stats.metadata_conflicts, 1);
+        let shared_merged = res.merged_sidecars.get(&shared_id).unwrap();
+        assert!(shared_merged.trust_tier <= TrustTier::L1);
+    }
+
 }
