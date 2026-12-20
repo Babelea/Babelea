@@ -1366,10 +1366,25 @@ fn load_cache_meta(path: &Path) -> Result<CacheMetaFile, WebCacheError> {
                 .and_then(JsonVal::as_str)
                 .unwrap_or("")
                 .to_string();
-            let tier_raw = item
-                .get("tier")
-                .and_then(JsonVal::as_u64)
-                .ok_or_else(|| WebCacheError::Metadata("missing claim tier".to_string()))?;
+            let tier_raw = match item.get("tier") {
+                Some(JsonVal::UInt(u)) => *u,
+                Some(JsonVal::Num(n))
+                    if n.is_finite()
+                        && *n >= 0.0
+                        && n.fract() == 0.0
+                        && *n <= (u64::MAX as f64) =>
+                {
+                    *n as u64
+                }
+                Some(other) => {
+                    return Err(WebCacheError::Metadata(format!(
+                        "invalid claim tier {other:?}"
+                    )));
+                }
+                None => {
+                    return Err(WebCacheError::Metadata("missing claim tier".to_string()));
+                }
+            };
             let tier = u8::try_from(tier_raw)
                 .ok()
                 .and_then(TrustTier::from_u8)
@@ -1889,6 +1904,46 @@ mod tests {
         mismatched_cert.bproof = Some(forged_cert);
         mismatched_cert.bproof_path = PathBuf::new();
         assert!(verify_packed_bproof(&mismatched_cert).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn p2_e_load_cache_meta_rejects_fractional_and_negative_tiers() {
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_p2_e_fractional_tier_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let meta_path = dir.join("fractional.meta.json");
+
+        // Fractional tier like 1.5 must be rejected (never truncated to 1).
+        let fractional_json = r#"{"query":"q","created_epoch_secs":1700000000,"ttl_secs":3600,"promoted_l1_count":0,"quarantined_injection_count":0,"claims":[{"fact_id":1,"url":"https://example.com","title":"t","statement":"s","tier":1.5,"bsrc_byte_start":0,"bsrc_byte_len":1,"quarantined_directive":false}]}"#;
+        fs::write(&meta_path, fractional_json).unwrap();
+        assert!(
+            matches!(load_cache_meta(&meta_path), Err(WebCacheError::Metadata(_))),
+            "fractional tier 1.5 must be rejected"
+        );
+
+        // Negative tier must be rejected.
+        let neg_json = fractional_json.replace("\"tier\":1.5", "\"tier\":-1");
+        fs::write(&meta_path, neg_json).unwrap();
+        assert!(
+            matches!(load_cache_meta(&meta_path), Err(WebCacheError::Metadata(_))),
+            "negative tier must be rejected"
+        );
+
+        // Exact integer tier (both integer 1 and exact float 1.0) is accepted.
+        let int_json = fractional_json.replace("\"tier\":1.5", "\"tier\":1");
+        fs::write(&meta_path, int_json).unwrap();
+        let meta = load_cache_meta(&meta_path).unwrap();
+        assert_eq!(meta.claims[0].tier, TrustTier::L0Staging);
+
+        let exact_float_json = fractional_json.replace("\"tier\":1.5", "\"tier\":1.0");
+        fs::write(&meta_path, exact_float_json).unwrap();
+        let meta_f = load_cache_meta(&meta_path).unwrap();
+        assert_eq!(meta_f.claims[0].tier, TrustTier::L0Staging);
 
         let _ = fs::remove_dir_all(&dir);
     }

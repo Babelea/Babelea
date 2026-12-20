@@ -1728,6 +1728,20 @@ fn dispatch_tool_with_config<T: Tokenizer>(
                 .get("turn_id")
                 .and_then(JsonVal::as_str)
                 .ok_or_else(|| "missing required string 'turn_id'".to_string())?;
+            if session_id.len() > crate::memory::MAX_BMEM_SESSION_ID_BYTES {
+                return Err(DispatchError::InvalidParams(format!(
+                    "session_id exceeds maximum persisted length of {} bytes (got {} bytes)",
+                    crate::memory::MAX_BMEM_SESSION_ID_BYTES,
+                    session_id.len()
+                )));
+            }
+            if turn_id.len() > crate::memory::MAX_BMEM_TURN_ID_BYTES {
+                return Err(DispatchError::InvalidParams(format!(
+                    "turn_id exceeds maximum persisted length of {} bytes (got {} bytes)",
+                    crate::memory::MAX_BMEM_TURN_ID_BYTES,
+                    turn_id.len()
+                )));
+            }
             let text = args
                 .get("text")
                 .and_then(JsonVal::as_str)
@@ -1771,7 +1785,7 @@ fn dispatch_tool_with_config<T: Tokenizer>(
             } else {
                 text.to_string()
             };
-            let idx = engine
+            let (idx, appended, stored_tier) = engine
                 .append_memory_turn_with_biba_policy(
                     tokenizer,
                     session_id,
@@ -1782,11 +1796,11 @@ fn dispatch_tool_with_config<T: Tokenizer>(
                 )
                 .map_err(classify_io_error)?;
             Ok(obj(vec![
-                ("appended", JsonVal::Bool(true)),
+                ("appended", JsonVal::Bool(appended)),
                 ("quarantined_directive", JsonVal::Bool(false)),
                 (
                     "trust_tier",
-                    JsonVal::Str(effective_tier.as_str().to_string()),
+                    JsonVal::Str(stored_tier.as_str().to_string()),
                 ),
                 ("turn_index", JsonVal::Num(idx as f64)),
                 ("memory_turns", JsonVal::Num(engine.stats().memory_turns as f64)),
@@ -5148,6 +5162,14 @@ mod tests {
             .get("structuredContent")
             .unwrap();
         assert_eq!(
+            sc_l2_dup.get("appended").and_then(JsonVal::as_bool),
+            Some(false)
+        );
+        assert_eq!(
+            sc_l2_dup.get("trust_tier").and_then(JsonVal::as_str),
+            Some("L2Verified")
+        );
+        assert_eq!(
             sc_l2_dup.get("turn_index").and_then(JsonVal::as_usize),
             Some(l2_turn_idx)
         );
@@ -5211,14 +5233,21 @@ mod tests {
             &handle_rpc_line_with_config(&mut eng, &tok, req_l2_dup_l0, &l2_cfg).unwrap(),
         )
         .unwrap();
+        let sc_l2_dup_l0 = resp_l2_dup_l0
+            .get("result")
+            .unwrap()
+            .get("structuredContent")
+            .unwrap();
         assert_eq!(
-            resp_l2_dup_l0
-                .get("result")
-                .unwrap()
-                .get("structuredContent")
-                .unwrap()
-                .get("turn_index")
-                .and_then(JsonVal::as_usize),
+            sc_l2_dup_l0.get("appended").and_then(JsonVal::as_bool),
+            Some(false)
+        );
+        assert_eq!(
+            sc_l2_dup_l0.get("trust_tier").and_then(JsonVal::as_str),
+            Some("L0Untrusted")
+        );
+        assert_eq!(
+            sc_l2_dup_l0.get("turn_index").and_then(JsonVal::as_usize),
             Some(l0_named_idx)
         );
 
@@ -5809,8 +5838,9 @@ mod tests {
         };
 
         let assert_l2_conclusion_recorded_day =
-            |e: &OverlayEngine, expected_day: i64, label: &str| {
+            |e: &OverlayEngine, earlier_day: i64, expected_day: i64, label: &str| {
                 let mut l2_matches = Vec::new();
+                let mut conclusion_id = None;
                 for sh in e.shards() {
                     if sh.trust_tier != TrustTier::L2Verified {
                         continue;
@@ -5821,6 +5851,7 @@ mod tests {
                         }
                         if tok.decode(&sh.bpack.fact_tokens(d)) == "NodeA is located in RegionB." {
                             l2_matches.push(sh.bpack.fact_recorded_day(d));
+                            conclusion_id = sh.bpack.fact_meta(d).map(|m| m.fact_id_hash);
                         }
                     }
                 }
@@ -5828,6 +5859,15 @@ mod tests {
                     l2_matches,
                     vec![Some(expected_day)],
                     "[{label}] L2 conclusion 'NodeA is located in RegionB.' must have recorded_at == {expected_day}"
+                );
+                let fid = conclusion_id.expect("L2 conclusion fact_id must exist");
+                assert!(
+                    !crate::serve::bproof::check_fact_bitemporal_window(e, fid, earlier_day as i32),
+                    "[{label}] public check_fact_bitemporal_window must REJECT L0 earlier_day={earlier_day}"
+                );
+                assert!(
+                    crate::serve::bproof::check_fact_bitemporal_window(e, fid, expected_day as i32),
+                    "[{label}] public check_fact_bitemporal_window must ACCEPT L2 expected_day={expected_day}"
                 );
                 let (l2_hits, _) = e.search_with_trust_mask(
                     &tok,
@@ -5942,10 +5982,27 @@ mod tests {
                 })
                 .expect("live L2 derived conclusion must exist");
             assert_eq!(live_derived.recorded_at, later_day);
+            let live_derived_id = live_derived.id;
+            assert!(
+                !crate::serve::bproof::check_fact_bitemporal_window(
+                    &eng,
+                    live_derived_id,
+                    earlier_day as i32
+                ),
+                "[l0_first/live-delta] check_fact_bitemporal_window must reject L0 earlier_day"
+            );
+            assert!(
+                crate::serve::bproof::check_fact_bitemporal_window(
+                    &eng,
+                    live_derived_id,
+                    later_day as i32
+                ),
+                "[l0_first/live-delta] check_fact_bitemporal_window must accept L2 later_day"
+            );
 
             // Flush delta shard, then compact via MCP babelea_compact, then reload from disk.
             eng.flush_delta_shard(&tok).unwrap();
-            assert_l2_conclusion_recorded_day(&eng, later_day, "l0_first/after-flush");
+            assert_l2_conclusion_recorded_day(&eng, earlier_day, later_day, "l0_first/after-flush");
 
             let req_compact = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"babelea_compact","arguments":{"trust_tier":"L2Verified"}}}"#;
             let resp_compact = parse_json(
@@ -5959,11 +6016,21 @@ mod tests {
                     .and_then(JsonVal::as_bool),
                 Some(false)
             );
-            assert_l2_conclusion_recorded_day(&eng, later_day, "l0_first/after-mcp-compact");
+            assert_l2_conclusion_recorded_day(
+                &eng,
+                earlier_day,
+                later_day,
+                "l0_first/after-mcp-compact",
+            );
 
             let reopened =
                 OverlayEngine::open_with_wal(&bp, Some(&tomb), Some(&wal), &tok).unwrap();
-            assert_l2_conclusion_recorded_day(&reopened, later_day, "l0_first/after-reload");
+            assert_l2_conclusion_recorded_day(
+                &reopened,
+                earlier_day,
+                later_day,
+                "l0_first/after-reload",
+            );
 
             let _ = std::fs::remove_dir_all(&dir);
         }
@@ -6081,6 +6148,14 @@ mod tests {
             );
             // Sanity check: the L0 shard premises were stamped at earlier_day (< later_day).
             assert!(earlier_day < later_day);
+            // Before compaction: both L2 shard (idx 0, later_day) and L0 shard (idx 1, earlier_day)
+            // contain the derived conclusion; public check_fact_bitemporal_window must resolve L2!
+            assert_l2_conclusion_recorded_day(
+                &eng,
+                earlier_day,
+                later_day,
+                "l2_first/before-compact",
+            );
 
             // Compact via MCP babelea_compact (re-derives across L2 shard first, then L0 shard) + reload.
             let req_compact = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"babelea_compact","arguments":{"trust_tier":"L2Verified"}}}"#;
@@ -6095,14 +6170,163 @@ mod tests {
                     .and_then(JsonVal::as_bool),
                 Some(false)
             );
-            assert_l2_conclusion_recorded_day(&eng, later_day, "l2_first/after-mcp-compact");
+            assert_l2_conclusion_recorded_day(
+                &eng,
+                earlier_day,
+                later_day,
+                "l2_first/after-mcp-compact",
+            );
 
             let reopened =
                 OverlayEngine::open_with_wal(&bp, Some(&tomb), Some(&wal), &tok).unwrap();
-            assert_l2_conclusion_recorded_day(&reopened, later_day, "l2_first/after-reload");
+            assert_l2_conclusion_recorded_day(
+                &reopened,
+                earlier_day,
+                later_day,
+                "l2_first/after-reload",
+            );
 
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn p1_2_memory_append_enforces_bmem_id_byte_limits() {
+        use crate::memory::{MAX_BMEM_SESSION_ID_BYTES, MAX_BMEM_TURN_ID_BYTES};
+
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_p1_2_mem_id_limits_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bp = dir.join("kb.bpack");
+        let tomb = dir.join("kb.btomb");
+        let wal = dir.join("kb.bwal");
+        let tok = O200kTokenizer::new();
+        OverlayEngine::ensure_bpack_exists(&bp, &tok).unwrap();
+        let mut eng =
+            OverlayEngine::open_with_wal(&bp, Some(&tomb), Some(&wal), &tok).unwrap();
+
+        // 1. turn_id == 4,095 bytes succeeds via MCP babelea_memory_append.
+        let tid_ok = "t".repeat(MAX_BMEM_TURN_ID_BYTES);
+        let req_tid_ok = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"babelea_memory_append","arguments":{{"session_id":"s1","turn_id":"{tid_ok}","day":20000,"text":"Alice: exact max turn_id."}}}}}}"#
+        );
+        let resp_tid_ok = parse_json(&handle_rpc_line(&mut eng, &tok, &req_tid_ok).unwrap()).unwrap();
+        assert_eq!(
+            resp_tid_ok
+                .get("result")
+                .and_then(|r| r.get("structuredContent"))
+                .and_then(|s| s.get("appended"))
+                .and_then(JsonVal::as_bool),
+            Some(true)
+        );
+        assert_eq!(eng.stats().memory_turns, 1);
+
+        // 2. turn_id == 4,096 bytes fails with InvalidParams (isError=true via tools/call AND -32602 via direct RPC) without mutating state.
+        let tid_too_long = "t".repeat(MAX_BMEM_TURN_ID_BYTES + 1);
+        let req_tid_err_mcp = format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"babelea_memory_append","arguments":{{"session_id":"s1","turn_id":"{tid_too_long}","day":20001,"text":"Alice: overlong turn_id."}}}}}}"#
+        );
+        let resp_tid_err_mcp =
+            parse_json(&handle_rpc_line(&mut eng, &tok, &req_tid_err_mcp).unwrap()).unwrap();
+        assert_eq!(
+            resp_tid_err_mcp
+                .get("result")
+                .and_then(|r| r.get("isError"))
+                .and_then(JsonVal::as_bool),
+            Some(true),
+            "turn_id of 4,096 bytes must fail via tools/call: {resp_tid_err_mcp:?}"
+        );
+        let req_tid_err = format!(
+            r#"{{"jsonrpc":"2.0","id":20,"method":"babelea/memory_append","params":{{"session_id":"s1","turn_id":"{tid_too_long}","day":20001,"text":"Alice: overlong turn_id."}}}}"#
+        );
+        let resp_tid_err = parse_json(&handle_rpc_line(&mut eng, &tok, &req_tid_err).unwrap()).unwrap();
+        assert_eq!(
+            resp_tid_err
+                .get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(JsonVal::as_f64),
+            Some(-32602.0),
+            "turn_id of 4,096 bytes must fail with -32602: {resp_tid_err:?}"
+        );
+        assert_eq!(eng.stats().memory_turns, 1);
+
+        // 3. session_id == 65,535 bytes succeeds via MCP babelea_memory_append.
+        let sid_ok = "s".repeat(MAX_BMEM_SESSION_ID_BYTES);
+        let req_sid_ok = format!(
+            r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"babelea_memory_append","arguments":{{"session_id":"{sid_ok}","turn_id":"t_ok","day":20002,"text":"Alice: exact max session_id."}}}}}}"#
+        );
+        let resp_sid_ok = parse_json(&handle_rpc_line(&mut eng, &tok, &req_sid_ok).unwrap()).unwrap();
+        assert_eq!(
+            resp_sid_ok
+                .get("result")
+                .and_then(|r| r.get("structuredContent"))
+                .and_then(|s| s.get("appended"))
+                .and_then(JsonVal::as_bool),
+            Some(true)
+        );
+        assert_eq!(eng.stats().memory_turns, 2);
+
+        // 4. session_id == 65,536 bytes fails with InvalidParams (isError=true via tools/call AND -32602 via direct RPC) without mutating state.
+        let sid_too_long = "s".repeat(MAX_BMEM_SESSION_ID_BYTES + 1);
+        let req_sid_err_mcp = format!(
+            r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"babelea_memory_append","arguments":{{"session_id":"{sid_too_long}","turn_id":"t_err","day":20003,"text":"Alice: overlong session_id."}}}}}}"#
+        );
+        let resp_sid_err_mcp =
+            parse_json(&handle_rpc_line(&mut eng, &tok, &req_sid_err_mcp).unwrap()).unwrap();
+        assert_eq!(
+            resp_sid_err_mcp
+                .get("result")
+                .and_then(|r| r.get("isError"))
+                .and_then(JsonVal::as_bool),
+            Some(true),
+            "session_id of 65,536 bytes must fail via tools/call: {resp_sid_err_mcp:?}"
+        );
+        let req_sid_err = format!(
+            r#"{{"jsonrpc":"2.0","id":40,"method":"babelea/memory_append","params":{{"session_id":"{sid_too_long}","turn_id":"t_err","day":20003,"text":"Alice: overlong session_id."}}}}"#
+        );
+        let resp_sid_err = parse_json(&handle_rpc_line(&mut eng, &tok, &req_sid_err).unwrap()).unwrap();
+        assert_eq!(
+            resp_sid_err
+                .get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(JsonVal::as_f64),
+            Some(-32602.0),
+            "session_id of 65,536 bytes must fail with -32602: {resp_sid_err:?}"
+        );
+        assert_eq!(eng.stats().memory_turns, 2);
+
+        // 5. Direct OverlayEngine::append_memory_turn_with_biba_policy also rejects overlong IDs with InvalidInput.
+        assert_eq!(
+            eng.append_memory_turn_with_biba_policy(
+                &tok,
+                "s1",
+                tid_too_long,
+                20_004,
+                "Alice: direct overlong turn_id.",
+                TrustTier::L0Staging,
+            )
+            .unwrap_err()
+            .kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            eng.append_memory_turn_with_biba_policy(
+                &tok,
+                sid_too_long,
+                "t_ok",
+                20_005,
+                "Alice: direct overlong session_id.",
+                TrustTier::L0Staging,
+            )
+            .unwrap_err()
+            .kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

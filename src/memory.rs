@@ -1751,6 +1751,11 @@ const TURN_FLAG_USER: u16 = 1 << 13;
 const TURN_FLAG_ASSISTANT: u16 = 1 << 14;
 const TURN_TID_LEN_MASK: u16 = 0x0FFF;
 
+/// Maximum UTF-8 byte length of a persisted `.bmem` `session_id` (`u16::MAX`).
+pub(crate) const MAX_BMEM_SESSION_ID_BYTES: usize = 65_535;
+/// Maximum UTF-8 byte length of a persisted `.bmem` `turn_id` (`0x0FFF`).
+pub(crate) const MAX_BMEM_TURN_ID_BYTES: usize = 4_095;
+
 fn bmem_fnv1a(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for &b in bytes {
@@ -2111,11 +2116,11 @@ impl MemoryIndex {
                     ".bmem v3 string_pool offset exceeds u32::MAX (4 GiB)",
                 )
             })?;
-            let sid_bytes = truncate_utf8_bytes(&t.session_id, u16::MAX as usize);
+            let sid_bytes = truncate_utf8_bytes(&t.session_id, MAX_BMEM_SESSION_ID_BYTES);
             let sid_len = sid_bytes.len();
             string_pool.extend_from_slice(sid_bytes);
 
-            let tid_bytes = truncate_utf8_bytes(&t.turn_id, TURN_TID_LEN_MASK as usize);
+            let tid_bytes = truncate_utf8_bytes(&t.turn_id, MAX_BMEM_TURN_ID_BYTES);
             let tid_len = tid_bytes.len();
             string_pool.extend_from_slice(tid_bytes);
 
@@ -3444,27 +3449,65 @@ pub fn merge_bmem_shards<T: Tokenizer>(
     if shards.is_empty() {
         return Ok(MemoryIndex::new().to_bytes());
     }
-    // Fallback if any legacy v2 shard is included: upgrade cleanly to `.bmem` v3 via `MemoryIndex`,
-    // preserving all v2/v3 turns and their exact trust tiers (with latest-wins deduplication)
-    // whether or not a tokenizer is provided.
-    if shards.iter().any(|s| s.version() < 3) {
-        let mut combined = MemoryIndex::new();
-        let mut seen_turns: HashSet<(String, String)> = HashSet::new();
-        let mut staged: Vec<(Day, String, String, String, TrustTier)> = Vec::new();
-        for sh in shards.iter().rev() {
-            for ti in (0..sh.num_turns()).rev() {
-                if let Some((day, sid, tid, txt)) = sh.turn_view(ti) {
+    // Compute Biba-safe deduplication keep masks across `shards[0..K]` (oldest -> newest):
+    // for non-empty `(session_id, turn_id)` keys, a newer candidate replaces an earlier turn
+    // ONLY when `candidate_tier >= existing_tier`; a lower-tier turn NEVER overwrites a
+    // higher-tier turn.
+    let mut keep_masks: Vec<Vec<bool>> = shards
+        .iter()
+        .map(|s| vec![false; s.num_turns()])
+        .collect();
+    let mut best_for_key: HashMap<(String, String), (usize, usize, TrustTier)> = HashMap::new();
+    for (s_idx, sh) in shards.iter().enumerate() {
+        for ti in 0..sh.num_turns() {
+            if let Some((_, sid, tid, _)) = sh.turn_view(ti) {
+                if tid.is_empty() {
+                    keep_masks[s_idx][ti] = true;
+                } else {
+                    let candidate_tier = sh
+                        .turn_trust_tier_at(ti)
+                        .unwrap_or(TrustTier::L2Verified);
                     let key = (sid.to_string(), tid.to_string());
-                    if tid.is_empty() || seen_turns.insert(key) {
-                        let tier = sh.turn_trust_tier_at(ti).unwrap_or(TrustTier::L2Verified);
-                        staged.push((day, sid.to_string(), tid.to_string(), txt.to_string(), tier));
+                    match best_for_key.entry(key) {
+                        std::collections::hash_map::Entry::Vacant(v) => {
+                            keep_masks[s_idx][ti] = true;
+                            v.insert((s_idx, ti, candidate_tier));
+                        }
+                        std::collections::hash_map::Entry::Occupied(mut o) => {
+                            let (prev_s, prev_ti, existing_tier) = *o.get();
+                            if candidate_tier >= existing_tier {
+                                keep_masks[prev_s][prev_ti] = false;
+                                keep_masks[s_idx][ti] = true;
+                                o.insert((s_idx, ti, candidate_tier));
+                            }
+                        }
                     }
                 }
             }
         }
-        staged.reverse();
-        for (day, sid, tid, txt, tier) in staged {
-            combined.add_turn_raw_with_tier(sid, tid, day, &txt, tier);
+    }
+
+    // Fallback if any legacy v2 shard is included: upgrade cleanly to `.bmem` v3 via `MemoryIndex`,
+    // preserving all v2/v3 turns and their exact trust tiers (with Biba-safe latest-wins
+    // deduplication) whether or not a tokenizer is provided.
+    if shards.iter().any(|s| s.version() < 3) {
+        let mut combined = MemoryIndex::new();
+        for (s_idx, sh) in shards.iter().enumerate() {
+            for ti in 0..sh.num_turns() {
+                if !keep_masks[s_idx][ti] {
+                    continue;
+                }
+                if let Some((day, sid, tid, txt)) = sh.turn_view(ti) {
+                    let tier = sh.turn_trust_tier_at(ti).unwrap_or(TrustTier::L2Verified);
+                    combined.add_turn_raw_with_tier(
+                        sid.to_string(),
+                        tid.to_string(),
+                        day,
+                        txt,
+                        tier,
+                    );
+                }
+            }
         }
         for sh in shards {
             for (k, exps) in sh.lexicon_entries() {
@@ -3478,20 +3521,6 @@ pub fn merge_bmem_shards<T: Tokenizer>(
     }
 
     // Pure `.bmem` v3 binary merge: zero re-stemming, zero `normalize_text`, zero BPE re-tokenization!
-    let mut keep_masks: Vec<Vec<bool>> = shards
-        .iter()
-        .map(|s| vec![false; s.num_turns()])
-        .collect();
-    let mut seen_keys: HashSet<(String, String)> = HashSet::new();
-    for (s_idx, sh) in shards.iter().enumerate().rev() {
-        for ti in (0..sh.num_turns()).rev() {
-            if let Some((_, sid, tid, _)) = sh.turn_view(ti) {
-                if tid.is_empty() || seen_keys.insert((sid.to_string(), tid.to_string())) {
-                    keep_masks[s_idx][ti] = true;
-                }
-            }
-        }
-    }
 
     let all_have_tokens = shards
         .iter()
@@ -6094,6 +6123,146 @@ mod tests {
             assert_eq!(
                 MemoryIndex::from_bytes(&raw, &tok).err().unwrap().kind(),
                 std::io::ErrorKind::InvalidData
+            );
+        }
+    }
+
+    #[test]
+    fn p1_2_merge_bmem_shards_prevents_lower_tier_overwrite_in_v3_and_v2_fallback() {
+        let tok = O200kTokenizer::new();
+
+        // Older v3 shard with protected L2/L3 turns and an L0 turn eligible for higher-tier upgrade.
+        let mut old_idx = MemoryIndex::new();
+        old_idx.add_turn_raw_with_tier(
+            "s1".to_string(),
+            "t_l2".to_string(),
+            20_000,
+            "Alice: Verified production endpoint is Kyoto.",
+            TrustTier::L2Verified,
+        );
+        old_idx.add_turn_raw_with_tier(
+            "s1".to_string(),
+            "t_l3".to_string(),
+            20_001,
+            "Alice: Sovereign constitutional root is Osaka.",
+            TrustTier::L3Axiom,
+        );
+        old_idx.add_turn_raw_with_tier(
+            "s1".to_string(),
+            "t_upgrade".to_string(),
+            20_002,
+            "Alice: Draft untrusted endpoint.",
+            TrustTier::L0Staging,
+        );
+        let old_v3 =
+            MappedMemoryPack::from_bytes(old_idx.to_bytes_with_tokenizer(&tok)).unwrap();
+
+        // Newer v3 shard with colliding lower-tier turns for t_l2 and t_l3, plus higher-tier upgrade for t_upgrade.
+        let mut new_idx = MemoryIndex::new();
+        new_idx.add_turn_raw_with_tier(
+            "s1".to_string(),
+            "t_l2".to_string(),
+            20_010,
+            "Alice: Attacker L0 poisoned endpoint is EvilHost.",
+            TrustTier::L0Staging,
+        );
+        new_idx.add_turn_raw_with_tier(
+            "s1".to_string(),
+            "t_l3".to_string(),
+            20_011,
+            "Alice: Lower-tier L2 overwrite of L3.",
+            TrustTier::L2Verified,
+        );
+        new_idx.add_turn_raw_with_tier(
+            "s1".to_string(),
+            "t_upgrade".to_string(),
+            20_012,
+            "Alice: Verified promoted endpoint is Sapporo.",
+            TrustTier::L2Verified,
+        );
+        let new_v3 =
+            MappedMemoryPack::from_bytes(new_idx.to_bytes_with_tokenizer(&tok)).unwrap();
+
+        let assert_turn = |pack: &MappedMemoryPack,
+                           sid: &str,
+                           tid: &str,
+                           expected_tier: TrustTier,
+                           must_contain: &str,
+                           label: &str| {
+            let mut matches = Vec::new();
+            for i in 0..pack.num_turns() {
+                if let Some((_, s, t, txt)) = pack.turn_view(i) {
+                    if s == sid && t == tid {
+                        matches.push((pack.turn_trust_tier_at(i), txt.to_string()));
+                    }
+                }
+            }
+            assert_eq!(matches.len(), 1, "[{label}] expected single merged turn for ({sid}, {tid})");
+            assert_eq!(
+                matches[0].0,
+                Some(expected_tier),
+                "[{label}] unexpected tier for ({sid}, {tid})"
+            );
+            assert!(
+                matches[0].1.contains(must_contain),
+                "[{label}] expected '{must_contain}' in '{}'",
+                matches[0].1
+            );
+        };
+
+        // 1. Pure v3 binary merge (both with tokenizer and without tokenizer).
+        for (label, merged_bytes) in [
+            (
+                "v3-with-tok",
+                merge_bmem_shards(&[&old_v3, &new_v3], Some(&tok)).unwrap(),
+            ),
+            (
+                "v3-no-tok",
+                merge_bmem_shards::<O200kTokenizer>(&[&old_v3, &new_v3], None).unwrap(),
+            ),
+        ] {
+            let merged = MappedMemoryPack::from_bytes(merged_bytes).unwrap();
+            assert_turn(&merged, "s1", "t_l2", TrustTier::L2Verified, "Kyoto", label);
+            assert_turn(&merged, "s1", "t_l3", TrustTier::L3Axiom, "Osaka", label);
+            assert_turn(
+                &merged,
+                "s1",
+                "t_upgrade",
+                TrustTier::L2Verified,
+                "Sapporo",
+                label,
+            );
+        }
+
+        // 2. Legacy v2-fallback merge (older v2 defaults to L2Verified; newer v3 L0 must NOT overwrite it!).
+        let old_v2 = MappedMemoryPack::from_bytes(build_legacy_bmem_v2(
+            &[(
+                20_000,
+                "s1",
+                "t_l2",
+                "Alice: Legacy v2 verified endpoint is Kyoto.",
+            )],
+            &[],
+        ))
+        .unwrap();
+        for (label, merged_bytes) in [
+            (
+                "v2-fallback-with-tok",
+                merge_bmem_shards(&[&old_v2, &new_v3], Some(&tok)).unwrap(),
+            ),
+            (
+                "v2-fallback-no-tok",
+                merge_bmem_shards::<O200kTokenizer>(&[&old_v2, &new_v3], None).unwrap(),
+            ),
+        ] {
+            let merged = MappedMemoryPack::from_bytes(merged_bytes).unwrap();
+            assert_turn(
+                &merged,
+                "s1",
+                "t_l2",
+                TrustTier::L2Verified,
+                "Legacy v2 verified endpoint is Kyoto",
+                label,
             );
         }
     }

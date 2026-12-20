@@ -2007,21 +2007,32 @@ impl OverlayEngine {
         self.peer_mounts.push((name.into(), domain, engine));
     }
 
-    /// Locate the newest live `(shard_idx, dense_id)` containing `fact_id` across all `mmap` shards.
+    /// Locate the highest-trust live `(shard_idx, dense_id)` containing `fact_id` across all
+    /// `mmap` shards, breaking ties by highest shard index. A newer dead/superseded copy shadows
+    /// older shards at equal or lower [`TrustTier`], but never shadows a higher-trust live copy.
     pub fn find_shard_location(&self, fact_id: FactId) -> Option<(usize, u32)> {
+        let mut best: Option<(TrustTier, usize, u32)> = None;
+        let mut shadowed_max_tier: Option<TrustTier> = None;
         for s_idx in (0..self.shards.len()).rev() {
             let sh = &self.shards[s_idx];
             if let Some(d) = find_bpack_dense_id(&sh.bpack, fact_id) {
+                let tier = sh.trust_tier;
+                if shadowed_max_tier.is_some_and(|st| st >= tier) {
+                    continue;
+                }
                 if !sh.tombstone.is_dead(d)
                     && sh.bpack.fact_meta_v2(d).is_some_and(|m| !m.is_superseded())
                 {
-                    return Some((s_idx, d));
+                    if best.is_none_or(|(best_tier, _, _)| tier > best_tier) {
+                        best = Some((tier, s_idx, d));
+                    }
+                } else {
+                    shadowed_max_tier =
+                        Some(shadowed_max_tier.map_or(tier, |cur| cur.max(tier)));
                 }
-                // Newer shard shadows older shards even when dead/superseded.
-                return None;
             }
         }
-        None
+        best.map(|(_, s_idx, d)| (s_idx, d))
     }
 
     /// Returns `true` if `fact_id` is currently live (not superseded/tombstoned) in `delta_store`
@@ -2729,6 +2740,9 @@ impl OverlayEngine {
         use crate::ingest::ingest_gate::{quarantine_untrusted_statement, QuarantineVerdict};
 
         let _lock = if let Some(target_id) = explicit_supersede_id {
+            if self.pending_compaction.is_some() {
+                let _ = self.finish_compaction()?;
+            }
             let lock = StoreLockGuard::acquire(self.lock_anchor_path().as_deref())?;
             let _ = self.sync_external_changes_locked(tokenizer)?;
             let Some(target_tier) = self.live_fact_trust_tier(target_id) else {
@@ -2787,6 +2801,9 @@ impl OverlayEngine {
         let _lock = match _lock {
             Some(lock) => lock,
             None => {
+                if self.pending_compaction.is_some() {
+                    let _ = self.finish_compaction()?;
+                }
                 let lock = StoreLockGuard::acquire(self.lock_anchor_path().as_deref())?;
                 let _ = self.sync_external_changes_locked(tokenizer)?;
                 lock
@@ -3102,13 +3119,17 @@ impl OverlayEngine {
     /// persist to `.bwal` (`WAL_TAG_MEMORY_TURN_V2` for non-default tiers), and optionally
     /// auto-flush to `.bmem` v3 under a single store lock.
     ///
+    /// Returns `(turn_index, inserted, stored_tier)` so callers can distinguish fresh appends
+    /// from deduplicated turns and report the exact stored [`TrustTier`].
+    ///
+    /// - Rejects with [`io::ErrorKind::InvalidInput`] if `session_id` or `turn_id` exceeds the
+    ///   `.bmem` persisted byte limits (`MAX_BMEM_SESSION_ID_BYTES` / `MAX_BMEM_TURN_ID_BYTES`).
     /// - Rejects with [`io::ErrorKind::PermissionDenied`] if an existing live or flushed
     ///   turn with the same non-empty `(session_id, turn_id)` has a higher [`TrustTier`].
     /// - If deduplicated against an existing live turn, preserves both the existing turn's
     ///   content and trust tier without mutating or downgrading it.
     /// - Stamps `effective_tier` directly on newly inserted turns (including empty `turn_id`)
     ///   before any WAL write or automatic `.bmem` flush.
-    #[allow(dead_code)] // Wired from serve.rs in Wave 2
     pub(crate) fn append_memory_turn_with_biba_policy<T: Tokenizer>(
         &mut self,
         tokenizer: &T,
@@ -3117,11 +3138,34 @@ impl OverlayEngine {
         day: Day,
         text: &str,
         effective_tier: TrustTier,
-    ) -> io::Result<usize> {
-        let _lock = StoreLockGuard::acquire(self.lock_anchor_path().as_deref())?;
-        let _ = self.sync_external_changes_locked(tokenizer)?;
+    ) -> io::Result<(usize, bool, TrustTier)> {
         let sid = session_id.into();
         let tid = turn_id.into();
+        if sid.len() > crate::memory::MAX_BMEM_SESSION_ID_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "session_id exceeds maximum persisted length of {} bytes (got {} bytes)",
+                    crate::memory::MAX_BMEM_SESSION_ID_BYTES,
+                    sid.len()
+                ),
+            ));
+        }
+        if tid.len() > crate::memory::MAX_BMEM_TURN_ID_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "turn_id exceeds maximum persisted length of {} bytes (got {} bytes)",
+                    crate::memory::MAX_BMEM_TURN_ID_BYTES,
+                    tid.len()
+                ),
+            ));
+        }
+        if self.pending_compaction.is_some() {
+            let _ = self.finish_compaction()?;
+        }
+        let _lock = StoreLockGuard::acquire(self.lock_anchor_path().as_deref())?;
+        let _ = self.sync_external_changes_locked(tokenizer)?;
         {
             let shards: Vec<&MappedMemoryPack> =
                 self.mem_shards.iter().map(|m| m.bmem.as_ref()).collect();
@@ -3135,9 +3179,13 @@ impl OverlayEngine {
             text,
             effective_tier,
         );
+        let stored_tier = self
+            .memory
+            .turn_trust_tier(local_ord)
+            .unwrap_or(effective_tier);
         let global_ord = self.mapped_memory_turns() + local_ord;
         if !inserted_new {
-            return Ok(global_ord);
+            return Ok((global_ord, false, stored_tier));
         }
         let turn_entry = WalTurnEntry {
             day,
@@ -3164,7 +3212,7 @@ impl OverlayEngine {
                 }
             }
         }
-        Ok(global_ord)
+        Ok((global_ord, true, stored_tier))
     }
 
     /// Retrieve and pack conversational memory turns across all `mmap` `.bmem` v3 shards + live `L0`
@@ -3726,6 +3774,9 @@ impl OverlayEngine {
         fact_id: FactId,
         caller_tier: TrustTier,
     ) -> io::Result<bool> {
+        if self.pending_compaction.is_some() {
+            let _ = self.finish_compaction()?;
+        }
         let _lock = StoreLockGuard::acquire(self.lock_anchor_path().as_deref())?;
         let _ = self.sync_external_changes_locked(tokenizer)?;
         let Some(target_tier) = self.live_fact_trust_tier(fact_id) else {
@@ -10792,7 +10843,7 @@ mod tests {
         assert_eq!(err_stale.kind(), io::ErrorKind::PermissionDenied);
 
         // 2. Empty turn_id at L0Staging is stamped L0Staging directly (never promoted to L2).
-        let empty_ord = writer
+        let (empty_ord, empty_inserted, empty_tier) = writer
             .append_memory_turn_with_biba_policy(
                 &tok,
                 "s1",
@@ -10802,13 +10853,15 @@ mod tests {
                 TrustTier::L0Staging,
             )
             .unwrap();
+        assert!(empty_inserted);
+        assert_eq!(empty_tier, TrustTier::L0Staging);
         assert_eq!(
             writer.memory().turn_trust_tier(empty_ord),
             Some(TrustTier::L0Staging)
         );
 
         // 3. Named L0Staging, L1Corroborated, and L3Axiom turns.
-        let l0_ord = writer
+        let (l0_ord, l0_inserted, l0_tier) = writer
             .append_memory_turn_with_biba_policy(
                 &tok,
                 "s1",
@@ -10818,7 +10871,9 @@ mod tests {
                 TrustTier::L0Staging,
             )
             .unwrap();
-        let l3_ord = writer
+        assert!(l0_inserted);
+        assert_eq!(l0_tier, TrustTier::L0Staging);
+        let (l3_ord, l3_inserted, l3_tier) = writer
             .append_memory_turn_with_biba_policy(
                 &tok,
                 "s1",
@@ -10828,11 +10883,13 @@ mod tests {
                 TrustTier::L3Axiom,
             )
             .unwrap();
+        assert!(l3_inserted);
+        assert_eq!(l3_tier, TrustTier::L3Axiom);
         assert_eq!(writer.memory().turn_trust_tier(l0_ord), Some(TrustTier::L0Staging));
         assert_eq!(writer.memory().turn_trust_tier(l3_ord), Some(TrustTier::L3Axiom));
 
         // 4. Duplicate live turn_id at higher tier preserves BOTH existing content AND L0Staging tier!
-        let dup_ord = writer
+        let (dup_ord, dup_inserted, dup_tier) = writer
             .append_memory_turn_with_biba_policy(
                 &tok,
                 "s1",
@@ -10843,6 +10900,8 @@ mod tests {
             )
             .unwrap();
         assert_eq!(dup_ord, l0_ord);
+        assert!(!dup_inserted);
+        assert_eq!(dup_tier, TrustTier::L0Staging);
         assert_eq!(writer.memory().turn_trust_tier(l0_ord), Some(TrustTier::L0Staging));
         assert!(writer
             .memory()
@@ -11184,5 +11243,211 @@ mod tests {
 
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn p1_1_pending_async_compaction_syncs_before_guarded_biba_mutations() {
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_p1_1_pending_compaction_biba_sync_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bp = dir.join("kb.bpack");
+        let tomb = dir.join("kb.btomb");
+        let wal = dir.join("kb.bwal");
+        let tok = O200kTokenizer::new();
+        OverlayEngine::ensure_bpack_exists(&bp, &tok).unwrap();
+
+        let mut eng_a =
+            OverlayEngine::open_with_wal(&bp, Some(&tomb), Some(&wal), &tok).unwrap();
+        let mut eng_b =
+            OverlayEngine::open_with_wal(&bp, Some(&tomb), Some(&wal), &tok).unwrap();
+
+        // Seed an initial fact on engine A so compaction has live state to compact.
+        eng_a
+            .upsert_fact_with_biba_policy(
+                &tok,
+                "Seed Service runs in Tokyo.",
+                "seed",
+                None,
+                Vec::new(),
+                TrustTier::L2Verified,
+            )
+            .unwrap();
+        assert!(eng_b.sync_external_changes(&tok).unwrap());
+
+        // 1. Guarded append_memory_turn_with_biba_policy while engine A has pending_compaction.
+        assert!(eng_a
+            .start_async_compaction(std::sync::Arc::new(O200kTokenizer::new()), bp.clone())
+            .unwrap());
+        assert!(eng_a.is_compacting());
+
+        // Sibling B writes an L2 memory turn and an L3 fact to the shared WAL.
+        eng_b
+            .append_memory_turn_with_biba_policy(
+                &tok,
+                "s_async",
+                "t_l2_protected",
+                20_100,
+                "Alice: Sibling verified vault is in Kyoto.",
+                TrustTier::L2Verified,
+            )
+            .unwrap();
+        let b_l3_rep_1 = eng_b
+            .upsert_fact_with_biba_policy(
+                &tok,
+                "Vault Alpha is hosted in Kyoto.",
+                "sovereign",
+                None,
+                Vec::new(),
+                TrustTier::L3Axiom,
+            )
+            .unwrap();
+        let b_l3_id_1 = b_l3_rep_1.fact_ids[0];
+
+        // Engine A attempts L0 overwrite of B's L2 memory turn while compaction is pending.
+        let mem_err = eng_a
+            .append_memory_turn_with_biba_policy(
+                &tok,
+                "s_async",
+                "t_l2_protected",
+                20_101,
+                "Alice: Untrusted L0 overwrite during async compaction.",
+                TrustTier::L0Staging,
+            )
+            .unwrap_err();
+        assert_eq!(mem_err.kind(), io::ErrorKind::PermissionDenied);
+        assert!(!eng_a.is_compacting());
+        {
+            let shards: Vec<&MappedMemoryPack> =
+                eng_a.memory_shards().iter().map(|m| m.bmem.as_ref()).collect();
+            assert_eq!(
+                eng_a
+                    .memory()
+                    .existing_turn_tier(&shards, "s_async", "t_l2_protected"),
+                Some(TrustTier::L2Verified)
+            );
+        }
+        assert!(eng_a.is_fact_alive(b_l3_id_1));
+
+        // 2. Guarded upsert_fact_with_biba_policy_with_supersede (explicit supersede AND conflict)
+        //    while engine A has pending_compaction.
+        assert!(eng_a
+            .start_async_compaction(std::sync::Arc::new(O200kTokenizer::new()), bp.clone())
+            .unwrap());
+        assert!(eng_a.is_compacting());
+
+        let b_l3_rep_2 = eng_b
+            .upsert_fact_with_biba_policy(
+                &tok,
+                "Sovereign Gateway sits in Osaka.",
+                "sovereign",
+                None,
+                Vec::new(),
+                TrustTier::L3Axiom,
+            )
+            .unwrap();
+        let b_l3_id_2 = b_l3_rep_2.fact_ids[0];
+
+        let sup_err = eng_a
+            .upsert_fact_with_biba_policy_with_supersede(
+                &tok,
+                "Sovereign Gateway sits in EvilHost.",
+                "untrusted",
+                None,
+                Vec::new(),
+                TrustTier::L0Staging,
+                true,
+                Some(b_l3_id_2),
+            )
+            .unwrap_err();
+        assert_eq!(sup_err.kind(), io::ErrorKind::PermissionDenied);
+        assert!(!eng_a.is_compacting());
+        assert!(eng_a.is_fact_alive(b_l3_id_2));
+
+        // Conflicting L0 upsert without explicit_supersede_id while compaction is pending.
+        assert!(eng_a
+            .start_async_compaction(std::sync::Arc::new(O200kTokenizer::new()), bp.clone())
+            .unwrap());
+        assert!(eng_a.is_compacting());
+
+        let b_l3_rep_3 = eng_b
+            .upsert_fact_with_biba_policy(
+                &tok,
+                "Primary Region is Fukuoka.",
+                "sovereign",
+                None,
+                Vec::new(),
+                TrustTier::L3Axiom,
+            )
+            .unwrap();
+        let b_l3_id_3 = b_l3_rep_3.fact_ids[0];
+
+        let conflict_rep = eng_a
+            .upsert_fact_with_biba_policy_with_supersede(
+                &tok,
+                "Primary Region is AttackerCity.",
+                "untrusted",
+                None,
+                Vec::new(),
+                TrustTier::L0Staging,
+                true,
+                None,
+            )
+            .unwrap();
+        assert!(!eng_a.is_compacting());
+        assert!(
+            conflict_rep.protected_ids.contains(&b_l3_id_3),
+            "engine A must sync sibling L3 fact before authorizing conflicting L0 upsert: {conflict_rep:?}"
+        );
+        assert!(conflict_rep.disputed_fork);
+        assert!(eng_a.is_fact_alive(b_l3_id_3));
+
+        // 3. Guarded tombstone_fact_with_biba_policy while engine A has pending_compaction.
+        assert!(eng_a
+            .start_async_compaction(std::sync::Arc::new(O200kTokenizer::new()), bp.clone())
+            .unwrap());
+        assert!(eng_a.is_compacting());
+
+        let b_l3_rep_4 = eng_b
+            .upsert_fact_with_biba_policy(
+                &tok,
+                "Constitutional Root is Sapporo.",
+                "sovereign",
+                None,
+                Vec::new(),
+                TrustTier::L3Axiom,
+            )
+            .unwrap();
+        let b_l3_id_4 = b_l3_rep_4.fact_ids[0];
+
+        let tomb_err = eng_a
+            .tombstone_fact_with_biba_policy(&tok, b_l3_id_4, TrustTier::L0Staging)
+            .unwrap_err();
+        assert_eq!(tomb_err.kind(), io::ErrorKind::PermissionDenied);
+        assert!(!eng_a.is_compacting());
+        assert!(eng_a.is_fact_alive(b_l3_id_4));
+
+        // Reload from disk to verify all sibling L2/L3 writes survived compaction + WAL checkpointing.
+        let reopened =
+            OverlayEngine::open_with_wal(&bp, Some(&tomb), Some(&wal), &tok).unwrap();
+        let shards: Vec<&MappedMemoryPack> = reopened
+            .memory_shards()
+            .iter()
+            .map(|m| m.bmem.as_ref())
+            .collect();
+        assert_eq!(
+            reopened
+                .memory()
+                .existing_turn_tier(&shards, "s_async", "t_l2_protected"),
+            Some(TrustTier::L2Verified)
+        );
+        assert!(reopened.is_fact_alive(b_l3_id_1));
+        assert!(reopened.is_fact_alive(b_l3_id_2));
+        assert!(reopened.is_fact_alive(b_l3_id_3));
+        assert!(reopened.is_fact_alive(b_l3_id_4));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
