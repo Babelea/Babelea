@@ -1799,6 +1799,9 @@ impl BproofVerifyReport {
 
 /// Verify whether `fact_id` in `engine` is valid under bitemporal day anchor `as_of_day`
 /// (`recorded_at <= as_of_day` and `valid_from <= as_of_day <= valid_to` with `valid_from <= valid_to`).
+///
+/// Fails closed (`false`) if `fact_id` is absent from delta and its shard or `FactMeta`
+/// cannot be retrieved.
 pub fn check_fact_bitemporal_window(
     engine: &OverlayEngine,
     fact_id: FactId,
@@ -1826,30 +1829,33 @@ pub fn check_fact_bitemporal_window(
         }
         return true;
     }
-    if let Some((shard_idx, dense_id)) = engine.find_shard_location(fact_id) {
-        if let Some(shard) = engine.shards().get(shard_idx) {
-            if let Some(meta) = shard.bpack.fact_meta(dense_id) {
-                if let Some(rec) = shard.bpack.fact_recorded_day(dense_id) {
-                    if rec > day {
-                        return false;
-                    }
-                }
-                if let (Some(vf), Some(vt)) = (meta.valid_from_day(), meta.valid_to_day()) {
-                    if vf > vt {
-                        return false;
-                    }
-                }
-                if let Some(vf) = meta.valid_from_day() {
-                    if day < vf {
-                        return false;
-                    }
-                }
-                if let Some(vt) = meta.valid_to_day() {
-                    if day > vt {
-                        return false;
-                    }
-                }
-            }
+    let Some((shard_idx, dense_id)) = engine.find_shard_location(fact_id) else {
+        return false;
+    };
+    let Some(shard) = engine.shards().get(shard_idx) else {
+        return false;
+    };
+    let Some(meta) = shard.bpack.fact_meta(dense_id) else {
+        return false;
+    };
+    if let Some(rec) = shard.bpack.fact_recorded_day(dense_id) {
+        if rec > day {
+            return false;
+        }
+    }
+    if let (Some(vf), Some(vt)) = (meta.valid_from_day(), meta.valid_to_day()) {
+        if vf > vt {
+            return false;
+        }
+    }
+    if let Some(vf) = meta.valid_from_day() {
+        if day < vf {
+            return false;
+        }
+    }
+    if let Some(vt) = meta.valid_to_day() {
+        if day > vt {
+            return false;
         }
     }
     true
@@ -1943,21 +1949,22 @@ impl<'a> EngineFactRef<'a> {
                 true
             }
             Self::Shard { bpack, dense_id } => {
-                if let Some(meta) = bpack.fact_meta(dense_id) {
-                    if bpack.fact_recorded_day(dense_id).is_some_and(|rec| rec > day) {
+                let Some(meta) = bpack.fact_meta(dense_id) else {
+                    return false;
+                };
+                if bpack.fact_recorded_day(dense_id).is_some_and(|rec| rec > day) {
+                    return false;
+                }
+                if let (Some(vf), Some(vt)) = (meta.valid_from_day(), meta.valid_to_day()) {
+                    if vf > vt {
                         return false;
                     }
-                    if let (Some(vf), Some(vt)) = (meta.valid_from_day(), meta.valid_to_day()) {
-                        if vf > vt {
-                            return false;
-                        }
-                    }
-                    if meta.valid_from_day().is_some_and(|vf| day < vf) {
-                        return false;
-                    }
-                    if meta.valid_to_day().is_some_and(|vt| day > vt) {
-                        return false;
-                    }
+                }
+                if meta.valid_from_day().is_some_and(|vf| day < vf) {
+                    return false;
+                }
+                if meta.valid_to_day().is_some_and(|vt| day > vt) {
+                    return false;
                 }
                 true
             }
@@ -2161,6 +2168,20 @@ fn validate_common_header_and_policy(
                 },
             ));
         }
+    }
+
+    // Fail closed when bitemporal validity window enforcement is requested without live
+    // engine metadata to check recorded_at / valid_from / valid_to bounds.
+    if ctx.enforce_bitemporal_window && ctx.engine.is_none() {
+        let fact_id = cert.spans.first().map_or(0, |s| s.fact_id);
+        return Err(BproofVerifyReport::fail(
+            start,
+            0,
+            BproofRejectReason::BitemporalWindowViolation {
+                fact_id,
+                as_of_day: hdr.as_of_day,
+            },
+        ));
     }
 
     // SEC_0003: Policy checks on unsat_checked / conformal_alpha_q8 require either a pinned
@@ -2413,6 +2434,15 @@ fn validate_span_metadata(
                 },
             ));
         }
+    } else if ctx.enforce_bitemporal_window {
+        return Err(BproofVerifyReport::fail(
+            start,
+            span_idx,
+            BproofRejectReason::BitemporalWindowViolation {
+                fact_id: sp.fact_id,
+                as_of_day: hdr.as_of_day,
+            },
+        ));
     }
     Ok(())
 }
@@ -2838,6 +2868,289 @@ mod tests {
         let rep = verify_bproof_offline(&decoded, &src, &BproofVerifyContext::default());
         assert!(rep.valid);
         assert_eq!(rep.verified_spans, 1);
+    }
+
+    #[test]
+    fn r2_bitemporal_window_fails_closed_for_missing_fact_or_meta() {
+        use crate::bpack::{compile_to_bytes, Bpack, BuildOptions};
+        use crate::index::Index;
+        use crate::ingest::{ingest_raw_facts, RawFact};
+        use crate::store::Store;
+        use crate::tokenizer::NaiveTokenizer;
+
+        let tok = NaiveTokenizer;
+        let mut store = Store::new();
+        let mut index = Index::new();
+        let raw = [RawFact {
+            statement: "Service Alpha listens on port 8080.".into(),
+            source_span: (0, 35),
+            title: None,
+            aliases: vec![],
+        }];
+        ingest_raw_facts(&mut store, &mut index, &tok, &raw, "ops", 20_100);
+        let bytes = compile_to_bytes(&store, &index, &tok, &BuildOptions::default());
+        let engine = OverlayEngine::from_bpack(Bpack::from_bytes(bytes).unwrap());
+
+        // Unknown / missing fact_id (absent from delta and all shards) must fail closed.
+        let missing_id: FactId = 0xDEAD_BEEF_CAFE_BABEu64;
+        assert!(
+            !check_fact_bitemporal_window(&engine, missing_id, 20_500),
+            "check_fact_bitemporal_window must return false when shard/meta cannot be resolved"
+        );
+
+        // Empty engine (0 facts) must also fail closed for any fact_id.
+        let empty_bytes =
+            compile_to_bytes(&Store::new(), &Index::new(), &tok, &BuildOptions::default());
+        let empty_engine = OverlayEngine::from_bpack(Bpack::from_bytes(empty_bytes).unwrap());
+        assert!(
+            !check_fact_bitemporal_window(&empty_engine, 1, 20_500),
+            "check_fact_bitemporal_window must return false on empty engine"
+        );
+    }
+
+    #[test]
+    fn r2_engine_fact_ref_bitemporal_ok_fails_closed_when_fact_meta_missing() {
+        use crate::bpack::{compile_to_bytes, Bpack, BuildOptions};
+        use crate::index::Index;
+        use crate::ingest::{ingest_raw_facts, RawFact};
+        use crate::store::Store;
+        use crate::tokenizer::NaiveTokenizer;
+
+        let tok = NaiveTokenizer;
+        let mut store = Store::new();
+        let mut index = Index::new();
+        let raw = [RawFact {
+            statement: "Service Epsilon rotates TLS keys quarterly.".into(),
+            source_span: (0, 43),
+            title: None,
+            aliases: vec![],
+        }];
+        let ids = ingest_raw_facts(&mut store, &mut index, &tok, &raw, "ops", 20_100);
+        if let Some(f) = store.fact_mut(ids[0]) {
+            f.valid_from = Some(20_120);
+            f.valid_to = Some(20_200);
+        }
+        let bpack = Bpack::from_bytes(compile_to_bytes(
+            &store,
+            &index,
+            &tok,
+            &BuildOptions::default(),
+        ))
+        .unwrap();
+
+        // Out-of-range dense_id has no FactMeta -> must fail closed (false).
+        assert!(bpack.fact_meta(999).is_none());
+        let missing_ref = EngineFactRef::Shard {
+            bpack: &bpack,
+            dense_id: 999,
+        };
+        assert!(
+            !missing_ref.bitemporal_ok(20_150),
+            "EngineFactRef::bitemporal_ok must return false when fact_meta is missing"
+        );
+
+        // Empty bpack with dense_id 0 also has no FactMeta -> must fail closed (false).
+        let empty_bpack = Bpack::from_bytes(compile_to_bytes(
+            &Store::new(),
+            &Index::new(),
+            &tok,
+            &BuildOptions::default(),
+        ))
+        .unwrap();
+        assert!(empty_bpack.fact_meta(0).is_none());
+        let empty_ref = EngineFactRef::Shard {
+            bpack: &empty_bpack,
+            dense_id: 0,
+        };
+        assert!(
+            !empty_ref.bitemporal_ok(20_150),
+            "EngineFactRef::bitemporal_ok must return false on empty bpack"
+        );
+
+        // Valid dense_id with present FactMeta preserves exact in-window / out-of-window judgments.
+        let valid_ref = EngineFactRef::Shard {
+            bpack: &bpack,
+            dense_id: 0,
+        };
+        assert!(!valid_ref.bitemporal_ok(20_099));
+        assert!(!valid_ref.bitemporal_ok(20_119));
+        assert!(valid_ref.bitemporal_ok(20_120));
+        assert!(valid_ref.bitemporal_ok(20_160));
+        assert!(valid_ref.bitemporal_ok(20_200));
+        assert!(!valid_ref.bitemporal_ok(20_201));
+    }
+
+    #[test]
+    fn r2_bitemporal_window_valid_and_out_of_window_for_delta_and_shard() {
+        use crate::bpack::{compile_to_bytes, Bpack, BuildOptions};
+        use crate::index::Index;
+        use crate::ingest::{ingest_raw_facts, RawFact};
+        use crate::store::Store;
+        use crate::tokenizer::NaiveTokenizer;
+
+        let tok = NaiveTokenizer;
+        let mut store = Store::new();
+        let mut index = Index::new();
+        let raw = [
+            RawFact {
+                statement: "Service Beta certificate is valid during Q1.".into(),
+                source_span: (0, 44),
+                title: None,
+                aliases: vec![],
+            },
+            RawFact {
+                statement: "Service Zeta has inverted temporal bounds.".into(),
+                source_span: (45, 87),
+                title: None,
+                aliases: vec![],
+            },
+        ];
+        let shard_ids = ingest_raw_facts(&mut store, &mut index, &tok, &raw, "ops", 20_100);
+        let shard_fid = shard_ids[0];
+        let inverted_fid = shard_ids[1];
+        if let Some(f) = store.fact_mut(shard_fid) {
+            f.valid_from = Some(20_120);
+            f.valid_to = Some(20_200);
+        }
+        if let Some(f) = store.fact_mut(inverted_fid) {
+            f.valid_from = Some(20_300);
+            f.valid_to = Some(20_200);
+        }
+        let bytes = compile_to_bytes(&store, &index, &tok, &BuildOptions::default());
+        let mut engine = OverlayEngine::from_bpack(Bpack::from_bytes(bytes).unwrap());
+
+        // Shard fact checks with available metadata:
+        assert!(
+            !check_fact_bitemporal_window(&engine, shard_fid, 20_099),
+            "before recorded_at must fail"
+        );
+        assert!(
+            !check_fact_bitemporal_window(&engine, shard_fid, 20_119),
+            "before valid_from must fail"
+        );
+        assert!(
+            check_fact_bitemporal_window(&engine, shard_fid, 20_120),
+            "at valid_from boundary must pass"
+        );
+        assert!(
+            check_fact_bitemporal_window(&engine, shard_fid, 20_160),
+            "inside valid window must pass"
+        );
+        assert!(
+            check_fact_bitemporal_window(&engine, shard_fid, 20_200),
+            "at valid_to boundary must pass"
+        );
+        assert!(
+            !check_fact_bitemporal_window(&engine, shard_fid, 20_201),
+            "after valid_to must fail"
+        );
+        assert!(
+            !check_fact_bitemporal_window(&engine, inverted_fid, 20_250),
+            "inverted valid_from > valid_to must fail"
+        );
+
+        // Delta fact checks:
+        let delta_ids = engine
+            .upsert_fact(
+                &tok,
+                "Service Gamma runs in delta overlay.",
+                "ops",
+                None,
+                Vec::new(),
+                None,
+            )
+            .unwrap();
+        let delta_fid = delta_ids[0];
+        let delta_rec = engine.delta_store().get(delta_fid).unwrap().recorded_at as i32;
+        assert!(
+            check_fact_bitemporal_window(&engine, delta_fid, delta_rec),
+            "delta fact at recorded_at must pass"
+        );
+        assert!(
+            check_fact_bitemporal_window(&engine, delta_fid, delta_rec + 10),
+            "delta fact after recorded_at must pass"
+        );
+        assert!(
+            !check_fact_bitemporal_window(&engine, delta_fid, delta_rec - 1),
+            "delta fact before recorded_at must fail"
+        );
+    }
+
+    #[test]
+    fn r2_enforce_bitemporal_window_fails_closed_without_engine_for_offline_and_excerpt() {
+        use crate::bpack::{compile_to_bytes, Bpack, BuildOptions};
+        use crate::index::Index;
+        use crate::ingest::{ingest_raw_facts, RawFact};
+        use crate::store::Store;
+        use crate::tokenizer::NaiveTokenizer;
+
+        let src = b"Service Delta certificate is valid during Q2 2026.".to_vec();
+        let tree = BsrcMerkleTree::build(&src);
+
+        let tok = NaiveTokenizer;
+        let mut store = Store::new();
+        let mut index = Index::new();
+        let raw = [RawFact {
+            statement: std::str::from_utf8(&src).unwrap().to_string(),
+            source_span: (0, src.len()),
+            title: None,
+            aliases: vec![],
+        }];
+        let ids = ingest_raw_facts(&mut store, &mut index, &tok, &raw, "ops", 20_100);
+        let fid = ids[0];
+        let bytes = compile_to_bytes(&store, &index, &tok, &BuildOptions::default());
+        let engine = OverlayEngine::from_bpack(Bpack::from_bytes(bytes).unwrap());
+
+        let cert = BproofCertificate::issue_from_engine(
+            &engine,
+            &tree,
+            BproofIssueParams {
+                as_of_day: 20_500,
+                min_trust_tier: TRUST_TIER_L2_VERIFIED,
+                ..BproofIssueParams::default()
+            },
+            &[(fid, TRUST_TIER_L2_VERIFIED)],
+        )
+        .unwrap();
+
+        // 1. With engine present, bitemporal enforcement succeeds for in-window fact.
+        let ok_ctx = BproofVerifyContext {
+            expected_merkle_root: Some(tree.root()),
+            engine: Some(&engine),
+            enforce_bitemporal_window: true,
+            ..BproofVerifyContext::default()
+        };
+        let ok_off = verify_bproof_offline(&cert, &src, &ok_ctx);
+        assert!(ok_off.valid, "expected valid offline proof with engine: {ok_off:?}");
+        let ok_full = verify_bproof_full_source(&cert, &src, &ok_ctx);
+        assert!(ok_full.valid, "expected valid full-source proof with engine: {ok_full:?}");
+        let ok_exc = verify_bproof_excerpt_pages(&cert, &[(0, src.as_slice())], &ok_ctx);
+        assert!(ok_exc.valid, "expected valid excerpt proof with engine: {ok_exc:?}");
+
+        // 2. With engine: None and enforce_bitemporal_window: true, BOTH full offline verification
+        //    and light-client excerpt verification MUST fail closed with BitemporalWindowViolation.
+        let no_engine_ctx = BproofVerifyContext {
+            expected_merkle_root: Some(tree.root()),
+            engine: None,
+            enforce_bitemporal_window: true,
+            ..BproofVerifyContext::default()
+        };
+        let expected_err = Some(BproofRejectReason::BitemporalWindowViolation {
+            fact_id: fid,
+            as_of_day: 20_500,
+        });
+
+        let off_rep = verify_bproof_offline(&cert, &src, &no_engine_ctx);
+        assert!(!off_rep.valid, "offline verification must fail closed without engine");
+        assert_eq!(off_rep.reject_reason, expected_err);
+
+        let full_rep = verify_bproof_full_source(&cert, &src, &no_engine_ctx);
+        assert!(!full_rep.valid, "full-source verification must fail closed without engine");
+        assert_eq!(full_rep.reject_reason, expected_err);
+
+        let exc_rep = verify_bproof_excerpt_pages(&cert, &[(0, src.as_slice())], &no_engine_ctx);
+        assert!(!exc_rep.valid, "excerpt verification must fail closed without engine");
+        assert_eq!(exc_rep.reject_reason, expected_err);
     }
 }
 
