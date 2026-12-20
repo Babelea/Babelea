@@ -679,6 +679,78 @@ fn validate_mmap_len(raw_len: u64) -> io::Result<usize> {
     Ok(len)
 }
 
+#[cfg(unix)]
+const fn unix_open_nonblock_flags() -> core::ffi::c_int {
+    // Open with O_NONBLOCK (plus O_NOCTTY where known) so opening a FIFO with no
+    // writer or a TTY device returns immediately and fails closed at the descriptor-
+    // based `meta.is_file()` check instead of blocking indefinitely.
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        not(any(
+            target_arch = "mips",
+            target_arch = "mips32r6",
+            target_arch = "mips64",
+            target_arch = "mips64r6",
+            target_arch = "sparc",
+            target_arch = "sparc64"
+        ))
+    ))]
+    {
+        0o4000 | 0o400 // O_NONBLOCK | O_NOCTTY
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "mips",
+            target_arch = "mips32r6",
+            target_arch = "mips64",
+            target_arch = "mips64r6"
+        )
+    ))]
+    {
+        0x0080 | 0x0800 // O_NONBLOCK | O_NOCTTY
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "sparc", target_arch = "sparc64")
+    ))]
+    {
+        0x4000 | 0x8000 // O_NONBLOCK | O_NOCTTY
+    }
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    {
+        0x0004 | 0x20000 // O_NONBLOCK | O_NOCTTY
+    }
+    #[cfg(any(
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0004 | 0x8000 // O_NONBLOCK | O_NOCTTY
+    }
+    #[cfg(any(target_os = "solaris", target_os = "illumos"))]
+    {
+        0x0080 | 0x0800 // O_NONBLOCK | O_NOCTTY
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "solaris",
+        target_os = "illumos"
+    )))]
+    {
+        0
+    }
+}
+
 /// Open `path` via read-only `mmap` (on Unix), run container validation (`build`),
 /// and verify that the open file's `fstat` byte length matches the mapped length both
 /// immediately after `mmap` and after header/metadata validation completes.
@@ -692,11 +764,16 @@ where
     F: FnOnce(Backing) -> io::Result<T>,
 {
     use core::ffi::{c_int, c_void};
+    use std::fs::OpenOptions;
+    use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::io::AsRawFd;
     const PROT_READ: c_int = 1;
     const MAP_PRIVATE: c_int = 2;
 
-    let file = File::open(path)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(unix_open_nonblock_flags())
+        .open(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() {
         return Err(io::Error::new(
@@ -3190,6 +3267,7 @@ impl Bpack {
         let mut best_skel_weight: HashMap<(bool, u32), f64> = HashMap::new();
         let mut cand_sids: Vec<u32> = Vec::new();
 
+        let max_facts = self.header.num_facts as usize;
         for qt in q_phon {
             if qt.skeleton.len() < 2 {
                 continue;
@@ -3230,9 +3308,13 @@ impl Bpack {
             cand_sids.dedup();
 
             for &sid in &cand_sids {
-                let Some((skel_str, df, _)) = target.skel_record(sid) else {
+                let Some((skel_str, df, post_bytes)) = target.skel_record(sid) else {
                     continue;
                 };
+                let df_usize = df as usize;
+                if df_usize == 0 || df_usize > max_facts || df_usize > post_bytes.len() {
+                    continue;
+                }
                 if !crate::reasoning::phonetic_skeletons_match(&qt.skeleton, skel_str) {
                     continue;
                 }
@@ -3253,33 +3335,33 @@ impl Bpack {
         }
 
         let mut scores: HashMap<u32, f64> = HashMap::new();
-        let mut decoded_ids: Vec<u32> = Vec::new();
         for ((target_is_ascii, sid), weight) in best_skel_weight {
             let target = if target_is_ascii { &ascii_sub } else { &kata_sub };
             let Some((_, df, post_bytes)) = target.skel_record(sid) else {
                 continue;
             };
-            decoded_ids.clear();
-            if !decode_delta_block_docs(post_bytes, df as usize, &mut decoded_ids) {
-                continue;
-            }
-            for &dense_id in &decoded_ids {
-                if tombstone.is_some_and(|t| t.is_dead(dense_id)) {
-                    continue;
-                }
-                let Some(meta) = self.fact_meta_v2(dense_id) else {
-                    continue;
-                };
-                if meta.is_superseded() {
-                    continue;
-                }
-                if let Some(mask) = facet_filter {
-                    if (meta.facet_mask & mask) == 0 {
-                        continue;
+            let _ = visit_delta_block_docs_checked(
+                post_bytes,
+                df as usize,
+                max_facts,
+                |dense_id| {
+                    if tombstone.is_some_and(|t| t.is_dead(dense_id)) {
+                        return;
                     }
-                }
-                *scores.entry(dense_id).or_insert(0.0) += weight;
-            }
+                    let Some(meta) = self.fact_meta_v2(dense_id) else {
+                        return;
+                    };
+                    if meta.is_superseded() {
+                        return;
+                    }
+                    if let Some(mask) = facet_filter {
+                        if (meta.facet_mask & mask) == 0 {
+                            return;
+                        }
+                    }
+                    *scores.entry(dense_id).or_insert(0.0) += weight;
+                },
+            );
         }
 
         let mut out: Vec<BpackHit> = scores
@@ -3641,11 +3723,82 @@ fn decode_v2_payload_bounds(
     }
 }
 
+/// Validate that `payload` encodes exactly `expected_count` delta-varint doc IDs
+/// with no malformed/truncated varint, no `u32` delta overflow, no trailing bytes,
+/// and `1 <= expected_count <= max_count.min(payload.len())`.
+///
+/// Performs zero heap allocations.
+fn validate_delta_block_docs(payload: &[u8], expected_count: usize, max_count: usize) -> bool {
+    if expected_count == 0 || expected_count > max_count || expected_count > payload.len() {
+        return false;
+    }
+    let mut pos = 0usize;
+    let mut prev = 0u32;
+    for i in 0..expected_count {
+        let Some(delta) = read_varint(payload, &mut pos) else {
+            return false;
+        };
+        prev = if i == 0 {
+            delta
+        } else {
+            let Some(next_doc) = prev.checked_add(delta) else {
+                return false;
+            };
+            next_doc
+        };
+    }
+    pos == payload.len()
+}
+
+/// Validate `payload` with zero heap allocation and then stream each decoded doc ID
+/// directly to `visit`. Guarantees atomic fail-closed behavior (if validation fails,
+/// `visit` is never invoked) without materializing a scratch `Vec<u32>`.
+fn visit_delta_block_docs_checked<F>(
+    payload: &[u8],
+    expected_count: usize,
+    max_count: usize,
+    mut visit: F,
+) -> bool
+where
+    F: FnMut(u32),
+{
+    if !validate_delta_block_docs(payload, expected_count, max_count) {
+        return false;
+    }
+    let mut pos = 0usize;
+    let mut prev = 0u32;
+    for i in 0..expected_count {
+        let Some(delta) = read_varint(payload, &mut pos) else {
+            return false;
+        };
+        let doc = if i == 0 {
+            delta
+        } else {
+            let Some(next_doc) = prev.checked_add(delta) else {
+                return false;
+            };
+            next_doc
+        };
+        prev = doc;
+        visit(doc);
+    }
+    true
+}
+
 /// Decode `expected_count` delta-encoded varint doc IDs from `payload` into `out`.
-/// On any malformed/truncated varint, delta overflow, count mismatch, or trailing bytes,
-/// truncates `out` back to its length on entry and returns `false`.
+/// On any malformed/truncated varint, delta overflow, count mismatch, trailing bytes,
+/// `expected_count > payload.len()`, or allocation failure, truncates `out` back to
+/// its length on entry and returns `false`.
 fn decode_delta_block_docs(payload: &[u8], expected_count: usize, out: &mut Vec<u32>) -> bool {
-    if expected_count == 0 {
+    if expected_count == 0 || expected_count > payload.len() {
+        return false;
+    }
+    if expected_count > BLOCK_SIZE
+        && !validate_delta_block_docs(payload, expected_count, payload.len())
+    {
+        return false;
+    }
+    if out.try_reserve_exact(expected_count).is_err() {
         return false;
     }
     let start_len = out.len();
@@ -3677,14 +3830,15 @@ fn decode_delta_block_docs(payload: &[u8], expected_count: usize, out: &mut Vec<
 
 /// Decode `expected_count` delta-encoded varint doc IDs from `payload` and append remapped
 /// live doc IDs to `out`. On any malformed/truncated varint, delta overflow, count mismatch,
-/// or trailing bytes, truncates `out` back to its length on entry and returns `false`.
+/// `expected_count > payload.len().min(remap.len())`, trailing bytes, or allocation failure,
+/// truncates `out` back to its length on entry and returns `false`.
 fn decode_delta_block_remapped(
     payload: &[u8],
     expected_count: usize,
     remap: &[u32],
     out: &mut Vec<u32>,
 ) -> bool {
-    if expected_count == 0 {
+    if !validate_delta_block_docs(payload, expected_count, remap.len()) {
         return false;
     }
     let start_len = out.len();
@@ -3707,13 +3861,13 @@ fn decode_delta_block_remapped(
         prev = doc;
         if let Some(&new_d) = remap.get(doc as usize) {
             if new_d != u32::MAX {
+                if out.try_reserve(1).is_err() {
+                    out.truncate(start_len);
+                    return false;
+                }
                 out.push(new_d);
             }
         }
-    }
-    if pos != payload.len() {
-        out.truncate(start_len);
-        return false;
     }
     true
 }
@@ -4415,20 +4569,22 @@ fn remap_phonetic_subtable_into(
     shard_remap: &[u32],
     dest: &mut HashMap<String, Vec<u32>>,
 ) {
-    let mut local_ids = Vec::new();
+    let max_docs = shard_remap.len();
     for sid in 0..(sub.num_skels as u32) {
         let Some((skel_str, df, post_bytes)) = sub.skel_record(sid) else {
             continue;
         };
-        local_ids.clear();
-        if !decode_delta_block_remapped(post_bytes, df as usize, shard_remap, &mut local_ids) {
-            continue;
-        }
-        if !local_ids.is_empty() {
-            dest.entry(skel_str.to_string())
-                .or_default()
-                .extend_from_slice(&local_ids);
-        }
+        let _ = visit_delta_block_docs_checked(post_bytes, df as usize, max_docs, |doc| {
+            if let Some(&new_d) = shard_remap.get(doc as usize) {
+                if new_d != u32::MAX {
+                    if let Some(list) = dest.get_mut(skel_str) {
+                        list.push(new_d);
+                    } else {
+                        dest.entry(skel_str.to_string()).or_default().push(new_d);
+                    }
+                }
+            }
+        });
     }
 }
 
@@ -6544,5 +6700,218 @@ mod u3_tests {
         let mut out = vec![99u32];
         iter.decode_remapped_into(&entry, &remap, &mut out);
         assert_eq!(out, vec![99u32], "malformed block must roll back partial output");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn p1_9_open_mmap_rejects_fifo_without_blocking() {
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_p1_9_fifo_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo_path = dir.join("no_writer.fifo");
+
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo_path)
+            .status()
+            .expect("mkfifo must be available on Unix");
+        assert!(status.success(), "mkfifo failed with status {status}");
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let fifo_for_thread = fifo_path.clone();
+        let handle = std::thread::spawn(move || {
+            let bpack_err = Bpack::open(&fifo_for_thread)
+                .err()
+                .expect("Bpack::open on FIFO must fail");
+            let bsrc_err = BsrcStore::open(&fifo_for_thread)
+                .err()
+                .expect("BsrcStore::open on FIFO must fail");
+            let _ = tx.send((bpack_err.kind(), bsrc_err.kind()));
+        });
+
+        let (bpack_kind, bsrc_kind) = rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("opening FIFO with no writer must not block");
+        handle.join().unwrap();
+
+        assert_eq!(bpack_kind, io::ErrorKind::InvalidData);
+        assert_eq!(bsrc_kind, io::ErrorKind::InvalidData);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn p2_2_phonetic_posting_bounds_and_zero_alloc_streaming() {
+        // 1. Direct helper checks: expected_count > payload.len() or > max_count fails
+        //    without allocating or invoking the visitor.
+        let valid_three = [0u8, 2u8, 3u8]; // docs: 0, 2, 5
+        let mut scratch: Vec<u32> = Vec::new();
+        assert!(!decode_delta_block_docs(&valid_three, u32::MAX as usize, &mut scratch));
+        assert_eq!(
+            scratch.capacity(),
+            0,
+            "oversized expected_count must reject before allocating"
+        );
+        assert!(!decode_delta_block_docs(&valid_three, 4, &mut scratch));
+        assert_eq!(scratch.capacity(), 0);
+
+        let remap_small = [0u32, 1u32];
+        assert!(!decode_delta_block_remapped(
+            &valid_three,
+            3,
+            &remap_small,
+            &mut scratch
+        ));
+        assert_eq!(
+            scratch.capacity(),
+            0,
+            "expected_count > remap.len() must reject before allocating"
+        );
+        assert!(!decode_delta_block_remapped(
+            &valid_three,
+            u32::MAX as usize,
+            &remap_small,
+            &mut scratch
+        ));
+        assert_eq!(scratch.capacity(), 0);
+
+        let mut visited = Vec::new();
+        assert!(!visit_delta_block_docs_checked(&valid_three, 3, 2, |d| {
+            visited.push(d)
+        }));
+        assert!(visited.is_empty(), "count > max_count must never invoke visitor");
+
+        assert!(!visit_delta_block_docs_checked(&valid_three, 4, 10, |d| {
+            visited.push(d)
+        }));
+        assert!(
+            visited.is_empty(),
+            "count > payload.len() must never invoke visitor"
+        );
+
+        // Truncated second varint must fail atomically before emitting doc0.
+        assert!(!visit_delta_block_docs_checked(&[0x00, 0x80], 2, 10, |d| {
+            visited.push(d)
+        }));
+        assert!(visited.is_empty());
+
+        // Trailing garbage byte must fail atomically before emitting docs.
+        assert!(!visit_delta_block_docs_checked(&[0x00, 0x01, 0x02], 2, 10, |d| {
+            visited.push(d)
+        }));
+        assert!(visited.is_empty());
+
+        // Valid payload streams exact doc IDs in order.
+        assert!(visit_delta_block_docs_checked(&valid_three, 3, 10, |d| {
+            visited.push(d)
+        }));
+        assert_eq!(visited, vec![0, 2, 5]);
+
+        // 2. End-to-end Bpack::search_phonetic_cross_script rejects tampered df > payload.len()
+        //    AND tampered df > num_facts (even when df <= post_bytes.len() and bytes are valid).
+        let tok = O200kTokenizer::new();
+        let mut store = Store::new();
+        let mut index = Index::new();
+        crate::ingest::ingest_raw_facts(
+            &mut store,
+            &mut index,
+            &tok,
+            &[
+                crate::ingest::RawFact {
+                    statement: "キャッシュ サーバ は高速です。".to_string(),
+                    source_span: (0, 42),
+                    aliases: vec![],
+                    title: None,
+                },
+                crate::ingest::RawFact {
+                    statement: "テスト データ を検証します。".to_string(),
+                    source_span: (43, 84),
+                    aliases: vec![],
+                    title: None,
+                },
+            ],
+            "ops",
+            20000,
+        );
+        let base_bytes = compile_to_bytes(&store, &index, &tok, &BuildOptions::default());
+        let base_pack = Bpack::from_bytes(base_bytes.clone()).unwrap();
+        let q_phon = crate::reasoning::extract_phonetic_tokens("cache");
+        assert!(!q_phon.is_empty());
+        let baseline_hits = base_pack.search_phonetic_cross_script(&q_phon, None, None, 10);
+        assert_eq!(baseline_hits.len(), 1, "untampered phonetic query must hit");
+
+        // Locate TAG_PHONETIC_INDEX section and the matching Katakana skeleton entry.
+        let num_sec = read_u32_le(&base_bytes, 32) as usize;
+        let dir_end = 64 + num_sec * 24;
+        let mut phon_off = 0usize;
+        for i in 0..num_sec {
+            let e = 64 + i * 24;
+            if read_u32_le(&base_bytes, e) == TAG_PHONETIC_INDEX {
+                phon_off = read_u64_le(&base_bytes, e + 8) as usize;
+                break;
+            }
+        }
+        assert!(phon_off >= dir_end);
+        let kata_start = phon_off + 16;
+        let kata_len = read_u64_le(&base_bytes, phon_off) as usize;
+        let kata_sub = ParsedPhoneticSub::parse(&base_bytes[kata_start..kata_start + kata_len])
+            .expect("valid kata phonetic subtable");
+        assert!(
+            kata_sub.postings.len() >= 3,
+            "need >= 3 posting bytes to test df > num_facts with df <= post_bytes.len()"
+        );
+        let mut target_sid = None;
+        for sid in 0..(kata_sub.num_skels as u32) {
+            if let Some((skel, _, _)) = kata_sub.skel_record(sid) {
+                if q_phon
+                    .iter()
+                    .any(|qt| crate::reasoning::phonetic_skeletons_match(&qt.skeleton, skel))
+                {
+                    target_sid = Some(sid as usize);
+                    break;
+                }
+            }
+        }
+        let target_sid = target_sid.expect("matching katakana skeleton entry must exist");
+        let entry_off = kata_start + 32 + target_sid * 24;
+
+        let rechecksum = |buf: &mut [u8]| {
+            let hdr_crc = compute_v2_header_checksum(buf, dir_end);
+            let pay_crc = compute_v2_payload_checksum(buf, dir_end);
+            buf[48..56].copy_from_slice(&hdr_crc.to_le_bytes());
+            buf[56..64].copy_from_slice(&pay_crc.to_le_bytes());
+        };
+
+        // Case A: df = u32::MAX (> payload.len() and > num_facts).
+        let mut huge_df = base_bytes.clone();
+        huge_df[entry_off + 4..entry_off + 8].copy_from_slice(&u32::MAX.to_le_bytes());
+        rechecksum(&mut huge_df);
+        let pack_huge = Bpack::from_bytes(huge_df).unwrap();
+        assert!(
+            pack_huge
+                .search_phonetic_cross_script(&q_phon, None, None, 10)
+                .is_empty(),
+            "df = u32::MAX must be rejected cleanly without allocating"
+        );
+
+        // Case B: df = num_facts + 1 (= 3) with 3 valid 1-byte varints in post_bytes
+        //         so df <= post_bytes.len() still fails the df <= num_facts bound.
+        let mut over_facts = base_bytes;
+        let over_df = base_pack.num_facts() + 1;
+        assert_eq!(over_df, 3);
+        over_facts[entry_off + 4..entry_off + 8].copy_from_slice(&over_df.to_le_bytes());
+        over_facts[entry_off + 8..entry_off + 16].copy_from_slice(&0u64.to_le_bytes());
+        over_facts[entry_off + 16..entry_off + 20].copy_from_slice(&over_df.to_le_bytes());
+        rechecksum(&mut over_facts);
+        let pack_over = Bpack::from_bytes(over_facts).unwrap();
+        assert!(
+            pack_over
+                .search_phonetic_cross_script(&q_phon, None, None, 10)
+                .is_empty(),
+            "df > num_facts must be rejected even when df <= post_bytes.len()"
+        );
     }
 }
