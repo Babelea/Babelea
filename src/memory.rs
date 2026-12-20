@@ -2316,8 +2316,7 @@ impl MappedMemoryPack {
     /// Open a `.bmem` v3 (or legacy v2) file via zero-copy OS `mmap` (`MADV_RANDOM`).
     /// On `.bmem` v3, validates the 64-byte header + directory FNV-1a in $O(1)$ without touching payload pages.
     pub fn open(path: &std::path::Path) -> std::io::Result<Self> {
-        let backing = crate::bpack::mmap_readonly(path)?;
-        Self::from_backing(backing)
+        crate::bpack::open_mmap_readonly_checked(path, Self::from_backing)
     }
 
     pub fn from_bytes(bytes: Vec<u8>) -> std::io::Result<Self> {
