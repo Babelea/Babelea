@@ -340,7 +340,7 @@ fn materialize<T: Tokenizer>(
     subject_fallback: &str,
     relation: Option<RelationEdge>,
     depth: u8,
-    recorded_at: Day,
+    _recorded_at: Day,
 ) -> Option<FactId> {
     let block = tokenizer.encode_fact(statement);
     if store.has_active_direct_block(&block) {
@@ -480,7 +480,7 @@ fn materialize<T: Tokenizer>(
             (a, b) => a.or(b),
         },
         validity_explicit: first.validity_explicit || second.validity_explicit,
-        recorded_at,
+        recorded_at: first.recorded_at.max(second.recorded_at),
         supersedes: None,
         superseded_by: None,
         subject: Some(subject_key),
@@ -1133,6 +1133,7 @@ fn recompute_derived_validity(store: &mut Store, index: &mut Index) -> usize {
         let mut standing = Vec::new();
         let mut validity: Option<Validity> = None;
         let mut depth: Option<u8> = None;
+        let mut recorded_at: Option<Day> = None;
         for path in &fact.derived_from {
             let Some(premises) = path.iter().map(|p| store.get(*p)).collect::<Option<Vec<_>>>()
             else {
@@ -1147,13 +1148,21 @@ fn recompute_derived_validity(store: &mut Store, index: &mut Index) -> usize {
                 .max()
                 .unwrap_or(0)
                 .saturating_add(1);
+            let path_rec = premises
+                .iter()
+                .map(|p| p.recorded_at)
+                .max()
+                .unwrap_or(fact.recorded_at);
             standing.push(path.clone());
             validity = Some(validity.map_or(v, |w| validity_span(w, v)));
             depth = Some(depth.map_or(d, |e| e.min(d)));
+            recorded_at = Some(recorded_at.map_or(path_rec, |r| r.min(path_rec)));
         }
         let dropped = standing.len() != fact.derived_from.len();
-        match (validity, depth) {
-            (Some((from, to, explicit)), Some(d)) if !dropped || d <= MAX_DERIVATION_DEPTH => {
+        match (validity, depth, recorded_at) {
+            (Some((from, to, explicit)), Some(d), Some(rec_day))
+                if !dropped || d <= MAX_DERIVATION_DEPTH =>
+            {
                 if let Some(f) = store.fact_mut(id) {
                     if dropped {
                         f.derived_from = standing;
@@ -1162,6 +1171,7 @@ fn recompute_derived_validity(store: &mut Store, index: &mut Index) -> usize {
                     f.valid_from = from;
                     f.valid_to = to;
                     f.validity_explicit = explicit;
+                    f.recorded_at = rec_day;
                 }
             }
             _ => {
@@ -1204,6 +1214,7 @@ pub(crate) fn recompute_derived_with_tiers(
         tier: TrustTier,
         validity: Validity,
         depth: u8,
+        recorded_at: Day,
         source_pack: String,
         source_span: (usize, usize),
     }
@@ -1289,12 +1300,18 @@ pub(crate) fn recompute_derived_with_tiers(
             if d > MAX_DERIVATION_DEPTH {
                 continue;
             }
+            let path_recorded_at = premises
+                .iter()
+                .map(|p| p.recorded_at)
+                .max()
+                .unwrap_or(fact.recorded_at);
             let first = premises[0];
             standing.push(StandingPath {
                 path: path.clone(),
                 tier: path_tier,
                 validity: v,
                 depth: d,
+                recorded_at: path_recorded_at,
                 source_pack: first.source.pack.clone(),
                 source_span: first.source.span,
             });
@@ -1311,18 +1328,21 @@ pub(crate) fn recompute_derived_with_tiers(
         let selected_tier = standing.iter().map(|sp| sp.tier).max().unwrap();
         let mut validity: Option<Validity> = None;
         let mut depth: Option<u8> = None;
+        let mut recorded_at: Option<Day> = None;
         let mut source_pack: Option<String> = None;
         let mut source_span: Option<(usize, usize)> = None;
         for sp in standing.iter().filter(|sp| sp.tier >= selected_tier) {
             validity = Some(validity.map_or(sp.validity, |w| validity_span(w, sp.validity)));
             depth = Some(depth.map_or(sp.depth, |e| e.min(sp.depth)));
+            recorded_at = Some(recorded_at.map_or(sp.recorded_at, |r| r.min(sp.recorded_at)));
             source_pack = Some(sp.source_pack.clone());
             source_span = Some(sp.source_span);
         }
 
         let dropped = standing.len() != fact.derived_from.len();
         let standing_paths: Vec<Vec<FactId>> = standing.into_iter().map(|sp| sp.path).collect();
-        if let (Some((from, to, explicit)), Some(d)) = (validity, depth) {
+        if let (Some((from, to, explicit)), Some(d), Some(rec_day)) = (validity, depth, recorded_at)
+        {
             if let Some(f) = store.fact_mut(id) {
                 if dropped {
                     f.derived_from = standing_paths;
@@ -1331,6 +1351,7 @@ pub(crate) fn recompute_derived_with_tiers(
                 f.valid_from = from;
                 f.valid_to = to;
                 f.validity_explicit = explicit;
+                f.recorded_at = rec_day;
                 if let Some(pack) = source_pack {
                     f.source.pack = pack;
                 }
@@ -2392,6 +2413,94 @@ mod tests {
                     "l0_first={l0_first}: disjoint downstream conclusion must NOT receive L2Verified tier"
                 );
             };
+        }
+    }
+
+    #[test]
+    fn p1_c_derived_recorded_at_uses_stronger_evidence_both_orders() {
+        use crate::ingest::biba_manifest::TrustTier;
+
+        let tok = O200kTokenizer::new();
+        let day1 = days_from_civil(2026, 1, 1);
+        let day12 = days_from_civil(2026, 1, 12);
+        let day15 = days_from_civil(2026, 1, 15);
+        let day20 = days_from_civil(2026, 1, 20);
+
+        for l0_first in [true, false] {
+            let mut store = Store::new();
+            let mut index = Index::new();
+            let mut base_tiers: HashMap<FactId, TrustTier> = HashMap::new();
+
+            let add = |store: &mut Store,
+                       index: &mut Index,
+                       base_tiers: &mut HashMap<FactId, TrustTier>,
+                       text: &str,
+                       pack: &str,
+                       day: Day,
+                       tier: TrustTier|
+             -> FactId {
+                let id = ingest(
+                    store,
+                    index,
+                    &SentenceAtomizer,
+                    &tok,
+                    text,
+                    pack,
+                    day,
+                )[0];
+                base_tiers.insert(id, tier);
+                id
+            };
+
+            if l0_first {
+                // L0 path recorded on Day 1 first, then L2 path recorded across Day 15 + Day 20.
+                add(&mut store, &mut index, &mut base_tiers, "NodeA is located in ZoneL0.", "untrusted", day1, TrustTier::L0Staging);
+                add(&mut store, &mut index, &mut base_tiers, "ZoneL0 is located in RegionB.", "untrusted", day1, TrustTier::L0Staging);
+                add(&mut store, &mut index, &mut base_tiers, "NodeA is located in ZoneL2.", "verified", day15, TrustTier::L2Verified);
+                add(&mut store, &mut index, &mut base_tiers, "ZoneL2 is located in RegionB.", "verified", day20, TrustTier::L2Verified);
+            } else {
+                // L2 path recorded across Day 15 + Day 20 first, then L0 path recorded on Day 1.
+                add(&mut store, &mut index, &mut base_tiers, "NodeA is located in ZoneL2.", "verified", day15, TrustTier::L2Verified);
+                add(&mut store, &mut index, &mut base_tiers, "ZoneL2 is located in RegionB.", "verified", day20, TrustTier::L2Verified);
+                add(&mut store, &mut index, &mut base_tiers, "NodeA is located in ZoneL0.", "untrusted", day1, TrustTier::L0Staging);
+                add(&mut store, &mut index, &mut base_tiers, "ZoneL0 is located in RegionB.", "untrusted", day1, TrustTier::L0Staging);
+            }
+
+            let (derived_tiers, _) =
+                recompute_derived_with_tiers(&mut store, &mut index, &base_tiers);
+            let (conclusion_id, conclusion_rec) = store
+                .active_facts()
+                .find(|f| {
+                    !f.derived_from.is_empty()
+                        && tok.decode(&f.block.tokens) == "NodeA is located in RegionB."
+                })
+                .map(|f| (f.id, f.recorded_at))
+                .expect("derived conclusion must exist");
+            assert_eq!(
+                derived_tiers.get(&conclusion_id).copied(),
+                Some(TrustTier::L2Verified),
+                "l0_first={l0_first}: conclusion must be L2Verified"
+            );
+            assert_eq!(
+                conclusion_rec, day20,
+                "l0_first={l0_first}: L2 conclusion recorded_at must equal max(day15, day20), never pulled back to L0 day1"
+            );
+
+            // Adding a second L2 path whose premises were recorded on Day 12 and Day 15 lowers
+            // recorded_at to the earliest eligible L2 path acquisition date: min(day20, max(day12, day15)) == day15.
+            add(&mut store, &mut index, &mut base_tiers, "NodeA is located in ZoneL2Alt.", "verified", day12, TrustTier::L2Verified);
+            add(&mut store, &mut index, &mut base_tiers, "ZoneL2Alt is located in RegionB.", "verified", day15, TrustTier::L2Verified);
+            let (derived_tiers_2, _) =
+                recompute_derived_with_tiers(&mut store, &mut index, &base_tiers);
+            let conclusion_2 = store.get(conclusion_id).expect("conclusion still active");
+            assert_eq!(
+                derived_tiers_2.get(&conclusion_2.id).copied(),
+                Some(TrustTier::L2Verified)
+            );
+            assert_eq!(
+                conclusion_2.recorded_at, day15,
+                "l0_first={l0_first}: earliest eligible L2 path acquisition date must be day15"
+            );
         }
     }
 }

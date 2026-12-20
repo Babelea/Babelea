@@ -234,11 +234,23 @@ impl MemoryIndex {
         day: Day,
         text: &str,
     ) -> usize {
+        self.add_turn_raw_with_tier(session_id, turn_id, day, text, TrustTier::L2Verified)
+            .0
+    }
+
+    pub(crate) fn add_turn_raw_with_tier(
+        &mut self,
+        session_id: String,
+        turn_id: String,
+        day: Day,
+        text: &str,
+        trust_tier: TrustTier,
+    ) -> (usize, bool) {
         if !turn_id.is_empty() {
             if let Some(existing_indices) = self.session_turns.get(&session_id) {
                 for &existing_idx in existing_indices {
                     if self.turns[existing_idx].turn_id == turn_id {
-                        return existing_idx;
+                        return (existing_idx, false);
                     }
                 }
             }
@@ -326,9 +338,9 @@ impl MemoryIndex {
             stem_len,
             pos_in_session,
             has_temporal_cue: has_temp,
-            trust_tier: TrustTier::L2Verified,
+            trust_tier,
         });
-        idx
+        (idx, true)
     }
 
     /// Return the normalized persisted text of live turn `idx`, if present.
@@ -342,8 +354,8 @@ impl MemoryIndex {
     }
 
     /// Return the highest existing Biba [`TrustTier`] associated with `(session_id, turn_id)`
-    /// across flushed `.bmem` shards (conservatively treated as [`TrustTier::L2Verified`])
-    /// and the live `MemoryIndex`.
+    /// across flushed `.bmem` shards (using each shard's recorded per-turn trust tier, or
+    /// [`TrustTier::L2Verified`] for legacy untagged shards) and the live `MemoryIndex`.
     pub fn existing_turn_tier(
         &self,
         shards: &[&MappedMemoryPack],
@@ -362,9 +374,10 @@ impl MemoryIndex {
                 }
             }
         }
-        if shards.iter().any(|sh| sh.has_turn(session_id, turn_id)) {
-            let t = TrustTier::L2Verified;
-            max_tier = Some(max_tier.map_or(t, |cur| cur.max(t)));
+        for sh in shards {
+            if let Some(t) = sh.turn_trust_tier(session_id, turn_id) {
+                max_tier = Some(max_tier.map_or(t, |cur| cur.max(t)));
+            }
         }
         max_tier
     }
@@ -426,11 +439,8 @@ impl MemoryIndex {
         let sid = session_id.into();
         let tid = turn_id.into();
         self.check_turn_write_authorized(shards, &sid, &tid, effective_tier)?;
-        let prev_len = self.turns.len();
-        let idx = self.add_turn_raw(sid, tid, day, text);
-        if idx >= prev_len || self.turns[idx].trust_tier <= effective_tier {
-            self.turns[idx].trust_tier = effective_tier;
-        }
+        let (idx, _inserted_new) =
+            self.add_turn_raw_with_tier(sid, tid, day, text, effective_tier);
         Ok(idx)
     }
 
@@ -1721,6 +1731,8 @@ const BMEM_FLAG_HEADER_CRC_O1: u32 = 1 << 1;
 const BMEM_FLAG_EXPLICIT_UA: u32 = 1 << 2;
 const BMEM_FLAG_INFERRED_UA: u32 = 1 << 3;
 const BMEM_FLAG_TOKENS_U32: u32 = 1 << 4;
+const BMEM_FLAG_TURN_TIERS: u32 = 1 << 5;
+const BMEM_AUX_TURN_TIERS_MAGIC: [u8; 4] = *b"TIER";
 
 const SEC_MEM_TURN_META: usize = 0;
 const SEC_MEM_STRING_POOL: usize = 1;
@@ -2216,6 +2228,11 @@ impl MemoryIndex {
                 put_str(&mut aux_sec, e);
             }
         }
+        aux_sec.extend_from_slice(&BMEM_AUX_TURN_TIERS_MAGIC);
+        aux_sec.reserve(self.turns.len());
+        for t in &self.turns {
+            aux_sec.push(t.trust_tier.as_u8());
+        }
 
         let explicit_ua = self.speakers.contains("user") && self.speakers.contains("assistant");
         let inferred_ua = !explicit_ua
@@ -2223,7 +2240,7 @@ impl MemoryIndex {
             && self.odd_count >= 10
             && (self.odd_stem_len / (self.odd_count as f64))
                 >= 2.2 * (self.even_stem_len / (self.even_count as f64)).max(1.0);
-        let mut flags = BMEM_FLAG_HEADER_CRC_O1;
+        let mut flags = BMEM_FLAG_HEADER_CRC_O1 | BMEM_FLAG_TURN_TIERS;
         if has_tokens {
             if use_u24 {
                 flags |= BMEM_FLAG_TOKENS_U24;
@@ -2291,7 +2308,8 @@ impl MemoryIndex {
                 let (day, sid, tid, txt) = mapped.turn_view(ti).ok_or_else(|| {
                     std::io::Error::new(std::io::ErrorKind::InvalidData, "corrupt turn in .bmem v3")
                 })?;
-                idx.add_turn(tokenizer, sid, tid, day, txt);
+                let tier = mapped.turn_trust_tier_at(ti).unwrap_or(TrustTier::L2Verified);
+                idx.add_turn_raw_with_tier(sid.to_string(), tid.to_string(), day, txt, tier);
             }
             for (k, exps) in mapped.lexicon_entries() {
                 idx.add_alias_stemmed(k, exps);
@@ -2345,8 +2363,9 @@ impl MemoryIndex {
             ));
         }
 
+        let pre_dir = &bytes[BMEM_V2_HEADER_LEN..stem_dir_offset];
         let mut pos = 0usize;
-        let num_turns = usize::try_from(get_varint(payload, &mut pos)?).map_err(|_| {
+        let num_turns = usize::try_from(get_varint(pre_dir, &mut pos)?).map_err(|_| {
             std::io::Error::new(std::io::ErrorKind::InvalidData, "turn count overflow in .bmem")
         })?;
         if num_turns != header_num_turns {
@@ -2357,19 +2376,19 @@ impl MemoryIndex {
         }
         let mut idx = MemoryIndex::new();
         for _ in 0..num_turns {
-            if pos.checked_add(8).is_none_or(|e| e > payload.len()) {
+            if pos.checked_add(8).is_none_or(|e| e > pre_dir.len()) {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
                     "truncated turn day in .bmem",
                 ));
             }
-            let day = i64::from_le_bytes(payload[pos..pos + 8].try_into().unwrap());
+            let day = i64::from_le_bytes(pre_dir[pos..pos + 8].try_into().unwrap());
             pos += 8;
-            let session_id = get_str(payload, &mut pos)?.to_string();
-            let turn_id = get_str(payload, &mut pos)?.to_string();
-            let norm_text = get_str(payload, &mut pos)?.to_string();
-            let _pos_in_session = get_varint(payload, &mut pos)?;
-            if pos >= payload.len() {
+            let session_id = get_str(pre_dir, &mut pos)?.to_string();
+            let turn_id = get_str(pre_dir, &mut pos)?.to_string();
+            let norm_text = get_str(pre_dir, &mut pos)?.to_string();
+            let _pos_in_session = get_varint(pre_dir, &mut pos)?;
+            if pos >= pre_dir.len() {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
                     "truncated temporal flag in .bmem",
@@ -2380,7 +2399,7 @@ impl MemoryIndex {
         }
 
         // Skip postings section (rebuilt identically by add_turn) and read lexicon
-        let num_stems = usize::try_from(get_varint(payload, &mut pos)?).map_err(|_| {
+        let num_stems = usize::try_from(get_varint(pre_dir, &mut pos)?).map_err(|_| {
             std::io::Error::new(std::io::ErrorKind::InvalidData, "stem count overflow in .bmem")
         })?;
         if num_stems != header_num_stems {
@@ -2390,30 +2409,30 @@ impl MemoryIndex {
             ));
         }
         for _ in 0..num_stems {
-            let _stem = get_str(payload, &mut pos)?;
-            let count = usize::try_from(get_varint(payload, &mut pos)?).map_err(|_| {
+            let _stem = get_str(pre_dir, &mut pos)?;
+            let count = usize::try_from(get_varint(pre_dir, &mut pos)?).map_err(|_| {
                 std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
                     "posting count overflow in .bmem",
                 )
             })?;
             for _ in 0..count {
-                let _delta = get_varint(payload, &mut pos)?;
-                let _tf = get_varint(payload, &mut pos)?;
+                let _delta = get_varint(pre_dir, &mut pos)?;
+                let _tf = get_varint(pre_dir, &mut pos)?;
             }
         }
-        let num_aliases = usize::try_from(get_varint(payload, &mut pos)?).map_err(|_| {
+        let num_aliases = usize::try_from(get_varint(pre_dir, &mut pos)?).map_err(|_| {
             std::io::Error::new(std::io::ErrorKind::InvalidData, "alias count overflow in .bmem")
         })?;
         for _ in 0..num_aliases {
-            let k = get_str(payload, &mut pos)?;
-            let n_exp = usize::try_from(get_varint(payload, &mut pos)?).map_err(|_| {
+            let k = get_str(pre_dir, &mut pos)?;
+            let n_exp = usize::try_from(get_varint(pre_dir, &mut pos)?).map_err(|_| {
                 std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
                     "alias expansion count overflow in .bmem",
                 )
             })?;
-            let remaining = payload.len().saturating_sub(pos);
+            let remaining = pre_dir.len().saturating_sub(pos);
             if n_exp > remaining {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
@@ -2422,7 +2441,7 @@ impl MemoryIndex {
             }
             let mut exps = Vec::with_capacity(n_exp.min(256));
             for _ in 0..n_exp {
-                exps.push(get_str(payload, &mut pos)?.to_string());
+                exps.push(get_str(pre_dir, &mut pos)?.to_string());
             }
             idx.add_alias_stemmed(k, &exps);
         }
@@ -2450,7 +2469,9 @@ pub struct MappedMemoryPack {
     num_sessions: usize,
     total_stem_len: f64,
     sections: [(usize, usize); BMEM_V3_NUM_SECTIONS],
-    /// Turn index by a hash of `(session_id, turn_id)`, built on first use by `has_turn`.
+    /// Byte offset and count of per-turn `TrustTier` tags inside `SEC_MEM_AUX_META` (`None` on legacy v2/untagged v3).
+    turn_tiers_range: Option<(usize, usize)>,
+    /// Turn index by a hash of `(session_id, turn_id)` (`u32::MAX` marks a collision/duplicate requiring linear scan).
     turn_keys: std::sync::OnceLock<HashMap<u64, u32>>,
     speaker_stems_cache: Vec<String>,
     lexicon_cache: Vec<(String, Vec<String>)>,
@@ -2557,14 +2578,14 @@ impl MappedMemoryPack {
             ));
         }
 
-        // Parse small SEC_MEM_AUX_META (distinct speaker stems + optional caller aliases; typically < 1 KiB).
+        // Parse small SEC_MEM_AUX_META (distinct speaker stems + optional caller aliases + optional per-turn trust tiers).
         let mut speaker_stems_cache = Vec::new();
         let mut lexicon_cache = Vec::new();
-        {
+        let turn_tiers_range = {
             let (aoff, alen) = sections[SEC_MEM_AUX_META];
             let aux = &slice[aoff..aoff + alen];
+            let mut pos = 0usize;
             if !aux.is_empty() {
-                let mut pos = 0usize;
                 let n_sp_raw = usize::try_from(get_varint(aux, &mut pos)?).map_err(|_| {
                     std::io::Error::new(
                         std::io::ErrorKind::InvalidData,
@@ -2628,7 +2649,46 @@ impl MappedMemoryPack {
                     }
                 }
             }
-        }
+            if (flags & BMEM_FLAG_TURN_TIERS) != 0 {
+                let magic = aux.get(pos..pos + 4).ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "truncated turn tiers header in .bmem v3 aux",
+                    )
+                })?;
+                if magic != BMEM_AUX_TURN_TIERS_MAGIC {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "invalid turn tiers magic in .bmem v3 aux",
+                    ));
+                }
+                let tiers_rel_start = pos + 4;
+                let tiers_rel_end = tiers_rel_start.checked_add(num_turns).ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "overflow in .bmem v3 turn tiers length",
+                    )
+                })?;
+                if tiers_rel_end > aux.len() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "truncated turn tiers table in .bmem v3 aux",
+                    ));
+                }
+                if aux[tiers_rel_start..tiers_rel_end]
+                    .iter()
+                    .any(|&b| TrustTier::from_u8(b).is_none())
+                {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "invalid trust tier discriminant in .bmem v3 aux",
+                    ));
+                }
+                Some((aoff + tiers_rel_start, num_turns))
+            } else {
+                None
+            }
+        };
 
         let total_stem_len = if total_stem_len_x100 > 0 {
             (total_stem_len_x100 as f64) / 100.0
@@ -2645,6 +2705,7 @@ impl MappedMemoryPack {
             num_sessions,
             total_stem_len,
             sections,
+            turn_tiers_range,
             turn_keys: std::sync::OnceLock::new(),
             speaker_stems_cache,
             lexicon_cache,
@@ -2713,14 +2774,15 @@ impl MappedMemoryPack {
                 ));
             }
 
-            let n_hint = num_turns.min(bytes.len() / 12);
+            let pre_dir = &bytes[..stem_dir_offset];
+            let n_hint = num_turns.min(pre_dir.len() / 12);
             v2_turn_offsets.reserve(n_hint);
             v2_turn_stem_lens.reserve(n_hint);
             let mut total_dl = 0.0f64;
             let mut speaker_stems_set: std::collections::BTreeSet<String> =
                 std::collections::BTreeSet::new();
             let mut pos = BMEM_V2_HEADER_LEN;
-            let n = usize::try_from(get_varint(bytes, &mut pos)?).map_err(|_| {
+            let n = usize::try_from(get_varint(pre_dir, &mut pos)?).map_err(|_| {
                 std::io::Error::new(std::io::ErrorKind::InvalidData, "turn count overflow in .bmem")
             })?;
             if n != num_turns {
@@ -2736,7 +2798,7 @@ impl MappedMemoryPack {
                         "overflow reading turn day in .bmem",
                     ));
                 };
-                if after_day > bytes.len() {
+                if after_day > pre_dir.len() {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::InvalidData,
                         "truncated turn day in .bmem",
@@ -2744,9 +2806,9 @@ impl MappedMemoryPack {
                 };
                 v2_turn_offsets.push(pos);
                 pos = after_day;
-                let _ = get_str(bytes, &mut pos)?;
-                let _ = get_str(bytes, &mut pos)?;
-                let norm_text = get_str(bytes, &mut pos)?;
+                let _ = get_str(pre_dir, &mut pos)?;
+                let _ = get_str(pre_dir, &mut pos)?;
+                let norm_text = get_str(pre_dir, &mut pos)?;
                 let (speaker, body) = split_speaker(norm_text);
                 if let Some(ref sp) = speaker {
                     speaker_stems_set.insert(light_stem(sp));
@@ -2755,8 +2817,8 @@ impl MappedMemoryPack {
                 let dl = (content_stems(body).len() + 2).max(1) as f64;
                 v2_turn_stem_lens.push(dl);
                 total_dl += dl;
-                let _ = get_varint(bytes, &mut pos)?;
-                if pos >= bytes.len() {
+                let _ = get_varint(pre_dir, &mut pos)?;
+                if pos >= pre_dir.len() {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::InvalidData,
                         "truncated temporal flag in .bmem",
@@ -2764,74 +2826,66 @@ impl MappedMemoryPack {
                 }
                 pos += 1;
             }
-            let mut lexicon_cache: Vec<(String, Vec<String>)> = Vec::new();
-            if pos < stem_dir_offset {
-                let pre_dir = &bytes[..stem_dir_offset];
-                let n_stems_sec = usize::try_from(get_varint(pre_dir, &mut pos)?).map_err(|_| {
+            let n_stems_sec = usize::try_from(get_varint(pre_dir, &mut pos)?).map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "stem count overflow in .bmem",
+                )
+            })?;
+            if n_stems_sec != num_stems {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "mismatched stem count in .bmem header and payload",
+                ));
+            }
+            for _ in 0..n_stems_sec {
+                let _stem = get_str(pre_dir, &mut pos)?;
+                let count = usize::try_from(get_varint(pre_dir, &mut pos)?).map_err(|_| {
                     std::io::Error::new(
                         std::io::ErrorKind::InvalidData,
-                        "stem count overflow in .bmem",
+                        "posting count overflow in .bmem",
                     )
                 })?;
-                if n_stems_sec != num_stems {
+                for _ in 0..count {
+                    let _delta = get_varint(pre_dir, &mut pos)?;
+                    let _tf = get_varint(pre_dir, &mut pos)?;
+                }
+            }
+            let mut lexicon_cache: Vec<(String, Vec<String>)> = Vec::new();
+            let n_aliases = usize::try_from(get_varint(pre_dir, &mut pos)?).map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "alias count overflow in .bmem",
+                )
+            })?;
+            let remaining_aliases = stem_dir_offset.saturating_sub(pos);
+            if n_aliases > remaining_aliases {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "truncated alias list in .bmem",
+                ));
+            }
+            lexicon_cache.reserve(n_aliases.min(4096));
+            for _ in 0..n_aliases {
+                let k = get_str(pre_dir, &mut pos)?.to_string();
+                let n_exp = usize::try_from(get_varint(pre_dir, &mut pos)?).map_err(|_| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "alias expansion count overflow in .bmem",
+                    )
+                })?;
+                let remaining = stem_dir_offset.saturating_sub(pos);
+                if n_exp > remaining {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::InvalidData,
-                        "mismatched stem count in .bmem header and payload",
+                        "truncated alias expansion list in .bmem",
                     ));
                 }
-                for _ in 0..n_stems_sec {
-                    let _stem = get_str(pre_dir, &mut pos)?;
-                    let count =
-                        usize::try_from(get_varint(pre_dir, &mut pos)?).map_err(|_| {
-                            std::io::Error::new(
-                                std::io::ErrorKind::InvalidData,
-                                "posting count overflow in .bmem",
-                            )
-                        })?;
-                    for _ in 0..count {
-                        let _delta = get_varint(pre_dir, &mut pos)?;
-                        let _tf = get_varint(pre_dir, &mut pos)?;
-                    }
+                let mut exps = Vec::with_capacity(n_exp.min(256));
+                for _ in 0..n_exp {
+                    exps.push(get_str(pre_dir, &mut pos)?.to_string());
                 }
-                if pos < stem_dir_offset {
-                    let n_aliases =
-                        usize::try_from(get_varint(pre_dir, &mut pos)?).map_err(|_| {
-                            std::io::Error::new(
-                                std::io::ErrorKind::InvalidData,
-                                "alias count overflow in .bmem",
-                            )
-                        })?;
-                    let remaining_aliases = stem_dir_offset.saturating_sub(pos);
-                    if n_aliases > remaining_aliases {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::InvalidData,
-                            "truncated alias list in .bmem",
-                        ));
-                    }
-                    lexicon_cache.reserve(n_aliases.min(4096));
-                    for _ in 0..n_aliases {
-                        let k = get_str(pre_dir, &mut pos)?.to_string();
-                        let n_exp =
-                            usize::try_from(get_varint(pre_dir, &mut pos)?).map_err(|_| {
-                                std::io::Error::new(
-                                    std::io::ErrorKind::InvalidData,
-                                    "alias expansion count overflow in .bmem",
-                                )
-                            })?;
-                        let remaining = stem_dir_offset.saturating_sub(pos);
-                        if n_exp > remaining {
-                            return Err(std::io::Error::new(
-                                std::io::ErrorKind::InvalidData,
-                                "truncated alias expansion list in .bmem",
-                            ));
-                        }
-                        let mut exps = Vec::with_capacity(n_exp.min(256));
-                        for _ in 0..n_exp {
-                            exps.push(get_str(pre_dir, &mut pos)?.to_string());
-                        }
-                        lexicon_cache.push((k, exps));
-                    }
-                }
+                lexicon_cache.push((k, exps));
             }
             let speaker_stems_cache: Vec<String> = speaker_stems_set.into_iter().collect();
             (
@@ -2853,6 +2907,7 @@ impl MappedMemoryPack {
             num_sessions: num_turns,
             total_stem_len,
             sections: [(0, 0); BMEM_V3_NUM_SECTIONS],
+            turn_tiers_range: None,
             turn_keys: std::sync::OnceLock::new(),
             speaker_stems_cache,
             lexicon_cache,
@@ -2973,29 +3028,79 @@ impl MappedMemoryPack {
         TurnMetaV3::decode_at(self.section_slice(SEC_MEM_TURN_META), idx)
     }
 
-    /// Read `(day, session_id, turn_id, norm_text)` for turn `idx` in $O(1)$ with zero heap allocation.
-    /// Whether this shard holds a turn with `session_id` and `turn_id`.
-    pub fn has_turn(&self, session_id: &str, turn_id: &str) -> bool {
+    /// Return the Biba [`TrustTier`] recorded for turn index `idx` in $O(1)$ with zero allocation.
+    /// Legacy `.bmem` v2 and untagged v3 shards default to [`TrustTier::L2Verified`].
+    pub fn turn_trust_tier_at(&self, idx: usize) -> Option<TrustTier> {
+        if idx >= self.num_turns {
+            return None;
+        }
+        if let Some((off, len)) = self.turn_tiers_range {
+            debug_assert_eq!(len, self.num_turns);
+            self.backing
+                .as_slice()
+                .get(off + idx)
+                .copied()
+                .and_then(TrustTier::from_u8)
+        } else {
+            Some(TrustTier::L2Verified)
+        }
+    }
+
+    /// Return the highest Biba [`TrustTier`] recorded for `(session_id, turn_id)` in this shard,
+    /// or `None` if no matching turn exists. Legacy `.bmem` v2 and untagged v3 shards default
+    /// matching turns to [`TrustTier::L2Verified`].
+    pub fn turn_trust_tier(&self, session_id: &str, turn_id: &str) -> Option<TrustTier> {
         use std::hash::{Hash, Hasher};
         let key = |s: &str, t: &str| {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             (s, t).hash(&mut h);
             h.finish()
         };
-        let is_it = |i: usize| self.turn_view(i).is_some_and(|(_, s, t, _)| s == session_id && t == turn_id);
         let keys = self.turn_keys.get_or_init(|| {
             let mut keys = HashMap::with_capacity(self.num_turns);
             for i in 0..self.num_turns {
                 if let Some((_, s, t, _)) = self.turn_view(i) {
-                    keys.entry(key(s, t)).or_insert(i as u32);
+                    let h = key(s, t);
+                    keys.entry(h)
+                        .and_modify(|slot| *slot = u32::MAX)
+                        .or_insert(i as u32);
                 }
             }
             keys
         });
         match keys.get(&key(session_id, turn_id)) {
-            None => false,
-            Some(&i) => is_it(i as usize) || (0..self.num_turns).any(is_it),
+            None => None,
+            Some(&u32::MAX) => {
+                let mut best: Option<TrustTier> = None;
+                for i in 0..self.num_turns {
+                    if self
+                        .turn_view(i)
+                        .is_some_and(|(_, s, t, _)| s == session_id && t == turn_id)
+                    {
+                        if let Some(tier) = self.turn_trust_tier_at(i) {
+                            best = Some(best.map_or(tier, |cur| cur.max(tier)));
+                        }
+                    }
+                }
+                best
+            }
+            Some(&i) => {
+                let idx = i as usize;
+                if self
+                    .turn_view(idx)
+                    .is_some_and(|(_, s, t, _)| s == session_id && t == turn_id)
+                {
+                    self.turn_trust_tier_at(idx)
+                } else {
+                    None
+                }
+            }
         }
+    }
+
+    /// Whether this shard holds a turn with `session_id` and `turn_id`.
+    pub fn has_turn(&self, session_id: &str, turn_id: &str) -> bool {
+        self.turn_trust_tier(session_id, turn_id).is_some()
     }
 
     pub fn turn_view(&self, idx: usize) -> Option<(Day, &str, &str, &str)> {
@@ -3013,7 +3118,7 @@ impl MappedMemoryPack {
             return Some((meta.day, sid, tid, txt));
         }
 
-        let bytes = self.backing.as_slice();
+        let bytes = &self.backing.as_slice()[..self.v2_stem_dir_offset];
         let mut pos = *self.v2_turn_offsets.get(idx)?;
         let day = i64::from_le_bytes(bytes.get(pos..pos + 8)?.try_into().ok()?);
         pos += 8;
@@ -3092,6 +3197,7 @@ impl MappedMemoryPack {
         }
 
         let bytes = self.backing.as_slice();
+        let pre_dir = &bytes[..self.v2_stem_dir_offset];
         let mut lo = 0usize;
         let mut hi = self.num_stems;
         while lo < hi {
@@ -3105,9 +3211,9 @@ impl MappedMemoryPack {
             let raw_rel = u64::from_le_bytes(bytes[dir_pos..dir_pos + 8].try_into().ok()?);
             let rel_off = usize::try_from(raw_rel).ok()?;
             let mut entry_pos = BMEM_V2_HEADER_LEN.checked_add(rel_off)?;
-            let stem = get_str(bytes, &mut entry_pos).ok()?;
+            let stem = get_str(pre_dir, &mut entry_pos).ok()?;
             match stem.cmp(target) {
-                std::cmp::Ordering::Equal => return Some((bytes, entry_pos)),
+                std::cmp::Ordering::Equal => return Some((pre_dir, entry_pos)),
                 std::cmp::Ordering::Less => lo = mid + 1,
                 std::cmp::Ordering::Greater => hi = mid,
             }
@@ -3339,24 +3445,26 @@ pub fn merge_bmem_shards<T: Tokenizer>(
         return Ok(MemoryIndex::new().to_bytes());
     }
     // Fallback if any legacy v2 shard is included: upgrade cleanly to `.bmem` v3 via `MemoryIndex`,
-    // preserving all v2/v3 turns (with latest-wins deduplication) whether or not a tokenizer is provided.
+    // preserving all v2/v3 turns and their exact trust tiers (with latest-wins deduplication)
+    // whether or not a tokenizer is provided.
     if shards.iter().any(|s| s.version() < 3) {
         let mut combined = MemoryIndex::new();
         let mut seen_turns: HashSet<(String, String)> = HashSet::new();
-        let mut staged: Vec<(Day, String, String, String)> = Vec::new();
+        let mut staged: Vec<(Day, String, String, String, TrustTier)> = Vec::new();
         for sh in shards.iter().rev() {
             for ti in (0..sh.num_turns()).rev() {
                 if let Some((day, sid, tid, txt)) = sh.turn_view(ti) {
                     let key = (sid.to_string(), tid.to_string());
                     if tid.is_empty() || seen_turns.insert(key) {
-                        staged.push((day, sid.to_string(), tid.to_string(), txt.to_string()));
+                        let tier = sh.turn_trust_tier_at(ti).unwrap_or(TrustTier::L2Verified);
+                        staged.push((day, sid.to_string(), tid.to_string(), txt.to_string(), tier));
                     }
                 }
             }
         }
         staged.reverse();
-        for (day, sid, tid, txt) in staged {
-            combined.add_turn_raw(sid, tid, day, &txt);
+        for (day, sid, tid, txt, tier) in staged {
+            combined.add_turn_raw_with_tier(sid, tid, day, &txt, tier);
         }
         for sh in shards {
             for (k, exps) in sh.lexicon_entries() {
@@ -3400,12 +3508,13 @@ pub fn merge_bmem_shards<T: Tokenizer>(
         .collect();
 
     let mut turn_metas = Vec::new();
+    let mut merged_turn_tiers: Vec<TrustTier> = Vec::new();
     let mut string_pool = Vec::new();
     let mut token_arena = Vec::new();
     let mut cur_tok_off: u64 = 0;
     let mut new_num_turns: u32 = 0;
     let mut total_stem_len_sum: f64 = 0.0;
-    let mut merged_flags: u32 = BMEM_FLAG_HEADER_CRC_O1;
+    let mut merged_flags: u32 = BMEM_FLAG_HEADER_CRC_O1 | BMEM_FLAG_TURN_TIERS;
     let mut session_ord_map: HashMap<String, u32> = HashMap::new();
     let mut next_sess_ord: u32 = 0;
 
@@ -3625,6 +3734,7 @@ pub fn merge_bmem_shards<T: Tokenizer>(
             meta.session_ord = s_ord;
             total_stem_len_sum += meta.stem_len();
             meta.encode_into(&mut turn_metas);
+            merged_turn_tiers.push(sh.turn_trust_tier_at(ti).unwrap_or(TrustTier::L2Verified));
 
             if new_num_turns == u32::MAX {
                 return Err(std::io::Error::new(
@@ -3867,6 +3977,11 @@ pub fn merge_bmem_shards<T: Tokenizer>(
         for e in &exps[..n_exp] {
             put_str(&mut aux_sec, e);
         }
+    }
+    aux_sec.extend_from_slice(&BMEM_AUX_TURN_TIERS_MAGIC);
+    aux_sec.reserve(merged_turn_tiers.len());
+    for tier in &merged_turn_tiers {
+        aux_sec.push(tier.as_u8());
     }
 
     let total_stem_len_x100 = (total_stem_len_sum * 100.0).round().max(0.0) as u64;
@@ -5715,5 +5830,271 @@ mod tests {
             pack.hits.iter().any(|h| h.turn_id == "t_flushed" && tok.decode(&h.excerpt_tokens).contains("Osaka")),
             "flushed trusted turn must remain unshadowed"
         );
+    }
+
+    #[test]
+    fn p0_a_p1_b_bmem_persists_per_turn_trust_tiers_across_serialize_merge_and_reload() {
+        let tok = O200kTokenizer::new();
+        let mut idx = MemoryIndex::new();
+        // Cover all 5 TrustTier variants plus empty turn_id at L0Staging.
+        let i_cold = idx
+            .add_turn_with_biba_policy(
+                &tok,
+                &[],
+                "s1",
+                "t_cold",
+                19_900,
+                "Alice: archived cold entry.",
+                TrustTier::ColdArchive,
+            )
+            .unwrap();
+        let i_l0 = idx
+            .add_turn_with_biba_policy(
+                &tok,
+                &[],
+                "s1",
+                "t_l0",
+                19_901,
+                "Alice: untrusted staging note.",
+                TrustTier::L0Staging,
+            )
+            .unwrap();
+        let i_l0_empty = idx
+            .add_turn_with_biba_policy(
+                &tok,
+                &[],
+                "s1",
+                "",
+                19_902,
+                "Alice: empty-id staging note.",
+                TrustTier::L0Staging,
+            )
+            .unwrap();
+        let i_l1 = idx
+            .add_turn_with_biba_policy(
+                &tok,
+                &[],
+                "s1",
+                "t_l1",
+                19_903,
+                "Alice: corroborated note.",
+                TrustTier::L1Corroborated,
+            )
+            .unwrap();
+        let i_l2 = idx
+            .add_turn_with_biba_policy(
+                &tok,
+                &[],
+                "s1",
+                "t_l2",
+                19_904,
+                "Alice: verified note.",
+                TrustTier::L2Verified,
+            )
+            .unwrap();
+        let i_l3 = idx
+            .add_turn_with_biba_policy(
+                &tok,
+                &[],
+                "s1",
+                "t_l3",
+                19_905,
+                "Alice: sovereign axiom note.",
+                TrustTier::L3Axiom,
+            )
+            .unwrap();
+
+        // Duplicate turn_id write at higher tier must NOT launder L0 content into L2!
+        let dup_idx = idx
+            .add_turn_with_biba_policy(
+                &tok,
+                &[],
+                "s1",
+                "t_l0",
+                19_906,
+                "Alice: attempted verified replacement.",
+                TrustTier::L2Verified,
+            )
+            .unwrap();
+        assert_eq!(dup_idx, i_l0);
+        assert_eq!(idx.turn_trust_tier(i_l0), Some(TrustTier::L0Staging));
+        assert!(idx.turn_text(i_l0).unwrap().contains("untrusted staging note"));
+        assert_eq!(idx.turn_trust_tier(i_l0_empty), Some(TrustTier::L0Staging));
+
+        // Serialize to .bmem v3 and verify MappedMemoryPack + MemoryIndex::from_bytes preserve every tier.
+        let bytes = idx.to_bytes_with_tokenizer(&tok);
+        let mapped = MappedMemoryPack::from_bytes(bytes.clone()).unwrap();
+        assert_eq!(mapped.turn_trust_tier_at(i_cold), Some(TrustTier::ColdArchive));
+        assert_eq!(mapped.turn_trust_tier_at(i_l0), Some(TrustTier::L0Staging));
+        assert_eq!(mapped.turn_trust_tier_at(i_l0_empty), Some(TrustTier::L0Staging));
+        assert_eq!(mapped.turn_trust_tier_at(i_l1), Some(TrustTier::L1Corroborated));
+        assert_eq!(mapped.turn_trust_tier_at(i_l2), Some(TrustTier::L2Verified));
+        assert_eq!(mapped.turn_trust_tier_at(i_l3), Some(TrustTier::L3Axiom));
+        assert_eq!(mapped.turn_trust_tier("s1", "t_cold"), Some(TrustTier::ColdArchive));
+        assert_eq!(mapped.turn_trust_tier("s1", "t_l0"), Some(TrustTier::L0Staging));
+        assert_eq!(mapped.turn_trust_tier("s1", "t_l1"), Some(TrustTier::L1Corroborated));
+        assert_eq!(mapped.turn_trust_tier("s1", "t_l2"), Some(TrustTier::L2Verified));
+        assert_eq!(mapped.turn_trust_tier("s1", "t_l3"), Some(TrustTier::L3Axiom));
+        assert_eq!(mapped.turn_trust_tier("s1", "missing"), None);
+
+        let reloaded = MemoryIndex::from_bytes(&bytes, &tok).unwrap();
+        assert_eq!(reloaded.turn_trust_tier(i_cold), Some(TrustTier::ColdArchive));
+        assert_eq!(reloaded.turn_trust_tier(i_l0), Some(TrustTier::L0Staging));
+        assert_eq!(reloaded.turn_trust_tier(i_l0_empty), Some(TrustTier::L0Staging));
+        assert_eq!(reloaded.turn_trust_tier(i_l1), Some(TrustTier::L1Corroborated));
+        assert_eq!(reloaded.turn_trust_tier(i_l2), Some(TrustTier::L2Verified));
+        assert_eq!(reloaded.turn_trust_tier(i_l3), Some(TrustTier::L3Axiom));
+
+        // Pure v3 binary merge preserves exact per-turn tiers (including L0 and empty-id L0).
+        let mut idx2 = MemoryIndex::new();
+        idx2.add_turn_with_biba_policy(
+            &tok,
+            &[],
+            "s2",
+            "t_extra_l0",
+            19_910,
+            "Bob: second shard staging turn.",
+            TrustTier::L0Staging,
+        )
+        .unwrap();
+        let mapped2 = MappedMemoryPack::from_bytes(idx2.to_bytes_with_tokenizer(&tok)).unwrap();
+        let merged_v3_bytes = merge_bmem_shards(&[&mapped, &mapped2], Some(&tok)).unwrap();
+        let merged_v3 = MappedMemoryPack::from_bytes(merged_v3_bytes).unwrap();
+        assert_eq!(merged_v3.turn_trust_tier("s1", "t_cold"), Some(TrustTier::ColdArchive));
+        assert_eq!(merged_v3.turn_trust_tier("s1", "t_l0"), Some(TrustTier::L0Staging));
+        assert_eq!(merged_v3.turn_trust_tier_at(i_l0_empty), Some(TrustTier::L0Staging));
+        assert_eq!(merged_v3.turn_trust_tier("s1", "t_l1"), Some(TrustTier::L1Corroborated));
+        assert_eq!(merged_v3.turn_trust_tier("s1", "t_l2"), Some(TrustTier::L2Verified));
+        assert_eq!(merged_v3.turn_trust_tier("s1", "t_l3"), Some(TrustTier::L3Axiom));
+        assert_eq!(merged_v3.turn_trust_tier("s2", "t_extra_l0"), Some(TrustTier::L0Staging));
+
+        // Legacy v2 shard defaults to L2Verified, and v2+v3 fallback merge preserves both legacy L2 and v3 L0/L3!
+        let legacy_v2 = MappedMemoryPack::from_bytes(build_legacy_bmem_v2(
+            &[(19_800, "s_leg", "t_leg", "Alice: legacy v2 turn")],
+            &[],
+        ))
+        .unwrap();
+        assert_eq!(legacy_v2.turn_trust_tier("s_leg", "t_leg"), Some(TrustTier::L2Verified));
+        let merged_mixed_bytes = merge_bmem_shards(&[&legacy_v2, &mapped], Some(&tok)).unwrap();
+        let merged_mixed = MappedMemoryPack::from_bytes(merged_mixed_bytes).unwrap();
+        assert_eq!(merged_mixed.turn_trust_tier("s_leg", "t_leg"), Some(TrustTier::L2Verified));
+        assert_eq!(merged_mixed.turn_trust_tier("s1", "t_l0"), Some(TrustTier::L0Staging));
+        assert_eq!(merged_mixed.turn_trust_tier("s1", "t_l3"), Some(TrustTier::L3Axiom));
+
+        // Flushed L0 turn is NOT promoted to L2: L1 writer is allowed, while flushed L3 blocks L2 writer.
+        let live = MemoryIndex::new();
+        assert!(live
+            .check_turn_write_authorized(&[&merged_v3], "s1", "t_l0", TrustTier::L1Corroborated)
+            .is_ok());
+        assert_eq!(
+            live.check_turn_write_authorized(&[&merged_v3], "s1", "t_l0", TrustTier::ColdArchive)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            live.check_turn_write_authorized(&[&merged_v3], "s1", "t_l3", TrustTier::L2Verified)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+    }
+
+    #[test]
+    fn p2_a_bmem_v2_enforces_pre_directory_bounds_and_mandatory_counts() {
+        let tok = O200kTokenizer::new();
+        let make_v2 = |num_turns: u32, num_stems: u32, payload: Vec<u8>, stem_dir_off: u64| -> Vec<u8> {
+            let crc = bmem_fnv1a(&payload);
+            let mut out = Vec::with_capacity(BMEM_V2_HEADER_LEN + payload.len());
+            out.extend_from_slice(&BMEM_V2_MAGIC);
+            out.extend_from_slice(&num_turns.to_le_bytes());
+            out.extend_from_slice(&num_stems.to_le_bytes());
+            out.extend_from_slice(&0u64.to_le_bytes()); // post_off
+            out.extend_from_slice(&stem_dir_off.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&payload);
+            out
+        };
+
+        // Case 1: Turn section ends right at stem_dir_offset (no stem count varint before directory),
+        // while header num_stems == 1 matches the trailing 8-byte stem directory.
+        {
+            let mut payload = Vec::new();
+            put_varint(&mut payload, 1);
+            payload.extend_from_slice(&19_700i64.to_le_bytes());
+            put_str(&mut payload, "s1");
+            put_str(&mut payload, "t1");
+            put_str(&mut payload, "Alice: espresso");
+            put_varint(&mut payload, 0);
+            payload.push(0);
+            let stem_dir_off = payload.len() as u64;
+            payload.extend_from_slice(&0u64.to_le_bytes()); // 1 stem dir entry = 8 bytes
+            let raw = make_v2(1, 1, payload, stem_dir_off);
+
+            assert_eq!(
+                MappedMemoryPack::from_bytes(raw.clone()).err().unwrap().kind(),
+                std::io::ErrorKind::InvalidData
+            );
+            assert_eq!(
+                MemoryIndex::from_bytes(&raw, &tok).err().unwrap().kind(),
+                std::io::ErrorKind::InvalidData
+            );
+        }
+
+        // Case 2: Turn parser would cross stem_dir_offset into stem directory bytes.
+        {
+            let mut turn_bytes = Vec::new();
+            put_varint(&mut turn_bytes, 1);
+            turn_bytes.extend_from_slice(&19_700i64.to_le_bytes());
+            put_str(&mut turn_bytes, "s1");
+            put_str(&mut turn_bytes, "t1");
+            put_str(&mut turn_bytes, "Alice: espresso machine");
+            put_varint(&mut turn_bytes, 0);
+            turn_bytes.push(0);
+            // Set stem_dir_off 8 bytes BEFORE the end of turn_bytes so the turn spans across it
+            // and the final 8 bytes masquerade as 1 stem directory entry!
+            let stem_dir_off = (turn_bytes.len() - 8) as u64;
+            let raw = make_v2(1, 1, turn_bytes, stem_dir_off);
+
+            assert_eq!(
+                MappedMemoryPack::from_bytes(raw.clone()).err().unwrap().kind(),
+                std::io::ErrorKind::InvalidData
+            );
+            assert_eq!(
+                MemoryIndex::from_bytes(&raw, &tok).err().unwrap().kind(),
+                std::io::ErrorKind::InvalidData
+            );
+        }
+
+        // Case 3: Stem section ends right at stem_dir_offset (missing mandatory alias count).
+        {
+            let mut payload = Vec::new();
+            put_varint(&mut payload, 1);
+            payload.extend_from_slice(&19_700i64.to_le_bytes());
+            put_str(&mut payload, "s1");
+            put_str(&mut payload, "t1");
+            put_str(&mut payload, "Alice: espresso");
+            put_varint(&mut payload, 0);
+            payload.push(0);
+            put_varint(&mut payload, 1); // num_stems = 1
+            let stem_entry_off = payload.len() as u64;
+            put_str(&mut payload, "espresso");
+            put_varint(&mut payload, 1);
+            put_varint(&mut payload, 0);
+            put_varint(&mut payload, 1);
+            // Omit alias count varint; jump straight to stem directory!
+            let stem_dir_off = payload.len() as u64;
+            payload.extend_from_slice(&stem_entry_off.to_le_bytes());
+            let raw = make_v2(1, 1, payload, stem_dir_off);
+
+            assert_eq!(
+                MappedMemoryPack::from_bytes(raw.clone()).err().unwrap().kind(),
+                std::io::ErrorKind::InvalidData
+            );
+            assert_eq!(
+                MemoryIndex::from_bytes(&raw, &tok).err().unwrap().kind(),
+                std::io::ErrorKind::InvalidData
+            );
+        }
     }
 }
