@@ -762,6 +762,14 @@ pub fn ingest_with_title<A: Atomizer, T: Tokenizer>(
     ingest_raw_facts(store, index, tokenizer, &raws, source_pack, recorded_at)
 }
 
+/// Outcome of Biba-guarded raw-fact ingestion into a [`Store`] / [`Index`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct GuardedIngestResult {
+    pub inserted_ids: Vec<FactId>,
+    pub blocked_protected_ids: Vec<FactId>,
+    pub superseded_ids: Vec<FactId>,
+}
+
 /// Ingest already-atomized raw facts. The shared body of [`ingest`]
 /// and [`ingest_with_aliases`].
 pub fn ingest_raw_facts<T: Tokenizer>(
@@ -772,7 +780,51 @@ pub fn ingest_raw_facts<T: Tokenizer>(
     source_pack: &str,
     recorded_at: Day,
 ) -> Vec<FactId> {
+    ingest_raw_facts_with_biba_guard(
+        store,
+        index,
+        tokenizer,
+        raws,
+        source_pack,
+        recorded_at,
+        true,
+        false,
+        |_| true,
+        |_| true,
+    )
+    .inserted_ids
+}
+
+/// Ingest already-atomized raw facts while enforcing Biba non-overwrite and
+/// supersession guards:
+/// - Never replaces an existing active fact whose `FactId` collides when
+///   `!can_mutate_existing(id)`.
+/// - Never implicitly supersedes an existing active candidate `cid` when
+///   `!can_mutate_existing(cid)` or `!allow_implicit_supersede`.
+/// - Never lets an existing newer fact supersede an incoming fact when
+///   `!can_existing_supersede_incoming(cid)`.
+/// - When `quarantine_on_protected_conflict` is `true`, skips inserting a raw
+///   fact that would replace or supersede any protected existing fact.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ingest_raw_facts_with_biba_guard<T: Tokenizer, F, G>(
+    store: &mut Store,
+    index: &mut Index,
+    tokenizer: &T,
+    raws: &[RawFact],
+    source_pack: &str,
+    recorded_at: Day,
+    allow_implicit_supersede: bool,
+    quarantine_on_protected_conflict: bool,
+    mut can_mutate_existing: F,
+    mut can_existing_supersede_incoming: G,
+) -> GuardedIngestResult
+where
+    F: FnMut(FactId) -> bool,
+    G: FnMut(FactId) -> bool,
+{
     let mut ids = Vec::new();
+    let mut blocked_protected_ids = Vec::new();
+    let mut superseded_ids = Vec::new();
     for raw in raws {
         let statement = normalize_text(&raw.statement, recorded_at);
         if statement.trim().is_empty() {
@@ -999,12 +1051,27 @@ pub fn ingest_raw_facts<T: Tokenizer>(
             derived_from: Vec::new(),
             derivation_depth: 0,
         };
+        // Guard duplicate-ID replacement: never replace or downgrade an existing
+        // active delta fact (or shadow an existing protected shard fact with the
+        // same FactId) when Biba policy forbids mutating it.
+        let existing_same_id = store.get(id).cloned();
+        let existing_active_same_id = existing_same_id
+            .as_ref()
+            .is_some_and(|e| e.superseded_by.is_none());
+        if (existing_active_same_id || existing_same_id.is_none()) && !can_mutate_existing(id) {
+            if !blocked_protected_ids.contains(&id) {
+                blocked_protected_ids.push(id);
+            }
+            continue;
+        }
+
         // Index registration is per distinct fact: a statement that
         // collapses onto an already-stored fact id (exact duplicate,
         // or the same fact arriving in a later patch) replaces the
         // old index entry cleanly so metadata updates (title/aliases/
         // word hashes) stay in sync with the store without double counting.
         let mut old_ids: Vec<FactId> = Vec::new();
+        let mut blocked_for_this: Vec<FactId> = Vec::new();
         let mut superseder_id: Option<FactId> = None;
         if let (Some(subj), Some(_)) = (fact.subject.as_deref(), fact.valid_from) {
             let candidates =
@@ -1012,20 +1079,40 @@ pub fn ingest_raw_facts<T: Tokenizer>(
             superseder_id = candidates
                 .iter()
                 .filter_map(|&cid| store.get(cid))
-                .filter(|f| should_supersede_fact(f, &fact, false))
+                .filter(|f| {
+                    should_supersede_fact(f, &fact, false)
+                        && can_existing_supersede_incoming(f.id)
+                })
                 .min_by_key(|f| (f.valid_from, f.id))
                 .map(|f| f.id);
             if superseder_id.is_none() {
-                old_ids = candidates
+                let mut matched: Vec<FactId> = candidates
                     .iter()
                     .filter_map(|&cid| store.get(cid))
                     .filter(|f| should_supersede_fact(&fact, f, true))
                     .map(|f| f.id)
                     .collect();
-                old_ids.sort_unstable();
+                matched.sort_unstable();
+                for cid in matched {
+                    if !can_mutate_existing(cid) {
+                        blocked_for_this.push(cid);
+                    } else if allow_implicit_supersede {
+                        old_ids.push(cid);
+                    }
+                }
             }
         }
-        if let Some(existing) = store.get(id).cloned() {
+        if !blocked_for_this.is_empty() {
+            for &cid in &blocked_for_this {
+                if !blocked_protected_ids.contains(&cid) {
+                    blocked_protected_ids.push(cid);
+                }
+            }
+            if quarantine_on_protected_conflict {
+                continue;
+            }
+        }
+        if let Some(existing) = existing_same_id {
             index.remove(&existing);
         }
         index.add(&fact);
@@ -1037,6 +1124,9 @@ pub fn ingest_raw_facts<T: Tokenizer>(
         } else {
             for old_id in &old_ids {
                 store.apply_supersession(id, *old_id);
+                if !superseded_ids.contains(old_id) {
+                    superseded_ids.push(*old_id);
+                }
             }
             // Write-time derivation (SPEC §9.3): conclusions through a
             // premise this fact just superseded are retracted, then
@@ -1051,7 +1141,11 @@ pub fn ingest_raw_facts<T: Tokenizer>(
         }
         ids.push(id);
     }
-    ids
+    GuardedIngestResult {
+        inserted_ids: ids,
+        blocked_protected_ids,
+        superseded_ids,
+    }
 }
 
 #[cfg(test)]

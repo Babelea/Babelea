@@ -1,9 +1,10 @@
 use babelea::bpack::{write_bpack, BuildOptions};
 use babelea::index::Index;
+use babelea::ingest::biba_manifest::TrustTier;
 use babelea::ingest::{ingest_raw_facts, RawFact};
 use babelea::overlay::{OverlayEngine, OverlaySource};
 use babelea::repack::{Checkpoint, RepackRequest};
-use babelea::serve::{parse_json, serve_stdio};
+use babelea::serve::{parse_json, serve_stdio, serve_stdio_with_config, ServeConfig};
 use babelea::store::Store;
 use babelea::tokenizer::O200kTokenizer;
 use std::collections::HashMap;
@@ -172,7 +173,7 @@ fn mcp_jsonrpc_serve_stdio_end_to_end() {
             "{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}}\n",
             "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}}\n",
             "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"babelea_query\",\"arguments\":{{\"query\":\"verify_jwt RS256\",\"top_k\":4}}}}}}\n",
-            "{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{{\"name\":\"babelea_upsert\",\"arguments\":{{\"text\":\"cache_ttl_sec is now 600 seconds in redis.\",\"pack\":\"cache\",\"supersede_fact_id\":{}}}}}}}\n",
+            "{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{{\"name\":\"babelea_upsert\",\"arguments\":{{\"text\":\"cache_ttl_sec is now 600 seconds in redis.\",\"pack\":\"cache\",\"trust_tier\":\"L2Verified\",\"supersede_fact_id\":{}}}}}}}\n",
             "{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{{\"name\":\"babelea_repack\",\"arguments\":{{\"original_request\":\"Check redis cache ttl\",\"state_texts\":[\"cache_ttl_sec\"],\"checkpoint\":\"OnError\",\"budget_tokens\":128}}}}}}\n",
             "{{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"babelea/stats\",\"params\":{{}}}}\n"
         ),
@@ -180,7 +181,11 @@ fn mcp_jsonrpc_serve_stdio_end_to_end() {
     );
 
     let mut out = Vec::new();
-    serve_stdio(&mut engine, &tok, Cursor::new(input.as_bytes()), &mut out).unwrap();
+    let cfg = ServeConfig {
+        max_write_trust_tier: TrustTier::L2Verified,
+    };
+    serve_stdio_with_config(&mut engine, &tok, Cursor::new(input.as_bytes()), &mut out, &cfg)
+        .unwrap();
     let out_str = String::from_utf8(out).unwrap();
     let lines: Vec<&str> = out_str.lines().collect();
     assert_eq!(lines.len(), 6, "output:\n{out_str}");
@@ -377,7 +382,17 @@ fn mcp_dedup_query_and_neveremem_ingest_inject_decay_end_to_end() {
         + "\n";
 
     let mut out = Vec::new();
-    serve_stdio(&mut engine, &tok, Cursor::new(input.as_bytes()), &mut out).unwrap();
+    let admin_cfg = ServeConfig {
+        max_write_trust_tier: TrustTier::L2Verified,
+    };
+    serve_stdio_with_config(
+        &mut engine,
+        &tok,
+        Cursor::new(input.as_bytes()),
+        &mut out,
+        &admin_cfg,
+    )
+    .unwrap();
     let out_str = String::from_utf8(out).unwrap();
     let lines: Vec<&str> = out_str.lines().collect();
     assert_eq!(lines.len(), 5, "output:\n{out_str}");
@@ -956,7 +971,17 @@ fn mcp_rejects_out_of_bounds_compact_and_mem_repo_path_overrides() {
         evil_repo_json
     );
     let mut out = Vec::new();
-    serve_stdio(&mut engine, &tok, Cursor::new(reqs.as_bytes()), &mut out).unwrap();
+    let admin_cfg = ServeConfig {
+        max_write_trust_tier: TrustTier::L2Verified,
+    };
+    serve_stdio_with_config(
+        &mut engine,
+        &tok,
+        Cursor::new(reqs.as_bytes()),
+        &mut out,
+        &admin_cfg,
+    )
+    .unwrap();
     let out_str = String::from_utf8(out).unwrap();
     let lines: Vec<&str> = out_str.lines().collect();
     assert_eq!(lines.len(), 3);
@@ -1013,7 +1038,17 @@ fn mcp_neveremem_decay_preserves_foreign_index_files_when_entries_dir_is_empty()
         sample_dir_json
     );
     let mut out = Vec::new();
-    serve_stdio(&mut engine, &tok, Cursor::new(req.as_bytes()), &mut out).unwrap();
+    let admin_cfg = ServeConfig {
+        max_write_trust_tier: TrustTier::L2Verified,
+    };
+    serve_stdio_with_config(
+        &mut engine,
+        &tok,
+        Cursor::new(req.as_bytes()),
+        &mut out,
+        &admin_cfg,
+    )
+    .unwrap();
     let out_str = String::from_utf8(out).unwrap();
     let resp = parse_json(out_str.trim()).unwrap();
     assert_eq!(
