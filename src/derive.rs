@@ -131,6 +131,14 @@ fn validity_span(a: Validity, b: Validity) -> Validity {
     )
 }
 
+/// Merge two same-tier validity intervals into their spanning interval.
+pub(crate) fn merge_validity_spans(
+    a: (Option<Day>, Option<Day>, bool),
+    b: (Option<Day>, Option<Day>, bool),
+) -> (Option<Day>, Option<Day>, bool) {
+    validity_span(a, b)
+}
+
 /// Whether a validity interval covers `day` (missing bounds are
 /// unbounded).
 fn covers(valid_from: Option<Day>, valid_to: Option<Day>, day: Day) -> bool {
@@ -1167,6 +1175,176 @@ fn recompute_derived_validity(store: &mut Store, index: &mut Index) -> usize {
     removed
 }
 
+/// Recompute trust tiers, validity intervals, derivation depths, and source provenance
+/// (`source.pack`, `source.span`) of all live derived facts in topological order (premises before
+/// conclusions).
+///
+/// For each derived fact:
+/// - Each standing path (active premises, overlapping validity interval, depth within
+///   [`MAX_DERIVATION_DEPTH`]) receives the minimum trust tier of its premises.
+/// - The conclusion's selected tier is the maximum tier across its standing paths.
+/// - Validity (`valid_from`, `valid_to`, `validity_explicit`), `derivation_depth`, and source
+///   attribution (`source.pack`, `source.span`) are computed strictly from standing paths whose
+///   tier is `>= selected_tier`, so weaker-tier paths can never widen a stronger conclusion's
+///   validity window, lower its depth, or replace its stronger provenance.
+///
+/// Returns `(derived_tiers, retracted_ids)`.
+pub(crate) fn recompute_derived_with_tiers(
+    store: &mut Store,
+    index: &mut Index,
+    base_tiers: &HashMap<FactId, crate::ingest::biba_manifest::TrustTier>,
+) -> (
+    HashMap<FactId, crate::ingest::biba_manifest::TrustTier>,
+    Vec<FactId>,
+) {
+    use crate::ingest::biba_manifest::TrustTier;
+
+    struct StandingPath {
+        path: Vec<FactId>,
+        tier: TrustTier,
+        validity: Validity,
+        depth: u8,
+        source_pack: String,
+        source_span: (usize, usize),
+    }
+
+    let mut roots: Vec<FactId> = store
+        .active_facts()
+        .filter(|f| !f.derived_from.is_empty())
+        .map(|f| f.id)
+        .collect();
+    if roots.is_empty() {
+        return (HashMap::new(), Vec::new());
+    }
+    roots.sort_unstable();
+
+    // Derived premises before their conclusions; provenance is acyclic.
+    let mut order: Vec<FactId> = Vec::with_capacity(roots.len());
+    let mut seen: HashSet<FactId> = HashSet::new();
+    for root in roots {
+        let mut stack = vec![(root, false)];
+        while let Some((id, expanded)) = stack.pop() {
+            if expanded {
+                order.push(id);
+                continue;
+            }
+            if !seen.insert(id) {
+                continue;
+            }
+            stack.push((id, true));
+            if let Some(f) = store.get(id) {
+                for &p in f.derived_from.iter().flatten() {
+                    if !seen.contains(&p)
+                        && store.get(p).is_some_and(|q| !q.derived_from.is_empty())
+                    {
+                        stack.push((p, false));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut computed_tiers: HashMap<FactId, TrustTier> = HashMap::with_capacity(order.len());
+    let mut retracted_ids: Vec<FactId> = Vec::new();
+
+    for id in order {
+        let Some(fact) = store.get(id) else {
+            continue;
+        };
+        let mut standing: Vec<StandingPath> = Vec::new();
+        for path in &fact.derived_from {
+            if path.is_empty() {
+                continue;
+            }
+            let Some(premises) = path
+                .iter()
+                .map(|p| store.get(*p).filter(|f| f.superseded_by.is_none()))
+                .collect::<Option<Vec<_>>>()
+            else {
+                continue;
+            };
+            let Some(path_tier) = premises
+                .iter()
+                .map(|p| {
+                    if !p.derived_from.is_empty() {
+                        computed_tiers.get(&p.id).copied()
+                    } else {
+                        Some(base_tiers.get(&p.id).copied().unwrap_or(TrustTier::L2Verified))
+                    }
+                })
+                .min()
+                .flatten()
+            else {
+                continue;
+            };
+            let Some(v) = path_validity(premises.iter().copied()) else {
+                continue;
+            };
+            let d = premises
+                .iter()
+                .map(|p| p.derivation_depth)
+                .max()
+                .unwrap_or(0)
+                .saturating_add(1);
+            if d > MAX_DERIVATION_DEPTH {
+                continue;
+            }
+            let first = premises[0];
+            standing.push(StandingPath {
+                path: path.clone(),
+                tier: path_tier,
+                validity: v,
+                depth: d,
+                source_pack: first.source.pack.clone(),
+                source_span: first.source.span,
+            });
+        }
+
+        if standing.is_empty() {
+            if let Some(gone) = store.remove(id) {
+                index.remove(&gone);
+                retracted_ids.push(id);
+            }
+            continue;
+        }
+
+        let selected_tier = standing.iter().map(|sp| sp.tier).max().unwrap();
+        let mut validity: Option<Validity> = None;
+        let mut depth: Option<u8> = None;
+        let mut source_pack: Option<String> = None;
+        let mut source_span: Option<(usize, usize)> = None;
+        for sp in standing.iter().filter(|sp| sp.tier >= selected_tier) {
+            validity = Some(validity.map_or(sp.validity, |w| validity_span(w, sp.validity)));
+            depth = Some(depth.map_or(sp.depth, |e| e.min(sp.depth)));
+            source_pack = Some(sp.source_pack.clone());
+            source_span = Some(sp.source_span);
+        }
+
+        let dropped = standing.len() != fact.derived_from.len();
+        let standing_paths: Vec<Vec<FactId>> = standing.into_iter().map(|sp| sp.path).collect();
+        if let (Some((from, to, explicit)), Some(d)) = (validity, depth) {
+            if let Some(f) = store.fact_mut(id) {
+                if dropped {
+                    f.derived_from = standing_paths;
+                }
+                f.derivation_depth = d;
+                f.valid_from = from;
+                f.valid_to = to;
+                f.validity_explicit = explicit;
+                if let Some(pack) = source_pack {
+                    f.source.pack = pack;
+                }
+                if let Some(span) = source_span {
+                    f.source.span = span;
+                }
+            }
+            computed_tiers.insert(id, selected_tier);
+        }
+    }
+
+    (computed_tiers, retracted_ids)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2107,5 +2285,113 @@ mod tests {
             .expect("syllogism conclusion");
         assert_eq!(syllogism.predicate_ids, vec!["P_NO".to_string()]);
         assert_eq!(syllogism.predicate_token_seqs, vec![no_seq]);
+    }
+
+    #[test]
+    fn p1_4_recompute_derived_with_tiers_blocks_weaker_path_widening_and_provenance_override() {
+        use crate::ingest::biba_manifest::TrustTier;
+
+        let tok = O200kTokenizer::new();
+        let may1 = days_from_civil(2026, 5, 1);
+        let oct1 = days_from_civil(2026, 10, 1);
+        let start = days_from_civil(2026, 1, 1);
+        let end = days_from_civil(2026, 6, 30);
+
+        for l0_first in [false, true] {
+            let mut store = Store::new();
+            let mut index = Index::new();
+            let mut base_tiers: HashMap<FactId, TrustTier> = HashMap::new();
+
+            let mut add = |text: &str, pack: &str, day: Day, tier: TrustTier| -> FactId {
+                let id = ingest(
+                    &mut store,
+                    &mut index,
+                    &SentenceAtomizer,
+                    &tok,
+                    text,
+                    pack,
+                    day,
+                )[0];
+                base_tiers.insert(id, tier);
+                id
+            };
+
+            if l0_first {
+                add("NodeA is located in ZoneM2.", "verified", may1, TrustTier::L2Verified);
+                add("ZoneM2 is located in RegionB.", "untrusted", may1, TrustTier::L0Staging);
+                add("NodeA is located in ZoneM1.", "verified", may1, TrustTier::L2Verified);
+                add(
+                    "ZoneM1 is located in RegionB (from 2026-01 to 2026-06).",
+                    "verified",
+                    may1,
+                    TrustTier::L2Verified,
+                );
+            } else {
+                add("NodeA is located in ZoneM1.", "verified", may1, TrustTier::L2Verified);
+                add(
+                    "ZoneM1 is located in RegionB (from 2026-01 to 2026-06).",
+                    "verified",
+                    may1,
+                    TrustTier::L2Verified,
+                );
+                add("NodeA is located in ZoneM2.", "verified", may1, TrustTier::L2Verified);
+                add("ZoneM2 is located in RegionB.", "untrusted", may1, TrustTier::L0Staging);
+            }
+            // Downstream L2 premise disjoint with [2026-01, 2026-06]: would only compose with
+            // NodeA->RegionB if the L0 path had widened NodeA->RegionB to unbounded.
+            add(
+                "RegionB is located in CountryC (from 2026-09).",
+                "verified",
+                oct1,
+                TrustTier::L2Verified,
+            );
+
+            let (derived_tiers, _retracted) =
+                recompute_derived_with_tiers(&mut store, &mut index, &base_tiers);
+
+            let conclusion = store
+                .active_facts()
+                .find(|f| {
+                    !f.derived_from.is_empty()
+                        && tok.decode(&f.block.tokens) == "NodeA is located in RegionB."
+                })
+                .expect("derived conclusion must exist");
+            assert_eq!(
+                derived_tiers.get(&conclusion.id).copied(),
+                Some(TrustTier::L2Verified),
+                "l0_first={l0_first}: conclusion tier must stay L2Verified"
+            );
+            assert_eq!(
+                conclusion.valid_from,
+                Some(start),
+                "l0_first={l0_first}: L0 unbounded path must not widen valid_from"
+            );
+            assert_eq!(
+                conclusion.valid_to,
+                Some(end),
+                "l0_first={l0_first}: L0 unbounded path must not widen valid_to"
+            );
+            assert!(
+                conclusion.validity_explicit,
+                "l0_first={l0_first}: L0 unbounded path must not clear validity_explicit"
+            );
+            assert_eq!(
+                conclusion.source.pack, "verified",
+                "l0_first={l0_first}: L0 path must not overwrite verified provenance pack"
+            );
+            // Downstream CountryC can only follow via L0's ZoneM2->RegionB->CountryC path
+            // (the L2 NodeA->RegionB path [2026-01..2026-06] is disjoint with [2026-09..]),
+            // so CountryC must NEVER be promoted to L2Verified.
+            if let Some(country_c) = store.active_facts().find(|f| {
+                !f.derived_from.is_empty()
+                    && tok.decode(&f.block.tokens) == "NodeA is located in CountryC."
+            }) {
+                assert_eq!(
+                    derived_tiers.get(&country_c.id).copied(),
+                    Some(TrustTier::L0Staging),
+                    "l0_first={l0_first}: disjoint downstream conclusion must NOT receive L2Verified tier"
+                );
+            };
+        }
     }
 }

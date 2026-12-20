@@ -18,8 +18,8 @@ use crate::ingest::biba_manifest::{
     TRUST_MASK_VERIFIED_DEFAULT,
 };
 use crate::ingest::{
-    ingest_raw_facts, ingest_raw_facts_with_biba_guard, relations_coexist, GuardedIngestResult,
-    RawFact,
+    ingest_raw_facts, ingest_raw_facts_with_biba_guard, preflight_raw_fact_with_biba_guard,
+    relations_coexist, GuardedIngestResult, RawFact,
 };
 use crate::memory::{
     content_stems, merge_bmem_shards, retrieve_and_pack_multi_shard, MappedMemoryPack,
@@ -40,6 +40,7 @@ const WAL_TAG_UPSERT: u8 = 1;
 const WAL_TAG_TOMBSTONE: u8 = 2;
 const WAL_TAG_MEMORY_TURN: u8 = 3;
 const WAL_TAG_UPSERT_V2: u8 = 4;
+const WAL_TAG_UPSERT_V3: u8 = 5;
 
 const BMAN_V1_MAGIC: [u8; 8] = *b"BMAN\x00\x01\x00\x00";
 const BMAN_V2_MAGIC: [u8; 8] = *b"BMAN\x00\x02\x00\x00";
@@ -965,6 +966,53 @@ impl Drop for StoreLockGuard {
 
 const MAX_OVERLAY_SESSIONS: usize = 1024;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WalIngestPolicy {
+    enforce_biba_guard: bool,
+    allow_implicit_supersede: bool,
+    quarantine_on_protected_conflict: bool,
+}
+
+impl WalIngestPolicy {
+    const LEGACY_UNGUARDED: Self = Self {
+        enforce_biba_guard: false,
+        allow_implicit_supersede: true,
+        quarantine_on_protected_conflict: false,
+    };
+
+    const WAL_FLAG_ENFORCE_BIBA_GUARD: u8 = 1 << 0;
+    const WAL_FLAG_ALLOW_IMPLICIT_SUPERSEDE: u8 = 1 << 1;
+    const WAL_FLAG_QUARANTINE_ON_PROTECTED_CONFLICT: u8 = 1 << 2;
+
+    fn is_legacy_default(self) -> bool {
+        self == Self::LEGACY_UNGUARDED
+    }
+
+    fn to_flags(self) -> u8 {
+        let mut flags = 0u8;
+        if self.enforce_biba_guard {
+            flags |= Self::WAL_FLAG_ENFORCE_BIBA_GUARD;
+        }
+        if self.allow_implicit_supersede {
+            flags |= Self::WAL_FLAG_ALLOW_IMPLICIT_SUPERSEDE;
+        }
+        if self.quarantine_on_protected_conflict {
+            flags |= Self::WAL_FLAG_QUARANTINE_ON_PROTECTED_CONFLICT;
+        }
+        flags
+    }
+
+    fn from_flags(flags: u8) -> Self {
+        Self {
+            enforce_biba_guard: (flags & Self::WAL_FLAG_ENFORCE_BIBA_GUARD) != 0,
+            allow_implicit_supersede: (flags & Self::WAL_FLAG_ALLOW_IMPLICIT_SUPERSEDE) != 0,
+            quarantine_on_protected_conflict: (flags
+                & Self::WAL_FLAG_QUARANTINE_ON_PROTECTED_CONFLICT)
+                != 0,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct WalUpsertEntry {
     ids: Vec<FactId>,
@@ -974,6 +1022,7 @@ struct WalUpsertEntry {
     aliases: Vec<(String, String)>,
     text: String,
     trust_tier: TrustTier,
+    policy: WalIngestPolicy,
 }
 
 pub struct OverlayEngine {
@@ -2144,10 +2193,9 @@ impl OverlayEngine {
             raw,
             pack,
             supersede_base_fact_id,
+            &[],
             trust_tier,
-            false,
-            true,
-            false,
+            WalIngestPolicy::LEGACY_UNGUARDED,
         )?;
         Ok(res.inserted_ids)
     }
@@ -2159,28 +2207,142 @@ impl OverlayEngine {
         raw: RawFact,
         pack: &str,
         supersede_base_fact_id: Option<FactId>,
+        auto_supersede_targets: &[FactId],
         trust_tier: TrustTier,
-        enforce_biba_guard: bool,
-        allow_implicit_supersede: bool,
-        quarantine_on_protected_conflict: bool,
+        policy: WalIngestPolicy,
     ) -> io::Result<GuardedIngestResult> {
+        let day = today_day();
+        let mut authorized_auto_targets: Vec<FactId> = Vec::with_capacity(auto_supersede_targets.len());
+        let mut blocked_from_targets: Vec<FactId> = Vec::new();
+        for &fid in auto_supersede_targets {
+            if supersede_base_fact_id == Some(fid) {
+                continue;
+            }
+            if policy.enforce_biba_guard {
+                match self.live_fact_trust_tier(fid) {
+                    Some(live_tier)
+                        if evaluate_biba_write(trust_tier, live_tier)
+                            == BibaResolution::Supersede =>
+                    {
+                        if !authorized_auto_targets.contains(&fid) {
+                            authorized_auto_targets.push(fid);
+                        }
+                    }
+                    Some(_) => {
+                        if !blocked_from_targets.contains(&fid) {
+                            blocked_from_targets.push(fid);
+                        }
+                    }
+                    None => {}
+                }
+            } else if !authorized_auto_targets.contains(&fid) {
+                authorized_auto_targets.push(fid);
+            }
+        }
+
+        if policy.enforce_biba_guard {
+            let mut pending_tombstones = Vec::with_capacity(
+                authorized_auto_targets.len() + usize::from(supersede_base_fact_id.is_some()),
+            );
+            if let Some(old_id) = supersede_base_fact_id {
+                pending_tombstones.push(old_id);
+            }
+            pending_tombstones.extend_from_slice(&authorized_auto_targets);
+
+            let delta_tiers_ref = &self.delta_tiers;
+            let shards_ref = &self.shards;
+            let existing_tier_of = |fid: FactId, active_in_delta: bool| -> Option<TrustTier> {
+                let dt = active_in_delta.then(|| {
+                    delta_tiers_ref
+                        .get(&fid)
+                        .copied()
+                        .unwrap_or(TrustTier::L2Verified)
+                });
+                let st = shards_ref
+                    .iter()
+                    .filter_map(|sh| {
+                        find_bpack_dense_id(&sh.bpack, fid)
+                            .filter(|&d| {
+                                !sh.tombstone.is_dead(d)
+                                    && sh.bpack.fact_meta_v2(d).is_some_and(|m| !m.is_superseded())
+                            })
+                            .map(|_| sh.trust_tier)
+                    })
+                    .max();
+                match (dt, st) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (None, None) => None,
+                }
+            };
+            let preflight = preflight_raw_fact_with_biba_guard(
+                &self.delta_store,
+                tokenizer,
+                &raw,
+                pack,
+                day,
+                policy.allow_implicit_supersede,
+                policy.quarantine_on_protected_conflict,
+                &pending_tombstones,
+                |fid, active_in_delta| match existing_tier_of(fid, active_in_delta) {
+                    Some(et) => evaluate_biba_write(trust_tier, et) == BibaResolution::Supersede,
+                    None => true,
+                },
+                |fid| match existing_tier_of(fid, true) {
+                    Some(et) => evaluate_biba_write(et, trust_tier) == BibaResolution::Supersede,
+                    None => true,
+                },
+            );
+            if !preflight.accepted {
+                let mut blocked = blocked_from_targets;
+                for pid in preflight.blocked_protected_ids {
+                    if !blocked.contains(&pid) {
+                        blocked.push(pid);
+                    }
+                }
+                return Ok(GuardedIngestResult {
+                    inserted_ids: Vec::new(),
+                    blocked_protected_ids: blocked,
+                    superseded_ids: Vec::new(),
+                    replaced_active_ids: Vec::new(),
+                });
+            }
+        }
+
+        let mut committed_tombstones = Vec::new();
+        for fid in authorized_auto_targets {
+            self.tombstone_fact_locked(fid)?;
+            committed_tombstones.push(fid);
+        }
         if let Some(old_id) = supersede_base_fact_id {
             self.tombstone_fact_locked(old_id)?;
+            if !committed_tombstones.contains(&old_id) {
+                committed_tombstones.insert(0, old_id);
+            }
         }
-        let day = today_day();
+
         let wal_text = raw.statement.clone();
         let wal_title = raw.title.clone();
         let wal_aliases = raw.aliases.clone();
-        let res = self.upsert_raw_fact_internal_guarded(
+        let mut res = self.upsert_raw_fact_internal_guarded(
             tokenizer,
             raw,
             pack,
             day,
             trust_tier,
-            enforce_biba_guard,
-            allow_implicit_supersede,
-            quarantine_on_protected_conflict,
+            policy,
         );
+        for pid in blocked_from_targets {
+            if !res.blocked_protected_ids.contains(&pid) {
+                res.blocked_protected_ids.push(pid);
+            }
+        }
+        for sid in committed_tombstones.into_iter().rev() {
+            if !res.superseded_ids.contains(&sid) {
+                res.superseded_ids.insert(0, sid);
+            }
+        }
         let ids = &res.inserted_ids;
         if let Some(old_id) = supersede_base_fact_id {
             if !ids.is_empty() {
@@ -2210,16 +2372,9 @@ impl OverlayEngine {
                     aliases: wal_aliases.clone(),
                     text: wal_text.clone(),
                     trust_tier,
+                    policy,
                 };
-                append_wal_upsert_with_tier(
-                    &wp,
-                    day,
-                    pack,
-                    wal_title.as_deref(),
-                    &wal_text,
-                    &wal_aliases,
-                    trust_tier,
-                )?;
+                append_wal_upsert_entry(&wp, &wal_entry)?;
                 if let Some(pending) = self.pending_compaction.as_mut() {
                     let h = fnv1a(&build_upsert_wal_frame(&wal_entry));
                     *pending.local_wal_frame_hashes.entry(h).or_insert(0) += 1;
@@ -2236,47 +2391,6 @@ impl OverlayEngine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn upsert_fact_internal_with_tier<T: Tokenizer>(
-        &mut self,
-        tokenizer: &T,
-        text: &str,
-        pack: &str,
-        title: Option<&str>,
-        aliases: Vec<(String, String)>,
-        day: Day,
-        trust_tier: TrustTier,
-    ) -> Vec<FactId> {
-        let raw = RawFact {
-            statement: text.to_string(),
-            source_span: (0, 0),
-            aliases,
-            title: title.map(str::to_string),
-        };
-        self.upsert_raw_fact_internal_with_tier(tokenizer, raw, pack, day, trust_tier)
-    }
-
-    fn upsert_raw_fact_internal_with_tier<T: Tokenizer>(
-        &mut self,
-        tokenizer: &T,
-        raw: RawFact,
-        pack: &str,
-        day: Day,
-        trust_tier: TrustTier,
-    ) -> Vec<FactId> {
-        self.upsert_raw_fact_internal_guarded(
-            tokenizer,
-            raw,
-            pack,
-            day,
-            trust_tier,
-            false,
-            true,
-            false,
-        )
-        .inserted_ids
-    }
-
-    #[allow(clippy::too_many_arguments)]
     fn upsert_raw_fact_internal_guarded<T: Tokenizer>(
         &mut self,
         tokenizer: &T,
@@ -2284,19 +2398,38 @@ impl OverlayEngine {
         pack: &str,
         day: Day,
         trust_tier: TrustTier,
-        enforce_biba_guard: bool,
-        allow_implicit_supersede: bool,
-        quarantine_on_protected_conflict: bool,
+        policy: WalIngestPolicy,
     ) -> GuardedIngestResult {
         let saved_title = raw.title.clone();
         let saved_aliases = raw.aliases.clone();
         let saved_text = raw.statement.clone();
-        let live_delta_tiers: HashMap<FactId, TrustTier> = self
-            .delta_store
-            .active_facts()
-            .map(|f| (f.id, self.delta_tier(f.id)))
-            .collect();
+        let delta_tiers_ref = &self.delta_tiers;
         let shards_ref = &self.shards;
+        let existing_tier_of = |fid: FactId, active_in_delta: bool| -> Option<TrustTier> {
+            let dt = active_in_delta.then(|| {
+                delta_tiers_ref
+                    .get(&fid)
+                    .copied()
+                    .unwrap_or(TrustTier::L2Verified)
+            });
+            let st = shards_ref
+                .iter()
+                .filter_map(|sh| {
+                    find_bpack_dense_id(&sh.bpack, fid)
+                        .filter(|&d| {
+                            !sh.tombstone.is_dead(d)
+                                && sh.bpack.fact_meta_v2(d).is_some_and(|m| !m.is_superseded())
+                        })
+                        .map(|_| sh.trust_tier)
+                })
+                .max();
+            match (dt, st) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            }
+        };
         let res = ingest_raw_facts_with_biba_guard(
             &mut self.delta_store,
             &mut self.delta_index,
@@ -2304,40 +2437,22 @@ impl OverlayEngine {
             &[raw],
             pack,
             day,
-            allow_implicit_supersede,
-            quarantine_on_protected_conflict,
-            |fid| {
-                if !enforce_biba_guard {
+            policy.allow_implicit_supersede,
+            policy.quarantine_on_protected_conflict,
+            |fid, active_in_delta| {
+                if !policy.enforce_biba_guard {
                     return true;
                 }
-                let dt = live_delta_tiers.get(&fid).copied();
-                let st = shards_ref
-                    .iter()
-                    .filter_map(|sh| {
-                        find_bpack_dense_id(&sh.bpack, fid)
-                            .filter(|&d| {
-                                !sh.tombstone.is_dead(d)
-                                    && sh.bpack.fact_meta_v2(d).is_some_and(|m| !m.is_superseded())
-                            })
-                            .map(|_| sh.trust_tier)
-                    })
-                    .max();
-                let existing_tier = match (dt, st) {
-                    (Some(a), Some(b)) => Some(a.max(b)),
-                    (Some(a), None) => Some(a),
-                    (None, Some(b)) => Some(b),
-                    (None, None) => None,
-                };
-                match existing_tier {
+                match existing_tier_of(fid, active_in_delta) {
                     Some(et) => evaluate_biba_write(trust_tier, et) == BibaResolution::Supersede,
                     None => true,
                 }
             },
             |fid| {
-                if !enforce_biba_guard {
+                if !policy.enforce_biba_guard {
                     return true;
                 }
-                match live_delta_tiers.get(&fid).copied() {
+                match existing_tier_of(fid, true) {
                     Some(et) => evaluate_biba_write(et, trust_tier) == BibaResolution::Supersede,
                     None => true,
                 }
@@ -2346,12 +2461,9 @@ impl OverlayEngine {
         let facet_bit = self.facet_mask_for_pack(pack).unwrap_or(u64::MAX);
         for &id in &res.inserted_ids {
             self.delta_facets.insert(id, facet_bit);
-            if !enforce_biba_guard {
-                if let Some(prev_tier) = live_delta_tiers.get(&id).copied() {
-                    self.delta_tiers.insert(id, prev_tier.max(trust_tier));
-                } else {
-                    self.delta_tiers.insert(id, trust_tier);
-                }
+            if !policy.enforce_biba_guard && res.replaced_active_ids.contains(&id) {
+                let prev_tier = self.delta_tier(id);
+                self.delta_tiers.insert(id, prev_tier.max(trust_tier));
             } else {
                 self.delta_tiers.insert(id, trust_tier);
             }
@@ -2360,11 +2472,6 @@ impl OverlayEngine {
             || res.inserted_ids.iter().any(|&id| self.is_live_premise(id))
         {
             self.refresh_derived_tiers();
-            for f in self.delta_store.active_facts() {
-                if !f.derived_from.is_empty() {
-                    self.delta_facets.entry(f.id).or_insert(facet_bit);
-                }
-            }
         }
         if !res.inserted_ids.is_empty() {
             self.delta_upsert_log.push(WalUpsertEntry {
@@ -2375,6 +2482,7 @@ impl OverlayEngine {
                 aliases: saved_aliases,
                 text: saved_text,
                 trust_tier,
+                policy,
             });
             self.next_delta_salt = self.next_delta_salt.wrapping_add(1);
         }
@@ -2386,34 +2494,20 @@ impl OverlayEngine {
         self.delta_store.get(fact_id).is_some_and(|f| f.relation.is_some())
     }
 
-    /// Give every live conclusion the tier of the weakest premise of its best derivation.
+    /// Recompute every live conclusion's trust tier, validity interval, depth, and provenance from
+    /// its supporting paths at the selected tier (`>= selected_tier`) so weaker-tier paths can
+    /// never widen a stronger conclusion's validity window or overwrite stronger provenance.
     fn refresh_derived_tiers(&mut self) {
-        let conclusions: HashMap<FactId, &[Vec<FactId>]> = self
-            .delta_store
-            .active_facts()
-            .filter(|f| !f.derived_from.is_empty())
-            .map(|f| (f.id, f.derived_from.as_slice()))
-            .collect();
-        let mut tiers: HashMap<FactId, TrustTier> = HashMap::new();
-        loop {
-            let mut changed = false;
-            for (&id, &paths) in &conclusions {
-                let premise_tier = |p: &FactId| {
-                    let known = if conclusions.contains_key(p) { &tiers } else { &self.delta_tiers };
-                    known.get(p).copied()
-                };
-                // `None` (a premise without a tier yet) sorts below every tier.
-                let best = paths
-                    .iter()
-                    .filter_map(|path| path.iter().map(premise_tier).min().flatten())
-                    .max();
-                if best > tiers.get(&id).copied() {
-                    tiers.extend(best.map(|tier| (id, tier)));
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
+        let (tiers, retracted) = crate::derive::recompute_derived_with_tiers(
+            &mut self.delta_store,
+            &mut self.delta_index,
+            &self.delta_tiers,
+        );
+        for id in retracted {
+            self.delta_tiers.remove(&id);
+            self.delta_facets.remove(&id);
+            if let Some(pending) = self.pending_compaction.as_mut() {
+                pending.concurrent_tombstones.insert(id);
             }
         }
         self.delta_tiers.extend(tiers);
@@ -2505,9 +2599,12 @@ impl OverlayEngine {
                 }
                 let base_stems: HashSet<String> = base_stems.into_iter().collect();
                 let shared_pred = pred_stems.intersection(&base_stems).count();
+                let existing_tier = self
+                    .live_fact_trust_tier(fact_id)
+                    .unwrap_or(self.shards[s_idx].trust_tier);
                 if shared_pred >= 1
                     && (shared_pred * 2 >= pred_stems.len().min(4))
-                    && evaluate_biba_write(TrustTier::L2Verified, self.shards[s_idx].trust_tier)
+                    && evaluate_biba_write(TrustTier::L2Verified, existing_tier)
                         == BibaResolution::Supersede
                     && !relations_coexist(&base_text, text)
                 {
@@ -2532,10 +2629,8 @@ impl OverlayEngine {
                 let dstems: HashSet<String> = dstems.into_iter().collect();
                 let shared_pred = pred_stems.intersection(&dstems).count();
                 let existing_tier = self
-                    .delta_tiers
-                    .get(&dfid)
-                    .copied()
-                    .unwrap_or(TrustTier::L2Verified);
+                    .live_fact_trust_tier(dfid)
+                    .unwrap_or_else(|| self.delta_tier(dfid));
                 if shared_pred >= 1
                     && (shared_pred * 2 >= pred_stems.len().min(4))
                     && evaluate_biba_write(TrustTier::L2Verified, existing_tier)
@@ -2777,7 +2872,7 @@ impl OverlayEngine {
         }
 
         for (s_idx, dense_id, fact_id) in cand_locs {
-            let (recorded_at, base_toks, existing_tier) = {
+            let (recorded_at, base_toks, shard_tier) = {
                 let sh = &self.shards[s_idx];
                 let Some(meta) = sh.bpack.fact_meta(dense_id) else {
                     continue;
@@ -2787,6 +2882,7 @@ impl OverlayEngine {
             if (recorded_at as i64) > day {
                 continue;
             }
+            let existing_tier = self.live_fact_trust_tier(fact_id).unwrap_or(shard_tier);
             let base_text = tokenizer.decode(&base_toks);
             if base_text.trim().eq_ignore_ascii_case(&effective_text) {
                 if evaluate_biba_write(incoming_tier, existing_tier) != BibaResolution::Supersede {
@@ -2826,7 +2922,8 @@ impl OverlayEngine {
             .active_facts()
             .map(|f| (f.id, tokenizer.decode(&f.block.tokens), self.delta_tier(f.id)))
             .collect();
-        for (dfid, dtext, existing_tier) in delta_candidates {
+        for (dfid, dtext, delta_tier) in delta_candidates {
+            let existing_tier = self.live_fact_trust_tier(dfid).unwrap_or(delta_tier);
             if dtext.trim().eq_ignore_ascii_case(&effective_text) {
                 if evaluate_biba_write(incoming_tier, existing_tier) != BibaResolution::Supersede {
                     disputed_fork = true;
@@ -2859,6 +2956,31 @@ impl OverlayEngine {
             }
         }
 
+        // Authorize every automatic supersession target against its maximum live
+        // trust tier across all layers (shards + delta) immediately before any
+        // quarantine or mutation decision.
+        let mut authorized_auto_targets = Vec::with_capacity(auto_supersede_targets.len());
+        for fid in auto_supersede_targets {
+            if explicit_supersede_id == Some(fid) {
+                continue;
+            }
+            match self.live_fact_trust_tier(fid) {
+                Some(live_tier)
+                    if evaluate_biba_write(incoming_tier, live_tier)
+                        == BibaResolution::Supersede =>
+                {
+                    authorized_auto_targets.push(fid);
+                }
+                Some(_) => {
+                    disputed_fork = true;
+                    if !protected_ids.contains(&fid) {
+                        protected_ids.push(fid);
+                    }
+                }
+                None => {}
+            }
+        }
+
         // Biba quarantine: an L0Untrusted claim that conflicts with an existing higher-trust
         // fact is quarantined as a DISPUTED_BY conflict fork and NEVER overwrites or pollutes L2/L3.
         if disputed_fork && incoming_tier <= TrustTier::L0Staging {
@@ -2872,30 +2994,25 @@ impl OverlayEngine {
             });
         }
 
-        let mut superseded_ids = Vec::new();
-        for fid in auto_supersede_targets {
-            if explicit_supersede_id == Some(fid) {
-                continue;
-            }
-            self.tombstone_fact_locked(fid)?;
-            superseded_ids.push(fid);
-        }
-
         let raw = RawFact {
             statement: effective_text,
             source_span: (0, 0),
             aliases,
             title: title.map(str::to_string),
         };
+        let policy = WalIngestPolicy {
+            enforce_biba_guard: true,
+            allow_implicit_supersede: allow_supersede && !nonassertive_ja,
+            quarantine_on_protected_conflict: incoming_tier <= TrustTier::L0Staging,
+        };
         let guarded = self.upsert_raw_fact_with_biba_guard_locked(
             tokenizer,
             raw,
             pack,
             explicit_supersede_id,
+            &authorized_auto_targets,
             incoming_tier,
-            true,
-            allow_supersede && !nonassertive_ja,
-            incoming_tier <= TrustTier::L0Staging,
+            policy,
         )?;
         for pid in guarded.blocked_protected_ids {
             disputed_fork = true;
@@ -2903,6 +3020,7 @@ impl OverlayEngine {
                 protected_ids.push(pid);
             }
         }
+        let mut superseded_ids = Vec::new();
         for sid in guarded.superseded_ids {
             if !superseded_ids.contains(&sid) {
                 superseded_ids.push(sid);
@@ -2910,7 +3028,7 @@ impl OverlayEngine {
         }
         let ids = guarded.inserted_ids;
         if let Some(target_id) = explicit_supersede_id {
-            if !superseded_ids.contains(&target_id) {
+            if !ids.is_empty() && !superseded_ids.contains(&target_id) {
                 superseded_ids.insert(0, target_id);
             }
         } else if !superseded_ids.is_empty() && !ids.is_empty() {
@@ -3191,14 +3309,29 @@ impl OverlayEngine {
             pos = rec_end;
 
             match tag {
-                WAL_TAG_UPSERT | WAL_TAG_UPSERT_V2 => {
+                WAL_TAG_UPSERT | WAL_TAG_UPSERT_V2 | WAL_TAG_UPSERT_V3 => {
                     let mut p = 0usize;
-                    let replayed_tier = if tag == WAL_TAG_UPSERT_V2 {
-                        read_u8(payload, &mut p)
-                            .and_then(TrustTier::from_u8)
-                            .unwrap_or(TrustTier::L2Verified)
-                    } else {
-                        TrustTier::L2Verified
+                    let (replayed_tier, replayed_policy) = match tag {
+                        WAL_TAG_UPSERT => {
+                            (TrustTier::L2Verified, WalIngestPolicy::LEGACY_UNGUARDED)
+                        }
+                        WAL_TAG_UPSERT_V2 => (
+                            read_u8(payload, &mut p)
+                                .and_then(TrustTier::from_u8)
+                                .unwrap_or(TrustTier::L2Verified),
+                            WalIngestPolicy::LEGACY_UNGUARDED,
+                        ),
+                        WAL_TAG_UPSERT_V3 => {
+                            let Some(tier) = read_u8(payload, &mut p).and_then(TrustTier::from_u8)
+                            else {
+                                continue;
+                            };
+                            let Some(flags) = read_u8(payload, &mut p) else {
+                                continue;
+                            };
+                            (tier, WalIngestPolicy::from_flags(flags))
+                        }
+                        _ => unreachable!(),
                     };
                     if let (Some(day), Some(pack), Some(has_title)) = (
                         read_i64(payload, &mut p),
@@ -3225,15 +3358,22 @@ impl OverlayEngine {
                                     }
                                 }
                             }
-                            let ids = self.upsert_fact_internal_with_tier(
-                                tokenizer,
-                                &text,
-                                &pack,
-                                title.as_deref(),
+                            let raw = RawFact {
+                                statement: text,
+                                source_span: (0, 0),
                                 aliases,
-                                day,
-                                replayed_tier,
-                            );
+                                title,
+                            };
+                            let ids = self
+                                .upsert_raw_fact_internal_guarded(
+                                    tokenizer,
+                                    raw,
+                                    &pack,
+                                    day,
+                                    replayed_tier,
+                                    replayed_policy,
+                                )
+                                .inserted_ids;
                             if let Some(pending) = self.pending_compaction.as_mut() {
                                 for &id in &ids {
                                     pending.frozen_delta_ids.remove(&id);
@@ -4639,9 +4779,34 @@ impl OverlayEngine {
             .map(|f| (f.id, (f.clone(), self.delta_tier(f.id))))
             .collect();
         for (fact, tier) in conclusions {
-            let (live, live_tier) = facts.entry(fact.id).or_insert((fact, tier));
-            if !live.derived_from.is_empty() {
-                *live_tier = tier.max(*live_tier);
+            match facts.entry(fact.id) {
+                std::collections::btree_map::Entry::Vacant(v) => {
+                    v.insert((fact, tier));
+                }
+                std::collections::btree_map::Entry::Occupied(mut o) => {
+                    let (live, live_tier) = o.get_mut();
+                    if !live.derived_from.is_empty() {
+                        if tier > *live_tier {
+                            // Never keep weaker-tier validity or provenance when upgrading
+                            // a derived conclusion to a stronger trust tier.
+                            *live = fact;
+                            *live_tier = tier;
+                        } else if tier == *live_tier {
+                            let merged = crate::derive::merge_validity_spans(
+                                (live.valid_from, live.valid_to, live.validity_explicit),
+                                (fact.valid_from, fact.valid_to, fact.validity_explicit),
+                            );
+                            (live.valid_from, live.valid_to, live.validity_explicit) = merged;
+                            for path in fact.derived_from {
+                                if !live.derived_from.contains(&path) {
+                                    live.derived_from.push(path);
+                                }
+                            }
+                            live.derivation_depth =
+                                live.derivation_depth.min(fact.derivation_depth);
+                        }
+                    }
+                }
             }
         }
         let mut by_tier: BTreeMap<TrustTier, (Store, Index)> = BTreeMap::new();
@@ -5663,12 +5828,18 @@ fn collect_external_raw_wal_frames(
     extra
 }
 
-fn build_upsert_wal_frame(u: &WalUpsertEntry) -> Vec<u8> {
+fn encode_upsert_wal_tag_and_payload(u: &WalUpsertEntry) -> (u8, Vec<u8>) {
     let mut payload = Vec::new();
-    let use_v2 = u.trust_tier != TrustTier::L2Verified;
-    if use_v2 {
+    let tag = if !u.policy.is_legacy_default() {
         payload.push(u.trust_tier.as_u8());
-    }
+        payload.push(u.policy.to_flags());
+        WAL_TAG_UPSERT_V3
+    } else if u.trust_tier != TrustTier::L2Verified {
+        payload.push(u.trust_tier.as_u8());
+        WAL_TAG_UPSERT_V2
+    } else {
+        WAL_TAG_UPSERT
+    };
     payload.extend_from_slice(&u.day.to_le_bytes());
     write_str(&mut payload, &u.pack);
     match &u.title {
@@ -5686,12 +5857,12 @@ fn build_upsert_wal_frame(u: &WalUpsertEntry) -> Vec<u8> {
             write_str(&mut payload, a);
         }
     }
+    (tag, payload)
+}
+
+fn build_upsert_wal_frame(u: &WalUpsertEntry) -> Vec<u8> {
+    let (tag, payload) = encode_upsert_wal_tag_and_payload(u);
     let mut frame = Vec::new();
-    let tag = if use_v2 {
-        WAL_TAG_UPSERT_V2
-    } else {
-        WAL_TAG_UPSERT
-    };
     encode_wal_record_into(&mut frame, tag, &payload);
     frame
 }
@@ -5749,43 +5920,9 @@ fn write_str(buf: &mut Vec<u8>, s: &str) {
     buf.extend_from_slice(s.as_bytes());
 }
 
-fn append_wal_upsert_with_tier(
-    path: &Path,
-    day: Day,
-    pack: &str,
-    title: Option<&str>,
-    text: &str,
-    aliases: &[(String, String)],
-    trust_tier: TrustTier,
-) -> io::Result<()> {
-    let mut buf = Vec::new();
-    let use_v2 = trust_tier != TrustTier::L2Verified;
-    if use_v2 {
-        buf.push(trust_tier.as_u8());
-    }
-    buf.extend_from_slice(&day.to_le_bytes());
-    write_str(&mut buf, pack);
-    match title {
-        Some(t) => {
-            buf.push(1);
-            write_str(&mut buf, t);
-        }
-        None => buf.push(0),
-    }
-    write_str(&mut buf, text);
-    if !aliases.is_empty() {
-        buf.extend_from_slice(&(aliases.len() as u32).to_le_bytes());
-        for (s, a) in aliases {
-            write_str(&mut buf, s);
-            write_str(&mut buf, a);
-        }
-    }
-    let tag = if use_v2 {
-        WAL_TAG_UPSERT_V2
-    } else {
-        WAL_TAG_UPSERT
-    };
-    append_wal_record(path, tag, &buf)
+fn append_wal_upsert_entry(path: &Path, u: &WalUpsertEntry) -> io::Result<()> {
+    let (tag, payload) = encode_upsert_wal_tag_and_payload(u);
+    append_wal_record(path, tag, &payload)
 }
 
 fn append_wal_tombstone(path: &Path, fact_id: FactId) -> io::Result<()> {
@@ -9836,6 +9973,652 @@ mod tests {
         );
         assert!(!tomb.exists(), ".btomb must not be created on mismatch");
         assert!(!wal.exists(), ".bwal must not be created on mismatch");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn p0_1_wal_replay_and_sibling_sync_preserve_biba_guard_and_auto_supersede_false() {
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_p0_1_wal_biba_guard_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bp = dir.join("kb.bpack");
+        let tomb = dir.join("kb.btomb");
+        let wal = dir.join("kb.bwal");
+        let tok = O200kTokenizer::new();
+        OverlayEngine::ensure_bpack_exists(&bp, &tok).unwrap();
+
+        let mut writer =
+            OverlayEngine::open_with_wal(&bp, Some(&tomb), Some(&wal), &tok).unwrap();
+        let mut sibling =
+            OverlayEngine::open_with_wal(&bp, Some(&tomb), Some(&wal), &tok).unwrap();
+
+        // 1. Insert L3 dated fact, then conflicting newer L1 fact via guarded ingest.
+        let l3_rep = writer
+            .upsert_fact_with_biba_policy(
+                &tok,
+                "Alice Smith works in Kyoto since 2026-01-05.",
+                "sovereign",
+                None,
+                vec![],
+                TrustTier::L3Axiom,
+            )
+            .unwrap();
+        let l3_id = l3_rep.fact_ids[0];
+
+        let l1_rep = writer
+            .upsert_fact_with_biba_policy(
+                &tok,
+                "Alice Smith works in Osaka since 2026-06-01.",
+                "session",
+                None,
+                vec![],
+                TrustTier::L1Corroborated,
+            )
+            .unwrap();
+        let l1_id = l1_rep.fact_ids[0];
+        assert!(l1_rep.disputed_fork);
+        assert!(l1_rep.protected_ids.contains(&l3_id));
+
+        // 2. Insert L2 dated fact, then newer L2 fact with allow_supersede = false.
+        let bob_old_id = writer
+            .upsert_fact_with_biba_policy(
+                &tok,
+                "Bob Jones lives in Tokyo since 2026-01-05.",
+                "verified",
+                None,
+                vec![],
+                TrustTier::L2Verified,
+            )
+            .unwrap()
+            .fact_ids[0];
+        let bob_new_id = writer
+            .upsert_fact_with_biba_policy_options(
+                &tok,
+                "Bob Jones lives in Sapporo since 2026-06-01.",
+                "verified",
+                None,
+                vec![],
+                TrustTier::L2Verified,
+                false,
+            )
+            .unwrap()
+            .fact_ids[0];
+
+        let verify_state = |eng: &OverlayEngine, label: &str| {
+            let l3_fact = eng
+                .delta_store()
+                .get(l3_id)
+                .unwrap_or_else(|| panic!("[{label}] L3 fact missing"));
+            assert_eq!(
+                l3_fact.superseded_by, None,
+                "[{label}] L3 dated fact must NOT be superseded by newer conflicting L1 fact"
+            );
+            assert_eq!(
+                eng.live_fact_trust_tier(l3_id),
+                Some(TrustTier::L3Axiom),
+                "[{label}] L3 fact tier must stay L3Sovereign"
+            );
+            let l1_fact = eng
+                .delta_store()
+                .get(l1_id)
+                .unwrap_or_else(|| panic!("[{label}] L1 disputed fork missing"));
+            assert_eq!(l1_fact.superseded_by, None);
+            assert_eq!(
+                eng.live_fact_trust_tier(l1_id),
+                Some(TrustTier::L1Corroborated),
+                "[{label}] L1 disputed fork tier must stay L1Session"
+            );
+
+            let bob_old = eng
+                .delta_store()
+                .get(bob_old_id)
+                .unwrap_or_else(|| panic!("[{label}] Bob older L2 fact missing"));
+            assert_eq!(
+                bob_old.superseded_by, None,
+                "[{label}] auto_supersede=false must be preserved across WAL replay"
+            );
+            let bob_new = eng
+                .delta_store()
+                .get(bob_new_id)
+                .unwrap_or_else(|| panic!("[{label}] Bob newer L2 fact missing"));
+            assert_eq!(bob_new.superseded_by, None);
+        };
+
+        verify_state(&writer, "writer-live");
+
+        // Full WAL replay on reopen.
+        let reopened =
+            OverlayEngine::open_with_wal(&bp, Some(&tomb), Some(&wal), &tok).unwrap();
+        verify_state(&reopened, "full-reopen");
+
+        // Incremental WAL replay on sibling engine.
+        assert!(sibling.sync_external_changes(&tok).unwrap());
+        verify_state(&sibling, "sibling-incremental-sync");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn p0_2_auto_supersede_protects_cross_layer_duplicate_fact_id() {
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_p0_2_cross_layer_dup_id_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bp = dir.join("kb.bpack");
+        let tomb = dir.join("kb.btomb");
+        let wal = dir.join("kb.bwal");
+        let tok = O200kTokenizer::new();
+        OverlayEngine::ensure_bpack_exists(&bp, &tok).unwrap();
+
+        let mut eng =
+            OverlayEngine::open_with_wal(&bp, Some(&tomb), Some(&wal), &tok).unwrap();
+
+        // 1. Insert L1 fact and flush it into an L1 shard.
+        let l1_orig_id = eng
+            .upsert_fact_with_biba_policy(
+                &tok,
+                "Alice Smith works in Kyoto.",
+                "shared_pack",
+                None,
+                vec![],
+                TrustTier::L1Corroborated,
+            )
+            .unwrap()
+            .fact_ids[0];
+        eng.flush_delta_shard(&tok).unwrap();
+        assert!(
+            eng.find_shard_location(l1_orig_id).is_some(),
+            "L1 fact must reside in a flushed shard"
+        );
+
+        // 2. Insert the identical statement/pack/title at L3 into delta_store so
+        //    both layers hold the exact same FactId (L1 in shard, L3 in delta).
+        let l3_dup_id = eng
+            .upsert_fact_with_biba_policy(
+                &tok,
+                "Alice Smith works in Kyoto.",
+                "shared_pack",
+                None,
+                vec![],
+                TrustTier::L3Axiom,
+            )
+            .unwrap()
+            .fact_ids[0];
+        assert_eq!(l3_dup_id, l1_orig_id);
+        assert_eq!(
+            eng.live_fact_trust_tier(l1_orig_id),
+            Some(TrustTier::L3Axiom)
+        );
+
+        // 3. Conflicting L1 update with auto_supersede=true MUST NOT delete the protected
+        //    L3 copy sharing the same FactId.
+        let conflict = eng
+            .upsert_fact_with_biba_policy_options(
+                &tok,
+                "Alice Smith works in Osaka.",
+                "shared_pack",
+                None,
+                vec![],
+                TrustTier::L1Corroborated,
+                true,
+            )
+            .unwrap();
+        assert!(
+            !conflict.superseded_ids.contains(&l1_orig_id),
+            "protected cross-layer FactId must never appear in superseded_ids: {conflict:?}"
+        );
+        assert!(
+            conflict.protected_ids.contains(&l1_orig_id),
+            "protected cross-layer FactId must be reported in protected_ids: {conflict:?}"
+        );
+        assert!(conflict.disputed_fork);
+        assert!(
+            eng.is_fact_alive(l1_orig_id),
+            "L3 copy of FactId must remain alive"
+        );
+        assert_eq!(
+            eng.live_fact_trust_tier(l1_orig_id),
+            Some(TrustTier::L3Axiom),
+            "L3 delta copy must stay intact at L3Sovereign"
+        );
+        assert!(
+            eng.delta_store()
+                .get(l1_orig_id)
+                .is_some_and(|f| f.superseded_by.is_none()),
+            "L3 delta copy must not be removed or superseded"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn p1_2_rejected_replacement_leaves_original_protected_fact_and_wal_unchanged() {
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_p1_2_preflight_no_orphan_tombstone_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bp = dir.join("kb.bpack");
+        let tomb = dir.join("kb.btomb");
+        let wal = dir.join("kb.bwal");
+        let tok = O200kTokenizer::new();
+        OverlayEngine::ensure_bpack_exists(&bp, &tok).unwrap();
+
+        let mut eng =
+            OverlayEngine::open_with_wal(&bp, Some(&tomb), Some(&wal), &tok).unwrap();
+
+        // Authorized L1 fact A and protected L3 fact B in the same pack.
+        let fact_a = eng
+            .upsert_fact_with_biba_policy(
+                &tok,
+                "Alice Smith works in Kyoto.",
+                "shared",
+                None,
+                vec![],
+                TrustTier::L1Corroborated,
+            )
+            .unwrap()
+            .fact_ids[0];
+        let fact_b = eng
+            .upsert_fact_with_biba_policy(
+                &tok,
+                "Bob Jones lives in Tokyo.",
+                "shared",
+                None,
+                vec![],
+                TrustTier::L3Axiom,
+            )
+            .unwrap()
+            .fact_ids[0];
+        // Also an L1 fact conflicting with Bob's slot (auto-supersede target).
+        let fact_a2 = eng
+            .upsert_fact_with_biba_policy_options(
+                &tok,
+                "Bob Jones lives in Osaka.",
+                "shared",
+                None,
+                vec![],
+                TrustTier::L1Corroborated,
+                false,
+            )
+            .unwrap()
+            .fact_ids[0];
+
+        let wal_before = std::fs::read(&wal).unwrap();
+
+        // 1. Explicit supersede of authorized L1 fact A using replacement identical to
+        //    protected L3 fact B must be rejected BEFORE any tombstone or WAL append.
+        let explicit_rep = eng
+            .upsert_fact_with_biba_policy_with_supersede(
+                &tok,
+                "Bob Jones lives in Tokyo.",
+                "shared",
+                None,
+                vec![],
+                TrustTier::L1Corroborated,
+                true,
+                Some(fact_a),
+            )
+            .unwrap();
+        assert!(
+            explicit_rep.fact_ids.is_empty(),
+            "colliding replacement must not be inserted: {explicit_rep:?}"
+        );
+        assert!(
+            explicit_rep.superseded_ids.is_empty(),
+            "rejected replacement must not tombstone or report superseded_ids: {explicit_rep:?}"
+        );
+        assert!(explicit_rep.protected_ids.contains(&fact_b));
+        assert!(explicit_rep.disputed_fork);
+        assert!(
+            eng.is_fact_alive(fact_a),
+            "original L1 fact A must remain alive"
+        );
+        assert!(
+            eng.is_fact_alive(fact_a2),
+            "auto-supersede candidate A2 must remain alive"
+        );
+        assert_eq!(
+            eng.live_fact_trust_tier(fact_b),
+            Some(TrustTier::L3Axiom),
+            "protected L3 fact B must remain untouched"
+        );
+        assert_eq!(
+            std::fs::read(&wal).unwrap(),
+            wal_before,
+            "WAL bytes must remain completely unchanged on rejected explicit supersede"
+        );
+
+        // 2. Automatic supersede path whose replacement collides with protected L3 fact B
+        //    must also leave A2, B, and WAL completely unchanged.
+        let auto_rep = eng
+            .upsert_fact_with_biba_policy_options(
+                &tok,
+                "Bob Jones lives in Tokyo.",
+                "shared",
+                None,
+                vec![],
+                TrustTier::L1Corroborated,
+                true,
+            )
+            .unwrap();
+        assert!(auto_rep.fact_ids.is_empty());
+        assert!(auto_rep.superseded_ids.is_empty());
+        assert!(auto_rep.protected_ids.contains(&fact_b));
+        assert!(eng.is_fact_alive(fact_a));
+        assert!(eng.is_fact_alive(fact_a2));
+        assert_eq!(eng.live_fact_trust_tier(fact_b), Some(TrustTier::L3Axiom));
+        assert_eq!(
+            std::fs::read(&wal).unwrap(),
+            wal_before,
+            "WAL bytes must remain completely unchanged on rejected auto-supersede"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn p1_3_overlay_reverse_order_date_ingestion_preserves_l3_metadata_live_and_across_wal() {
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_p1_3_overlay_reverse_order_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bp = dir.join("kb.bpack");
+        let tomb = dir.join("kb.btomb");
+        let wal = dir.join("kb.bwal");
+        let tok = O200kTokenizer::new();
+        OverlayEngine::ensure_bpack_exists(&bp, &tok).unwrap();
+
+        let mut eng =
+            OverlayEngine::open_with_wal(&bp, Some(&tomb), Some(&wal), &tok).unwrap();
+
+        let l3_newer = eng
+            .upsert_fact_with_biba_policy(
+                &tok,
+                "Carol Lee works in Kyoto since 2026-06-01.",
+                "sovereign",
+                None,
+                vec![],
+                TrustTier::L3Axiom,
+            )
+            .unwrap()
+            .fact_ids[0];
+        let l1_older = eng
+            .upsert_fact_with_biba_policy_options(
+                &tok,
+                "Carol Lee works in Osaka since 2026-01-05.",
+                "session",
+                None,
+                vec![],
+                TrustTier::L1Corroborated,
+                false,
+            )
+            .unwrap()
+            .fact_ids[0];
+
+        let check = |e: &OverlayEngine, stage: &str| {
+            let l3 = e.delta_store().get(l3_newer).unwrap();
+            let l1 = e.delta_store().get(l1_older).unwrap();
+            assert_eq!(
+                l3.supersedes, None,
+                "[{stage}] protected L3 fact supersedes must remain None"
+            );
+            assert_eq!(l3.superseded_by, None);
+            assert_eq!(
+                l1.superseded_by,
+                Some(l3_newer),
+                "[{stage}] older L1 claim must be marked superseded_by newer L3 fact"
+            );
+        };
+
+        check(&eng, "live");
+        let reopened =
+            OverlayEngine::open_with_wal(&bp, Some(&tomb), Some(&wal), &tok).unwrap();
+        check(&reopened, "reopened");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn p1_4_mixed_trust_derivation_preserves_bounded_validity_across_flush_compaction_and_reload() {
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_p1_4_mixed_trust_validity_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bp = dir.join("kb.bpack");
+        let tomb = dir.join("kb.btomb");
+        let wal = dir.join("kb.bwal");
+        let tok = O200kTokenizer::new();
+        OverlayEngine::ensure_bpack_exists(&bp, &tok).unwrap();
+
+        // Build a bounded validity window that always covers `today_day()`.
+        fn civil_ymd(day: Day) -> (i64, u32, u32) {
+            let z = day + 719_468;
+            let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+            let doe = (z - era * 146_097) as u64;
+            let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+            let y = yoe as i64 + era * 400;
+            let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+            let mp = (5 * doy + 2) / 153;
+            let d = doy - (153 * mp + 2) / 5 + 1;
+            let m = if mp < 10 { mp + 3 } else { mp - 9 };
+            let y = if m <= 2 { y + 1 } else { y };
+            (y, m as u32, d as u32)
+        }
+        let now = today_day();
+        let (sy, sm, _) = civil_ymd(now - 35);
+        let (ey, em, _) = civil_ymd(now + 35);
+        let start_day = crate::resolve::days_from_civil(sy, sm, 1);
+        let end_day = if em == 12 {
+            crate::resolve::days_from_civil(ey + 1, 1, 1) - 1
+        } else {
+            crate::resolve::days_from_civil(ey, em + 1, 1) - 1
+        };
+        let bounded_l2_stmt = format!(
+            "NorthWard is located in RegionB (from {sy:04}-{sm:02} to {ey:04}-{em:02})."
+        );
+
+        let mut eng =
+            OverlayEngine::open_with_wal(&bp, Some(&tomb), Some(&wal), &tok).unwrap();
+
+        // 1. Insert verified (L2) bounded path + mixed-trust (L2 + L0 unbounded) path into delta.
+        eng.upsert_fact_with_biba_policy(
+            &tok,
+            "NodeA is located in NorthWard.",
+            "verified_pack",
+            None,
+            vec![],
+            TrustTier::L2Verified,
+        )
+        .unwrap();
+        eng.upsert_fact_with_biba_policy(
+            &tok,
+            &bounded_l2_stmt,
+            "verified_pack",
+            None,
+            vec![],
+            TrustTier::L2Verified,
+        )
+        .unwrap();
+        eng.upsert_fact_with_biba_policy(
+            &tok,
+            "NodeA is located in SouthWard.",
+            "verified_pack",
+            None,
+            vec![],
+            TrustTier::L2Verified,
+        )
+        .unwrap();
+        eng.upsert_fact_with_biba_policy_options(
+            &tok,
+            "SouthWard is located in RegionB.",
+            "untrusted_pack",
+            None,
+            vec![],
+            TrustTier::L0Staging,
+            false,
+        )
+        .unwrap();
+
+        // In-memory check: conclusion stays L2Verified with bounded L2 validity & verified pack.
+        let derived_in_mem = eng
+            .delta_store()
+            .active_facts()
+            .find(|f| {
+                !f.derived_from.is_empty()
+                    && tok.decode(&f.block.tokens) == "NodeA is located in RegionB."
+            })
+            .expect("derived conclusion must exist in delta_store");
+        let derived_id = derived_in_mem.id;
+        assert_eq!(eng.live_fact_trust_tier(derived_id), Some(TrustTier::L2Verified));
+        assert_eq!(derived_in_mem.valid_from, Some(start_day));
+        assert_eq!(derived_in_mem.valid_to, Some(end_day));
+        assert!(derived_in_mem.validity_explicit);
+        assert_eq!(derived_in_mem.source.pack, "verified_pack");
+
+        let assert_l2_shard_validity = |e: &OverlayEngine, stage: &str| {
+            let found: Vec<_> = e
+                .shards
+                .iter()
+                .filter(|sh| sh.trust_tier == TrustTier::L2Verified)
+                .filter_map(|sh| {
+                    find_bpack_dense_id(&sh.bpack, derived_id)
+                        .filter(|&d| !sh.tombstone.is_dead(d))
+                        .map(|d| (sh, d))
+                })
+                .collect();
+            assert_eq!(
+                found.len(),
+                1,
+                "[{stage}] expected exactly 1 live L2 shard copy of derived conclusion"
+            );
+            let (sh, d) = found[0];
+            let meta = sh.bpack.fact_meta_v2(d).expect("meta v2").to_v1_compat();
+            assert_eq!(
+                meta.valid_from_day(),
+                Some(start_day),
+                "[{stage}] L2 derived valid_from must remain bounded"
+            );
+            assert_eq!(
+                meta.valid_to_day(),
+                Some(end_day),
+                "[{stage}] L2 derived valid_to must remain bounded"
+            );
+            assert!(
+                (meta.kind_flags & crate::bpack::FLAG_EXPLICIT_VALIDITY) != 0,
+                "[{stage}] L2 derived validity_explicit flag must remain set"
+            );
+            assert_eq!(
+                sh.bpack.fact_pack_name(d),
+                Some("verified_pack"),
+                "[{stage}] L2 derived provenance pack must remain verified_pack"
+            );
+        };
+
+        // 2. Flush to LSM shards and verify persisted L2 shard metadata.
+        eng.flush_delta_shard(&tok).unwrap();
+        assert_l2_shard_validity(&eng, "after-flush-1");
+
+        // 3. Add another L0 unbounded derivation path in delta_store (cross-layer upgrade test
+        //    in compile_delta_with_conclusions), then flush again, compact, and reload!
+        eng.upsert_fact_with_biba_policy_options(
+            &tok,
+            "NodeA is located in EastWard.",
+            "untrusted_pack_2",
+            None,
+            vec![],
+            TrustTier::L0Staging,
+            false,
+        )
+        .unwrap();
+        eng.upsert_fact_with_biba_policy_options(
+            &tok,
+            "EastWard is located in RegionB.",
+            "untrusted_pack_2",
+            None,
+            vec![],
+            TrustTier::L0Staging,
+            false,
+        )
+        .unwrap();
+        eng.flush_delta_shard(&tok).unwrap();
+        assert_l2_shard_validity(&eng, "after-cross-layer-flush-2");
+
+        eng.compact_to_path(&tok, &bp).unwrap();
+        assert_l2_shard_validity(&eng, "after-compaction");
+
+        let reopened =
+            OverlayEngine::open_with_wal(&bp, Some(&tomb), Some(&wal), &tok).unwrap();
+        assert_l2_shard_validity(&reopened, "after-reload");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn p1_7_derived_fact_does_not_inherit_unrelated_pack_facet() {
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_p1_7_derived_facet_semantics_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bp = dir.join("kb.bpack");
+        let tok = O200kTokenizer::new();
+
+        // Seed a base pack defining two distinct facets: pack_a and pack_b.
+        let mut store = Store::new();
+        let mut index = Index::new();
+        crate::ingest::ingest(
+            &mut store,
+            &mut index,
+            &crate::atomize::SentenceAtomizer,
+            &tok,
+            "Alpha anchor fact in pack A.",
+            "pack_a",
+            20_000,
+        );
+        crate::ingest::ingest(
+            &mut store,
+            &mut index,
+            &crate::atomize::SentenceAtomizer,
+            &tok,
+            "Beta anchor fact in pack B.",
+            "pack_b",
+            20_000,
+        );
+        write_bpack(&bp, &store, &index, &tok, &BuildOptions::default()).unwrap();
+
+        let mut eng = OverlayEngine::open(&bp, None).unwrap();
+        let mask_a = eng.facet_mask_for_pack("pack_a").expect("pack_a facet");
+        let mask_b = eng.facet_mask_for_pack("pack_b").expect("pack_b facet");
+        assert_ne!(mask_a, mask_b);
+
+        // Derive a conclusion from premises written in pack_a (first premise) + pack_b (second).
+        eng.upsert_fact(&tok, "Alice Smith was born in Kyoto.", "pack_a", None, vec![], None)
+            .unwrap();
+        eng.upsert_fact(&tok, "Kyoto is located in Japan.", "pack_b", None, vec![], None)
+            .unwrap();
+
+        // The derived conclusion must remain discoverable under pack_a's facet filter
+        // (not forcibly pinned exclusively to the triggering write's pack_b facet).
+        let (hits_a, _) = eng.search(&tok, "Alice Smith born Japan", &[], Some(mask_a), 10);
+        assert!(
+            hits_a
+                .iter()
+                .any(|h| eng.hit_text(&tok, h) == "Alice Smith was born in Japan."),
+            "derived conclusion must remain visible under pack_a facet filter"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
