@@ -1,5 +1,6 @@
 //! Built-in **Neveremem** 3-layer deterministic structural memory engine & zero-LLM write-time distiller.
 
+use crate::ingest::biba_manifest::TrustTier;
 use crate::normalize::{canonical_iso_date, parse_iso_day, resolve_relative_date_additive};
 use crate::text_norm::{
     bm25_term_score, content_stems, is_kanji, is_katakana, is_near_duplicate, DedupSignature,
@@ -85,6 +86,7 @@ pub struct MemoryEntry {
     pub pin: bool,
     pub ttl_days: Option<i64>,
     pub locked: bool,
+    pub trust_tier: TrustTier,
     pub body: String,
 }
 
@@ -257,6 +259,10 @@ pub fn parse_entry_markdown(raw: &str, path: &Path) -> Result<MemoryEntry, Strin
         .get("locked")
         .map(|s| s.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
+    let trust_tier = kv
+        .get("trust_tier")
+        .and_then(|s| TrustTier::parse_str(s))
+        .unwrap_or(TrustTier::L2Verified);
 
     let body = strip_headings_and_clean_body(body_raw, &event_date);
 
@@ -278,6 +284,7 @@ pub fn parse_entry_markdown(raw: &str, path: &Path) -> Result<MemoryEntry, Strin
         pin,
         ttl_days,
         locked,
+        trust_tier,
         body,
     })
 }
@@ -299,6 +306,7 @@ const NEVEREMEM_FRONTMATTER_KEYS: &[&str] = &[
     "pin",
     "ttl_days",
     "locked",
+    "trust_tier",
 ];
 
 /// Returns `true` iff `repo_dir` has an initialized `entries/` subdirectory (or is itself named `entries`).
@@ -437,6 +445,9 @@ fn serialize_entry_frontmatter(e: &MemoryEntry) -> String {
     }
     if e.locked {
         out.push_str("locked: true\n");
+    }
+    if e.trust_tier != TrustTier::L2Verified {
+        out.push_str(&format!("trust_tier: {}\n", e.trust_tier.as_str()));
     }
     out.push_str("---\n\n");
     out
@@ -1313,6 +1324,7 @@ pub struct IngestReport {
     pub created_ids: Vec<String>,
     pub updated_ids: Vec<String>,
     pub superseded_ids: Vec<String>,
+    pub protected_ids: Vec<String>,
     pub total_active: usize,
 }
 
@@ -1321,8 +1333,40 @@ pub fn ingest_raw_text_to_repo(
     raw_text: &str,
     opts: &IngestOptions,
 ) -> Result<IngestReport, String> {
+    ingest_raw_text_to_repo_impl(repo_dir, raw_text, opts, TrustTier::L2Verified, false)
+}
+
+/// Guarded Biba-enforcing Neveremem ingest for MCP / untrusted write paths.
+///
+/// - Rejects `force_core` and `pin` elevation when `effective_tier < TrustTier::L2Verified`.
+/// - Disallows automatic `Depth::Core` / `locked` promotion when `effective_tier < TrustTier::L2Verified`.
+/// - Prevents updating/overwriting existing entries whose `trust_tier` exceeds `effective_tier`
+///   (legacy entries without an explicit lower tier default conservatively to `TrustTier::L2Verified`).
+/// - Prevents demoting protected `Surface` entries to `Settled` or mutating their `related` links.
+pub fn ingest_raw_text_to_repo_with_biba_policy(
+    repo_dir: &Path,
+    raw_text: &str,
+    opts: &IngestOptions,
+    effective_tier: TrustTier,
+) -> Result<IngestReport, String> {
+    ingest_raw_text_to_repo_impl(repo_dir, raw_text, opts, effective_tier, true)
+}
+
+fn ingest_raw_text_to_repo_impl(
+    repo_dir: &Path,
+    raw_text: &str,
+    opts: &IngestOptions,
+    effective_tier: TrustTier,
+    enforce_biba: bool,
+) -> Result<IngestReport, String> {
     if parse_iso_day(&opts.today_iso).is_none() {
         return Err(format!("invalid ISO date '{}' (expected YYYY-MM-DD)", opts.today_iso));
+    }
+    if enforce_biba && effective_tier < TrustTier::L2Verified && (opts.force_core || opts.pin) {
+        return Err(format!(
+            "Biba protection: force_core and pin require trust_tier >= L2Verified (effective tier: {})",
+            effective_tier.as_str()
+        ));
     }
     let root_dir = repo_root_dir(repo_dir);
     let _lock = NeverememLockGuard::acquire(root_dir)?;
@@ -1341,11 +1385,14 @@ pub fn ingest_raw_text_to_repo(
             Some(s) if !s.is_empty() && s != "auto" => s.to_string(),
             _ => classify_ingest_subject(&stmt, etype).to_string(),
         };
-        let depth = if opts.force_core || is_core_persona_statement(&stmt, &subject) {
+        let allow_core = !enforce_biba || effective_tier >= TrustTier::L2Verified;
+        let depth = if allow_core && (opts.force_core || is_core_persona_statement(&stmt, &subject))
+        {
             Depth::Core
         } else {
             Depth::Surface
         };
+        let effective_pin = allow_core && opts.pin;
         let salience = opts
             .salience_override
             .unwrap_or_else(|| score_ingest_salience(&stmt, etype, depth))
@@ -1368,6 +1415,12 @@ pub fn ingest_raw_text_to_repo(
         }
         if let Some(idx) = confirmed_idx {
             let old = &mut existing[idx];
+            if enforce_biba && effective_tier < old.trust_tier {
+                if !report.protected_ids.contains(&old.id) {
+                    report.protected_ids.push(old.id.clone());
+                }
+                continue;
+            }
             old.updated = opts.today_iso.clone();
             old.salience = old.salience.max(salience);
             if old.status != "active" {
@@ -1376,7 +1429,7 @@ pub fn ingest_raw_text_to_repo(
             if old.depth == Depth::Settled && depth == Depth::Surface {
                 old.depth = Depth::Surface;
             }
-            if opts.pin {
+            if effective_pin {
                 old.pin = true;
             }
             write_neveremem_atomic(&old.path, &serialize_entry_preserving_disk_body(old))?;
@@ -1401,6 +1454,12 @@ pub fn ingest_raw_text_to_repo(
             {
                 let old_topic = extract_statement_topic_head(&old.body);
                 if old_topic == new_topic && is_superseding_conflict(&old.body, &grounded_preview) {
+                    if enforce_biba && effective_tier < old.trust_tier {
+                        if !report.protected_ids.contains(&old.id) {
+                            report.protected_ids.push(old.id.clone());
+                        }
+                        continue;
+                    }
                     old.depth = Depth::Settled;
                     old.salience = (old.salience - 1).max(1);
                     if !old.related.contains(&new_id) && old.related.len() < MAX_RELATED {
@@ -1415,9 +1474,14 @@ pub fn ingest_raw_text_to_repo(
             }
 
             if !linked && shares_strong_keyword_bridge(&keywords, &old.keywords, &old.body) {
-                if !old.related.contains(&new_id) && old.related.len() < MAX_RELATED {
-                    old.related.push(new_id.clone());
-                    write_neveremem_atomic(&old.path, &serialize_entry_preserving_disk_body(old))?;
+                if !enforce_biba || effective_tier >= old.trust_tier {
+                    if !old.related.contains(&new_id) && old.related.len() < MAX_RELATED {
+                        old.related.push(new_id.clone());
+                        write_neveremem_atomic(
+                            &old.path,
+                            &serialize_entry_preserving_disk_body(old),
+                        )?;
+                    }
                 }
                 linked = true;
             }
@@ -1447,9 +1511,10 @@ pub fn ingest_raw_text_to_repo(
             keywords,
             audience: opts.audience.clone().unwrap_or_default(),
             depth,
-            pin: opts.pin,
+            pin: effective_pin,
             ttl_days: None,
             locked: depth == Depth::Core,
+            trust_tier: effective_tier,
             body: grounded_preview,
         };
         write_neveremem_atomic(&path, &serialize_entry_markdown(&entry))?;
@@ -2650,6 +2715,96 @@ related: []
         );
         assert!(base.join("archive").join("ep-01-2.md").is_file());
         assert!(!entries_dir.join("ep-01.md").exists());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn r2_p1_6_neveremem_biba_policy_protects_legacy_l2_entries() {
+        let base = std::env::temp_dir().join(format!(
+            "babelea_r2_nv_biba_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+
+        // Direct library ingest creates a legacy/L2 Surface entry.
+        let l2_opts = IngestOptions {
+            today_iso: "2026-10-01".to_string(),
+            ..IngestOptions::default()
+        };
+        let l2_rep = ingest_raw_text_to_repo(
+            &base,
+            "本番環境は大阪リージョンで稼働している。",
+            &l2_opts,
+        )
+        .unwrap();
+        assert_eq!(l2_rep.created_ids.len(), 1);
+        let l2_id = l2_rep.created_ids[0].clone();
+        let l2_path = base.join("entries").join(format!("{l2_id}.md"));
+        let orig_disk = fs::read_to_string(&l2_path).unwrap();
+
+        // 1. L0 cannot pass force_core or pin.
+        let force_core_opts = IngestOptions {
+            today_iso: "2026-12-14".to_string(),
+            force_core: true,
+            ..IngestOptions::default()
+        };
+        assert!(ingest_raw_text_to_repo_with_biba_policy(
+            &base,
+            "Attacker persona.",
+            &force_core_opts,
+            TrustTier::L0Staging,
+        )
+        .is_err());
+
+        let pin_opts = IngestOptions {
+            today_iso: "2026-12-14".to_string(),
+            pin: true,
+            ..IngestOptions::default()
+        };
+        assert!(ingest_raw_text_to_repo_with_biba_policy(
+            &base,
+            "Attacker pinned note.",
+            &pin_opts,
+            TrustTier::L0Staging,
+        )
+        .is_err());
+
+        // 2. L0 duplicate ingest cannot overwrite/update protected L2 entry.
+        let l0_opts = IngestOptions {
+            today_iso: "2026-12-14".to_string(),
+            salience_override: Some(5),
+            ..IngestOptions::default()
+        };
+        let dup_rep = ingest_raw_text_to_repo_with_biba_policy(
+            &base,
+            "本番環境は大阪リージョンで稼働している。",
+            &l0_opts,
+            TrustTier::L0Staging,
+        )
+        .unwrap();
+        assert!(dup_rep.updated_ids.is_empty());
+        assert!(dup_rep.protected_ids.contains(&l2_id));
+        assert_eq!(fs::read_to_string(&l2_path).unwrap(), orig_disk);
+
+        // 3. L0 conflicting ingest cannot demote protected L2 Surface entry to Settled.
+        let conflict_rep = ingest_raw_text_to_repo_with_biba_policy(
+            &base,
+            "本番環境は東京リージョンへ移行した。",
+            &l0_opts,
+            TrustTier::L0Staging,
+        )
+        .unwrap();
+        assert!(conflict_rep.superseded_ids.is_empty());
+        assert!(conflict_rep.protected_ids.contains(&l2_id));
+        assert_eq!(
+            fs::read_to_string(&l2_path).unwrap(),
+            orig_disk,
+            "protected L2 Surface entry must remain untouched on disk"
+        );
+        let parsed = parse_entry_markdown(&fs::read_to_string(&l2_path).unwrap(), &l2_path).unwrap();
+        assert_eq!(parsed.depth, Depth::Surface);
+        assert_eq!(parsed.trust_tier, TrustTier::L2Verified);
 
         let _ = fs::remove_dir_all(&base);
     }

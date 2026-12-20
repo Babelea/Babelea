@@ -373,10 +373,10 @@ fn mcp_dedup_query_and_neveremem_ingest_inject_decay_end_to_end() {
 
     let input = [
         r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"babelea_query","arguments":{"query":"subscription costs dollars month","dedup":true,"emit_slots":true,"top_k":8,"budget_tokens":128}}}"#,
-        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"babelea_neveremem_ingest","arguments":{"text":"私は丁寧な日本語で話す。本番環境は大阪リージョンで稼働している。","today":"2026-10-01"}}}"#,
-        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"babelea_neveremem_ingest","arguments":{"text":"昨日、本番環境は東京リージョンへ移行した。","today":"2026-12-14"}}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"babelea_neveremem_ingest","arguments":{"text":"私は丁寧な日本語で話す。本番環境は大阪リージョンで稼働している。","today":"2026-10-01","trust_tier":"L2Verified"}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"babelea_neveremem_ingest","arguments":{"text":"昨日、本番環境は東京リージョンへ移行した。","today":"2026-12-14","trust_tier":"L2Verified"}}}"#,
         r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"babelea_neveremem_inject","arguments":{"query":"本番環境はどのリージョンですか？","budget_tokens":64,"today":"2026-12-14"}}}"#,
-        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"babelea_neveremem_decay","arguments":{"today":"2027-01-25"}}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"babelea_neveremem_decay","arguments":{"today":"2027-01-25","trust_tier":"L2Verified"}}}"#,
     ]
     .join("\n")
         + "\n";
@@ -963,9 +963,9 @@ fn mcp_rejects_out_of_bounds_compact_and_mem_repo_path_overrides() {
     let evil_repo_json = evil_repo.to_string_lossy().replace('\\', "\\\\");
     let reqs = format!(
         concat!(
-            "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"babelea_compact\",\"arguments\":{{\"out_path\":\"{}\"}}}}}}\n",
+            "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"babelea_compact\",\"arguments\":{{\"out_path\":\"{}\",\"trust_tier\":\"L2Verified\"}}}}}}\n",
             "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"babelea_neveremem_ingest\",\"arguments\":{{\"repo_dir\":\"{}\",\"text\":\"Injected fact.\"}}}}}}\n",
-            "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"babelea_compact\",\"arguments\":{{}}}}}}\n"
+            "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"babelea_compact\",\"arguments\":{{\"trust_tier\":\"L2Verified\"}}}}}}\n"
         ),
         evil_target_json,
         evil_repo_json
@@ -1034,7 +1034,7 @@ fn mcp_neveremem_decay_preserves_foreign_index_files_when_entries_dir_is_empty()
     engine.set_mem_repo(sample_dir.clone());
     let sample_dir_json = sample_dir.to_string_lossy().replace('\\', "\\\\");
     let req = format!(
-        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"babelea_neveremem_decay\",\"arguments\":{{\"repo_dir\":\"{}\",\"today\":\"2026-02-01\"}}}}}}\n",
+        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"babelea_neveremem_decay\",\"arguments\":{{\"repo_dir\":\"{}\",\"today\":\"2026-02-01\",\"trust_tier\":\"L2Verified\"}}}}}}\n",
         sample_dir_json
     );
     let mut out = Vec::new();

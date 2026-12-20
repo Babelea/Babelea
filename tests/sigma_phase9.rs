@@ -927,7 +927,7 @@ fn issue_40_jsonrpc_stdio_preserves_16_mcp_tools_and_enforces_bound_path_confine
     assert_eq!(sc.get("verified_spans").and_then(JsonVal::as_u64), Some(1));
 
     let tomb_req = format!(
-        r#"{{"jsonrpc":"2.0","id":4,"method":"babelea/tombstone","params":{{"fact_id":"{}"}}}}"#,
+        r#"{{"jsonrpc":"2.0","id":4,"method":"babelea/tombstone","params":{{"fact_id":"{}","trust_tier":"L2Verified"}}}}"#,
         ids[0]
     );
     let admin_cfg = ServeConfig {

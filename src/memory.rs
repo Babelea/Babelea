@@ -21,6 +21,7 @@
 //!    `budget_tokens` cap.
 
 use crate::fact::{Day, TokenId};
+use crate::ingest::biba_manifest::TrustTier;
 use crate::normalize::normalize_text;
 use crate::resolve::civil_from_days;
 use crate::text_norm::{bm25_term_score, char_trigrams, is_stopword, light_stem, submodular_marginal_gain};
@@ -43,6 +44,7 @@ pub struct MemoryTurn {
     stem_len: f64,
     pos_in_session: usize,
     has_temporal_cue: bool,
+    trust_tier: TrustTier,
 }
 
 impl MemoryTurn {
@@ -324,8 +326,112 @@ impl MemoryIndex {
             stem_len,
             pos_in_session,
             has_temporal_cue: has_temp,
+            trust_tier: TrustTier::L2Verified,
         });
         idx
+    }
+
+    /// Return the normalized persisted text of live turn `idx`, if present.
+    pub fn turn_text(&self, idx: usize) -> Option<&str> {
+        self.turns.get(idx).map(|t| t.norm_text.as_str())
+    }
+
+    /// Return the Biba trust tier of live turn `idx`, if present.
+    pub fn turn_trust_tier(&self, idx: usize) -> Option<TrustTier> {
+        self.turns.get(idx).map(|t| t.trust_tier)
+    }
+
+    /// Return the highest existing Biba [`TrustTier`] associated with `(session_id, turn_id)`
+    /// across flushed `.bmem` shards (conservatively treated as [`TrustTier::L2Verified`])
+    /// and the live `MemoryIndex`.
+    pub fn existing_turn_tier(
+        &self,
+        shards: &[&MappedMemoryPack],
+        session_id: &str,
+        turn_id: &str,
+    ) -> Option<TrustTier> {
+        if turn_id.is_empty() {
+            return None;
+        }
+        let mut max_tier: Option<TrustTier> = None;
+        if let Some(indices) = self.session_turns.get(session_id) {
+            for &idx in indices {
+                if self.turns[idx].turn_id == turn_id {
+                    let t = self.turns[idx].trust_tier;
+                    max_tier = Some(max_tier.map_or(t, |cur| cur.max(t)));
+                }
+            }
+        }
+        if shards.iter().any(|sh| sh.has_turn(session_id, turn_id)) {
+            let t = TrustTier::L2Verified;
+            max_tier = Some(max_tier.map_or(t, |cur| cur.max(t)));
+        }
+        max_tier
+    }
+
+    /// Verify that a write at `effective_tier` targeting `(session_id, turn_id)` is permitted
+    /// under Biba integrity policy (refusing to overwrite or shadow an existing turn whose
+    /// trust tier exceeds `effective_tier`).
+    pub fn check_turn_write_authorized(
+        &self,
+        shards: &[&MappedMemoryPack],
+        session_id: &str,
+        turn_id: &str,
+        effective_tier: TrustTier,
+    ) -> std::io::Result<()> {
+        if let Some(existing_tier) = self.existing_turn_tier(shards, session_id, turn_id) {
+            if effective_tier < existing_tier {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!(
+                        "Biba protection: cannot overwrite or shadow existing turn ({session_id}, {turn_id}) at {} with {}",
+                        existing_tier.as_str(),
+                        effective_tier.as_str()
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Record the effective Biba [`TrustTier`] on a live turn matching `(session_id, turn_id)`.
+    pub fn set_turn_trust_tier(&mut self, session_id: &str, turn_id: &str, tier: TrustTier) {
+        if turn_id.is_empty() {
+            return;
+        }
+        if let Some(indices) = self.session_turns.get(session_id) {
+            for &idx in indices {
+                if self.turns[idx].turn_id == turn_id {
+                    self.turns[idx].trust_tier = tier;
+                }
+            }
+        }
+    }
+
+    /// Guarded Biba-enforcing turn append for untrusted/MCP write paths.
+    ///
+    /// Rejects writes targeting an existing `(session_id, turn_id)` in `shards` or `self`
+    /// whose trust tier exceeds `effective_tier` (conservatively treating flushed `.bmem`
+    /// turns without a recorded lower tier as [`TrustTier::L2Verified`]).
+    pub fn add_turn_with_biba_policy<T: Tokenizer>(
+        &mut self,
+        _tokenizer: &T,
+        shards: &[&MappedMemoryPack],
+        session_id: impl Into<String>,
+        turn_id: impl Into<String>,
+        day: Day,
+        text: &str,
+        effective_tier: TrustTier,
+    ) -> std::io::Result<usize> {
+        let sid = session_id.into();
+        let tid = turn_id.into();
+        self.check_turn_write_authorized(shards, &sid, &tid, effective_tier)?;
+        let prev_len = self.turns.len();
+        let idx = self.add_turn_raw(sid, tid, day, text);
+        if idx >= prev_len || self.turns[idx].trust_tier <= effective_tier {
+            self.turns[idx].trust_tier = effective_tier;
+        }
+        Ok(idx)
     }
 
     /// Retrieve and pack turns without a query anchor date.
@@ -2199,6 +2305,37 @@ impl MemoryIndex {
                 "invalid .bmem magic or truncated header",
             ));
         }
+        let header_num_turns = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+        let header_num_stems = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+        let raw_stem_off = u64::from_le_bytes(bytes[24..32].try_into().unwrap());
+        let stem_dir_offset = usize::try_from(raw_stem_off)
+            .ok()
+            .and_then(|off| BMEM_V2_HEADER_LEN.checked_add(off))
+            .filter(|&end| end <= bytes.len())
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "out-of-bounds stem directory offset in .bmem",
+                )
+            })?;
+        let stem_dir_bytes = header_num_stems.checked_mul(8).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "stem directory size overflow in .bmem",
+            )
+        })?;
+        let stem_dir_end = stem_dir_offset.checked_add(stem_dir_bytes).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "stem directory end overflow in .bmem",
+            )
+        })?;
+        if stem_dir_end != bytes.len() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "inconsistent stem directory length in .bmem v2",
+            ));
+        }
         let expected_crc = u64::from_le_bytes(bytes[32..40].try_into().unwrap());
         let payload = &bytes[BMEM_V2_HEADER_LEN..];
         if bmem_fnv1a(payload) != expected_crc {
@@ -2212,6 +2349,12 @@ impl MemoryIndex {
         let num_turns = usize::try_from(get_varint(payload, &mut pos)?).map_err(|_| {
             std::io::Error::new(std::io::ErrorKind::InvalidData, "turn count overflow in .bmem")
         })?;
+        if num_turns != header_num_turns {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "mismatched turn count in .bmem header and payload",
+            ));
+        }
         let mut idx = MemoryIndex::new();
         for _ in 0..num_turns {
             if pos.checked_add(8).is_none_or(|e| e > payload.len()) {
@@ -2240,6 +2383,12 @@ impl MemoryIndex {
         let num_stems = usize::try_from(get_varint(payload, &mut pos)?).map_err(|_| {
             std::io::Error::new(std::io::ErrorKind::InvalidData, "stem count overflow in .bmem")
         })?;
+        if num_stems != header_num_stems {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "mismatched stem count in .bmem header and payload",
+            ));
+        }
         for _ in 0..num_stems {
             let _stem = get_str(payload, &mut pos)?;
             let count = usize::try_from(get_varint(payload, &mut pos)?).map_err(|_| {
@@ -2538,6 +2687,24 @@ impl MappedMemoryPack {
                         "out-of-bounds stem directory offset in .bmem",
                     )
                 })?;
+            let stem_dir_bytes = num_stems.checked_mul(8).ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "stem directory size overflow in .bmem",
+                )
+            })?;
+            let stem_dir_end = stem_dir_offset.checked_add(stem_dir_bytes).ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "stem directory end overflow in .bmem",
+                )
+            })?;
+            if stem_dir_end != bytes.len() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "inconsistent stem directory length in .bmem v2",
+                ));
+            }
             let expected_crc = u64::from_le_bytes(bytes[32..40].try_into().unwrap());
             if bmem_fnv1a(&bytes[BMEM_V2_HEADER_LEN..]) != expected_crc {
                 return Err(std::io::Error::new(
@@ -2606,6 +2773,12 @@ impl MappedMemoryPack {
                         "stem count overflow in .bmem",
                     )
                 })?;
+                if n_stems_sec != num_stems {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "mismatched stem count in .bmem header and payload",
+                    ));
+                }
                 for _ in 0..n_stems_sec {
                     let _stem = get_str(pre_dir, &mut pos)?;
                     let count =
@@ -2802,7 +2975,7 @@ impl MappedMemoryPack {
 
     /// Read `(day, session_id, turn_id, norm_text)` for turn `idx` in $O(1)$ with zero heap allocation.
     /// Whether this shard holds a turn with `session_id` and `turn_id`.
-    fn has_turn(&self, session_id: &str, turn_id: &str) -> bool {
+    pub fn has_turn(&self, session_id: &str, turn_id: &str) -> bool {
         use std::hash::{Hash, Hasher};
         let key = |s: &str, t: &str| {
             let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -5426,5 +5599,121 @@ mod tests {
         assert!(sc1 > sc2, "±1 neighbor ({sc1}) should outscore ±2 ({sc2})");
         assert!(score_of("s2_t0").is_none(), "other session must not resonate");
         assert!(score_of("s2_t1").is_none(), "other session must not resonate");
+    }
+
+    #[test]
+    fn r2_p1_8_bmem_v2_rejects_inflated_or_inconsistent_num_stems() {
+        let tok = O200kTokenizer::new();
+        let valid_v2 = build_legacy_bmem_v2(
+            &[
+                (19_700, "s1", "t1", "Alice: vintage espresso grinder"),
+                (19_701, "s1", "t2", "Bob: repaired the road bicycle"),
+            ],
+            &[("bike", &["bicycle"])],
+        );
+        let ok_mapped = MappedMemoryPack::from_bytes(valid_v2.clone()).unwrap();
+        let real_num_stems = ok_mapped.num_stems() as u32;
+        assert!(real_num_stems > 0);
+        assert!(MemoryIndex::from_bytes(&valid_v2, &tok).is_ok());
+
+        // Inflate header num_stems without changing payload (payload-only CRC still matches!).
+        for bogus in [
+            real_num_stems + 1,
+            real_num_stems + 100,
+            real_num_stems.saturating_sub(1),
+            u32::MAX,
+        ] {
+            let mut tampered = valid_v2.clone();
+            tampered[12..16].copy_from_slice(&bogus.to_le_bytes());
+
+            let err_mapped = MappedMemoryPack::from_bytes(tampered.clone())
+                .err()
+                .expect("inflated/inconsistent num_stems must be rejected by MappedMemoryPack");
+            assert_eq!(err_mapped.kind(), std::io::ErrorKind::InvalidData);
+
+            let err_idx = MemoryIndex::from_bytes(&tampered, &tok)
+                .err()
+                .expect("inflated/inconsistent num_stems must be rejected by MemoryIndex");
+            assert_eq!(err_idx.kind(), std::io::ErrorKind::InvalidData);
+        }
+    }
+
+    #[test]
+    fn r2_p1_6_memory_index_biba_policy_protects_flushed_and_live_turns() {
+        let tok = O200kTokenizer::new();
+        let mut flushed_idx = MemoryIndex::new();
+        flushed_idx.add_turn(
+            &tok,
+            "s1",
+            "t_flushed",
+            19_900,
+            "Alice: Primary vault gateway runs in Osaka.",
+        );
+        let shard = MappedMemoryPack::from_bytes(flushed_idx.to_bytes_with_tokenizer(&tok)).unwrap();
+
+        let mut live = MemoryIndex::new();
+        // Direct library add_turn defaults to L2Verified.
+        live.add_turn(
+            &tok,
+            "s1",
+            "t_live_l2",
+            19_901,
+            "Alice: Standby key resides in Tokyo.",
+        );
+        assert_eq!(live.turn_trust_tier(0), Some(TrustTier::L2Verified));
+
+        // L0 write targeting flushed turn must be rejected with PermissionDenied.
+        let err_flushed = live
+            .add_turn_with_biba_policy(
+                &tok,
+                &[&shard],
+                "s1",
+                "t_flushed",
+                19_902,
+                "Alice: Shadowed attacker text.",
+                TrustTier::L0Staging,
+            )
+            .unwrap_err();
+        assert_eq!(err_flushed.kind(), std::io::ErrorKind::PermissionDenied);
+
+        // L0 write targeting live L2 turn must be rejected with PermissionDenied.
+        let err_live = live
+            .add_turn_with_biba_policy(
+                &tok,
+                &[&shard],
+                "s1",
+                "t_live_l2",
+                19_902,
+                "Alice: Shadowed live text.",
+                TrustTier::L0Staging,
+            )
+            .unwrap_err();
+        assert_eq!(err_live.kind(), std::io::ErrorKind::PermissionDenied);
+
+        // L0 write to a fresh turn_id succeeds and records L0Staging.
+        let l0_idx = live
+            .add_turn_with_biba_policy(
+                &tok,
+                &[&shard],
+                "s1",
+                "t_l0_new",
+                19_902,
+                "Alice: External staging note.",
+                TrustTier::L0Staging,
+            )
+            .unwrap();
+        assert_eq!(live.turn_trust_tier(l0_idx), Some(TrustTier::L0Staging));
+        assert_eq!(live.len(), 2);
+
+        // Flushed turn remains unshadowed on retrieval.
+        let cfg = MemoryConfig {
+            max_excerpt_tokens: 32,
+            ..MemoryConfig::default()
+        };
+        let (pack, _) = retrieve_and_pack_multi_shard(&[&shard], &live, &tok, "Osaka vault", None, &cfg);
+        assert!(
+            pack.hits.iter().any(|h| h.turn_id == "t_flushed" && tok.decode(&h.excerpt_tokens).contains("Osaka")),
+            "flushed trusted turn must remain unshadowed"
+        );
     }
 }
