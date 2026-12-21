@@ -426,6 +426,7 @@ impl MemoryIndex {
     /// Rejects writes targeting an existing `(session_id, turn_id)` in `shards` or `self`
     /// whose trust tier exceeds `effective_tier` (conservatively treating flushed `.bmem`
     /// turns without a recorded lower tier as [`TrustTier::L2Verified`]).
+    #[allow(clippy::too_many_arguments)]
     pub fn add_turn_with_biba_policy<T: Tokenizer>(
         &mut self,
         _tokenizer: &T,
@@ -3492,9 +3493,9 @@ pub fn merge_bmem_shards<T: Tokenizer>(
     // deduplication) whether or not a tokenizer is provided.
     if shards.iter().any(|s| s.version() < 3) {
         let mut combined = MemoryIndex::new();
-        for (s_idx, sh) in shards.iter().enumerate() {
-            for ti in 0..sh.num_turns() {
-                if !keep_masks[s_idx][ti] {
+        for (sh, keep_mask) in shards.iter().zip(&keep_masks) {
+            for (ti, &keep) in keep_mask.iter().enumerate() {
+                if !keep {
                     continue;
                 }
                 if let Some((day, sid, tid, txt)) = sh.turn_view(ti) {

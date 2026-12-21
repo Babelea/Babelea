@@ -1500,14 +1500,15 @@ fn ingest_raw_text_to_repo_impl(
             }
 
             if !linked && shares_strong_keyword_bridge(&keywords, &old.keywords, &old.body) {
-                if !enforce_biba || effective_tier >= old.trust_tier {
-                    if !old.related.contains(&new_id) && old.related.len() < MAX_RELATED {
-                        old.related.push(new_id.clone());
-                        write_neveremem_atomic(
-                            &old.path,
-                            &serialize_entry_preserving_disk_body(old),
-                        )?;
-                    }
+                if (!enforce_biba || effective_tier >= old.trust_tier)
+                    && !old.related.contains(&new_id)
+                    && old.related.len() < MAX_RELATED
+                {
+                    old.related.push(new_id.clone());
+                    write_neveremem_atomic(
+                        &old.path,
+                        &serialize_entry_preserving_disk_body(old),
+                    )?;
                 }
                 linked = true;
             }

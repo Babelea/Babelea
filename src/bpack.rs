@@ -6582,8 +6582,7 @@ mod u3_tests {
             f.sync_all()?;
             Ok(())
         })
-        .err()
-        .expect("appending during validation must fail");
+        .expect_err("appending during validation must fail");
         assert_eq!(err_append.kind(), io::ErrorKind::InvalidData);
 
         let drift_trunc = dir.join("drift_trunc.bin");
@@ -6593,8 +6592,7 @@ mod u3_tests {
             f.set_len(4)?;
             Ok(())
         })
-        .err()
-        .expect("truncating during validation must fail");
+        .expect_err("truncating during validation must fail");
         assert_eq!(err_trunc.kind(), io::ErrorKind::InvalidData);
 
         let _ = std::fs::remove_dir_all(&dir);

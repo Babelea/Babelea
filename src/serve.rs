@@ -4476,7 +4476,7 @@ mod tests {
             DispatchError::Internal(_)
         ));
         assert!(matches!(
-            classify_io_error(io::Error::new(io::ErrorKind::Other, "wal corruption")),
+            classify_io_error(io::Error::other("wal corruption")),
             DispatchError::Internal(_)
         ));
     }

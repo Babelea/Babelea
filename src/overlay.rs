@@ -2241,12 +2241,10 @@ impl OverlayEngine {
                             authorized_auto_targets.push(fid);
                         }
                     }
-                    Some(_) => {
-                        if !blocked_from_targets.contains(&fid) {
-                            blocked_from_targets.push(fid);
-                        }
+                    Some(_) if !blocked_from_targets.contains(&fid) => {
+                        blocked_from_targets.push(fid);
                     }
-                    None => {}
+                    _ => {}
                 }
             } else if !authorized_auto_targets.contains(&fid) {
                 authorized_auto_targets.push(fid);
