@@ -762,6 +762,23 @@ pub fn ingest_with_title<A: Atomizer, T: Tokenizer>(
     ingest_raw_facts(store, index, tokenizer, &raws, source_pack, recorded_at)
 }
 
+/// Outcome of Biba-guarded raw-fact ingestion into a [`Store`] / [`Index`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct GuardedIngestResult {
+    pub inserted_ids: Vec<FactId>,
+    pub blocked_protected_ids: Vec<FactId>,
+    pub superseded_ids: Vec<FactId>,
+    pub replaced_active_ids: Vec<FactId>,
+}
+
+/// Outcome of Biba-guarded preflight authorization for a single raw fact before
+/// committing any explicit or automatic tombstones / WAL writes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct GuardedPreflightResult {
+    pub accepted: bool,
+    pub blocked_protected_ids: Vec<FactId>,
+}
+
 /// Ingest already-atomized raw facts. The shared body of [`ingest`]
 /// and [`ingest_with_aliases`].
 pub fn ingest_raw_facts<T: Tokenizer>(
@@ -772,271 +789,447 @@ pub fn ingest_raw_facts<T: Tokenizer>(
     source_pack: &str,
     recorded_at: Day,
 ) -> Vec<FactId> {
-    let mut ids = Vec::new();
-    for raw in raws {
-        let statement = normalize_text(&raw.statement, recorded_at);
-        if statement.trim().is_empty() {
-            continue;
+    ingest_raw_facts_with_biba_guard(
+        store,
+        index,
+        tokenizer,
+        raws,
+        source_pack,
+        recorded_at,
+        true,
+        false,
+        |_, _| true,
+        |_| true,
+    )
+    .inserted_ids
+}
+
+fn build_fact_for_ingest<T: Tokenizer>(
+    tokenizer: &T,
+    raw: &RawFact,
+    source_pack: &str,
+    recorded_at: Day,
+) -> Option<Fact> {
+    let statement = normalize_text(&raw.statement, recorded_at);
+    if statement.trim().is_empty() {
+        return None;
+    }
+    let block = tokenizer.encode_fact(&statement);
+    let id = fact_id_for_source(&block, source_pack, raw.title.as_deref());
+    let with_spans = extract_entities_with_spans(&statement, tokenizer);
+    let entity_spans: Vec<(usize, usize)> = with_spans.iter().map(|(_, span)| *span).collect();
+    let mut entities: Vec<Entity> = with_spans.into_iter().map(|(e, _)| e).collect();
+    // Alias registration (SPEC §11.6): tokenize each alias text
+    // once, here at write time. The tokens join the fact's index
+    // surface below, and the token ids of the entity whose
+    // surface the alias names — so the gate's entity route
+    // (retrieve::gate_evidence) also recognises an alias-only
+    // hit as an entity hit. Matching is by exact entity surface,
+    // with one fallback (cycle 4): entity extraction splits
+    // names at function words ("Statue of Liberty" -> "Statue",
+    // "Liberty"), so a registration naming the whole name
+    // matched no entity and its alias sequence was lost to
+    // whole-alias gate evidence （自由の女神像は誰が作った？
+    // packed empty although its gold facts were the top
+    // seeds). When no exact match exists, the alias attaches
+    // to the longest extracted entity whose surface is a
+    // word-boundary prefix of the registered surface — the
+    // registration itself asserts that entity is in the fact,
+    // extraction granularity notwithstanding. An alias matching
+    // neither still contributes its tokens to the index
+    // surface.
+    let mut alias_tokens: Vec<TokenId> = Vec::new();
+    let mut predicate_token_seqs: Vec<Vec<TokenId>> = Vec::new();
+    let mut predicate_ids: Vec<String> = Vec::new();
+    for (surface, alias_text) in &raw.aliases {
+        let toks = tokenizer.encode_text(alias_text);
+        // A registration keyed by property id (P<digits>, the
+        // §11.7 sidecar convention) names the fact's relation,
+        // not an entity: keep its token sequence as predicate
+        // evidence for the gate, in addition to joining the
+        // index surface below like every alias. The id itself
+        // is kept too (cycle 4): interrogative-to-property
+        // matching keys on the id, and a one-character label
+        // （国 for P17) still registers its id although its
+        // token sequence is a fragment and is not kept.
+        if is_property_id(surface) {
+            if !predicate_ids.contains(surface) {
+                predicate_ids.push(surface.clone());
+            }
+            if alias_text.chars().count() >= 2
+                && !toks.is_empty()
+                && !predicate_token_seqs.contains(&toks)
+            {
+                predicate_token_seqs.push(toks.clone());
+            }
         }
-        let block = tokenizer.encode_fact(&statement);
-        let id = fact_id_for_source(&block, source_pack, raw.title.as_deref());
-        let with_spans = extract_entities_with_spans(&statement, tokenizer);
-        let entity_spans: Vec<(usize, usize)> =
-            with_spans.iter().map(|(_, span)| *span).collect();
-        let mut entities: Vec<Entity> = with_spans.into_iter().map(|(e, _)| e).collect();
-        // Alias registration (SPEC §11.6): tokenize each alias text
-        // once, here at write time. The tokens join the fact's index
-        // surface below, and the token ids of the entity whose
-        // surface the alias names — so the gate's entity route
-        // (retrieve::gate_evidence) also recognises an alias-only
-        // hit as an entity hit. Matching is by exact entity surface,
-        // with one fallback (cycle 4): entity extraction splits
-        // names at function words ("Statue of Liberty" -> "Statue",
-        // "Liberty"), so a registration naming the whole name
-        // matched no entity and its alias sequence was lost to
-        // whole-alias gate evidence （自由の女神像は誰が作った？
-        // packed empty although its gold facts were the top
-        // seeds). When no exact match exists, the alias attaches
-        // to the longest extracted entity whose surface is a
-        // word-boundary prefix of the registered surface — the
-        // registration itself asserts that entity is in the fact,
-        // extraction granularity notwithstanding. An alias matching
-        // neither still contributes its tokens to the index
-        // surface.
-        let mut alias_tokens: Vec<TokenId> = Vec::new();
-        let mut predicate_token_seqs: Vec<Vec<TokenId>> = Vec::new();
-        let mut predicate_ids: Vec<String> = Vec::new();
-        for (surface, alias_text) in &raw.aliases {
-            let toks = tokenizer.encode_text(alias_text);
-            // A registration keyed by property id (P<digits>, the
-            // §11.7 sidecar convention) names the fact's relation,
-            // not an entity: keep its token sequence as predicate
-            // evidence for the gate, in addition to joining the
-            // index surface below like every alias. The id itself
-            // is kept too (cycle 4): interrogative-to-property
-            // matching keys on the id, and a one-character label
-            // （国 for P17) still registers its id although its
-            // token sequence is a fragment and is not kept.
-            if is_property_id(surface) {
-                if !predicate_ids.contains(surface) {
-                    predicate_ids.push(surface.clone());
-                }
-                if alias_text.chars().count() >= 2
-                    && !toks.is_empty()
-                    && !predicate_token_seqs.contains(&toks)
-                {
-                    predicate_token_seqs.push(toks.clone());
-                }
-            }
-            let attach = entities
-                .iter()
-                .position(|e| &e.surface == surface)
-                .or_else(|| {
-                    entities
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, e)| {
-                            surface.len() > e.surface.len()
-                                && surface.starts_with(e.surface.as_str())
-                                && surface[e.surface.len()..].starts_with([' ', '\''])
-                        })
-                        .max_by_key(|(_, e)| e.surface.len())
-                        .map(|(i, _)| i)
-                });
-            if let Some(e) = attach.and_then(|i| entities.get_mut(i)) {
-                for &t in &toks {
-                    if !e.token_ids.contains(&t) {
-                        e.token_ids.push(t);
-                    }
-                }
-                if !toks.is_empty() && !e.alias_token_seqs.contains(&toks) {
-                    e.alias_token_seqs.push(toks.clone());
-                }
-            }
+        let attach = entities
+            .iter()
+            .position(|e| &e.surface == surface)
+            .or_else(|| {
+                entities
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| {
+                        surface.len() > e.surface.len()
+                            && surface.starts_with(e.surface.as_str())
+                            && surface[e.surface.len()..].starts_with([' ', '\''])
+                    })
+                    .max_by_key(|(_, e)| e.surface.len())
+                    .map(|(i, _)| i)
+            });
+        if let Some(e) = attach.and_then(|i| entities.get_mut(i)) {
             for &t in &toks {
-                if !alias_tokens.contains(&t) {
-                    alias_tokens.push(t);
+                if !e.token_ids.contains(&t) {
+                    e.token_ids.push(t);
+                }
+            }
+            if !toks.is_empty() && !e.alias_token_seqs.contains(&toks) {
+                e.alias_token_seqs.push(toks.clone());
+            }
+        }
+        for &t in &toks {
+            if !alias_tokens.contains(&t) {
+                alias_tokens.push(t);
+            }
+        }
+    }
+    let date_matches = find_dates(&statement, recorded_at);
+    // Validity: an explicit clause stated by the source wins
+    // over the statement-date rule. Its span joins the spans the
+    // predicate signature abstracts away, so two values of one
+    // assertion that differ only in their stated period still
+    // share a signature.
+    let clause = parse_validity_clause(&statement);
+    let (valid_from, valid_to, validity_explicit) = match &clause {
+        Some(c) => (c.valid_from, c.valid_to, true),
+        None => (date_matches.first().map(|m| m.day), None, false),
+    };
+    let mut date_spans: Vec<(usize, usize)> =
+        date_matches.iter().map(|m| (m.start, m.end)).collect();
+    if let Some(c) = &clause {
+        date_spans.push(c.span);
+    }
+    let subject = subject_key(&statement, &entities);
+    let predicate = predicate_signature(&statement, &entity_spans, &date_spans);
+    let kind = FactKind::Assertion;
+    // Typed relation edge (SPEC §9.2), parsed before
+    // supersession because the supersession rule treats
+    // relation-typed facts specially (below).
+    let relation = parse_relation(&statement, clause.as_ref(), &predicate_ids);
+
+    // Index surface: the block's own tokens plus the alias
+    // tokens registered above. The block itself is untouched —
+    // aliases cost no budget and never appear in a pack.
+    let mut surface_tokens = block.tokens.clone();
+    for &t in &alias_tokens {
+        if !surface_tokens.contains(&t) {
+            surface_tokens.push(t);
+        }
+    }
+    let mut folded_tokens: Vec<TokenId> = Vec::new();
+    if crate::retrieve::surface_fold_enabled() {
+        // Case-folded word forms of the statement and alias
+        // texts (cycle 16; see retrieve::folded_word_tokens).
+        // Entity words are excluded from statement folding:
+        // entity evidence already has its own calibrated
+        // route (anchor weighting with parity), and folding
+        // entity names additionally gives every mentioning
+        // fact a plain-score match that compresses the gold
+        // band against its template band (measured cycle 16:
+        // production related precision 0.987 with entity
+        // folding, 0.991 without, HotpotQA both-covered
+        // 31 -> 33/100). Alias texts fold whole: a registered
+        // alias is an index surface, not statement evidence.
+        let exclude: std::collections::HashSet<String> = entities
+            .iter()
+            .flat_map(|e| {
+                e.surface
+                    .split(|c: char| !c.is_alphanumeric())
+                    .filter(|w| !w.is_empty())
+                    .map(|w| w.to_lowercase())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let mut folded =
+            crate::retrieve::folded_word_tokens_excluding(tokenizer, &statement, &exclude);
+        for (_, alias_text) in &raw.aliases {
+            for t in crate::retrieve::folded_word_tokens(tokenizer, alias_text) {
+                if !folded.contains(&t) {
+                    folded.push(t);
                 }
             }
         }
-        let date_matches = find_dates(&statement, recorded_at);
-        // Validity: an explicit clause stated by the source wins
-        // over the statement-date rule. Its span joins the spans the
-        // predicate signature abstracts away, so two values of one
-        // assertion that differ only in their stated period still
-        // share a signature.
-        let clause = parse_validity_clause(&statement);
-        let (valid_from, valid_to, validity_explicit) = match &clause {
-            Some(c) => (c.valid_from, c.valid_to, true),
-            None => (date_matches.first().map(|m| m.day), None, false),
-        };
-        let mut date_spans: Vec<(usize, usize)> =
-            date_matches.iter().map(|m| (m.start, m.end)).collect();
-        if let Some(c) = &clause {
-            date_spans.push(c.span);
-        }
-        let subject = subject_key(&statement, &entities);
-        let predicate = predicate_signature(&statement, &entity_spans, &date_spans);
-        let kind = FactKind::Assertion;
-        // Typed relation edge (SPEC §9.2), parsed before
-        // supersession because the supersession rule treats
-        // relation-typed facts specially (below).
-        let relation = parse_relation(&statement, clause.as_ref(), &predicate_ids);
-
-        // Auto-supersession candidates among facts already stored:
-        // same subject, same predicate signature, same kind, and not
-        // newer than the incoming fact. Exceptions, when both
-        // facts carry a source-stated validity interval: disjoint
-        // intervals never supersede each other — both are true, at
-        // different times (a historical capital and the current
-        // one) — and a bounded interval contained in the old fact's
-        // span is an exception within it, not a successor to it
-        // (a wartime capital does not supersede the open-ended
-        // capital fact whose span contains it). Packing, not
-        // supersession, decides which of them leads for a given
-        // reference day.
-        // Candidates come from the store's supersession index
-        // (active facts bucketed by subject + predicate signature
-        // + kind), not from a scan of every active fact: the bucket
-        // is exactly the set of facts the filter below could ever
-        // accept, and the filter itself is unchanged.
-
-
-        // Index surface: the block's own tokens plus the alias
-        // tokens registered above. The block itself is untouched —
-        // aliases cost no budget and never appear in a pack.
-        let mut surface_tokens = block.tokens.clone();
-        for &t in &alias_tokens {
+        for t in folded {
             if !surface_tokens.contains(&t) {
                 surface_tokens.push(t);
+                folded_tokens.push(t);
             }
         }
-        let mut folded_tokens: Vec<TokenId> = Vec::new();
-        if crate::retrieve::surface_fold_enabled() {
-            // Case-folded word forms of the statement and alias
-            // texts (cycle 16; see retrieve::folded_word_tokens).
-            // Entity words are excluded from statement folding:
-            // entity evidence already has its own calibrated
-            // route (anchor weighting with parity), and folding
-            // entity names additionally gives every mentioning
-            // fact a plain-score match that compresses the gold
-            // band against its template band (measured cycle 16:
-            // production related precision 0.987 with entity
-            // folding, 0.991 without, HotpotQA both-covered
-            // 31 -> 33/100). Alias texts fold whole: a registered
-            // alias is an index surface, not statement evidence.
-            let exclude: std::collections::HashSet<String> = entities
+    }
+
+    // Word-channel identity (cycle 17): statement, title,
+    // and alias texts.
+    let mut fact_word_hashes = crate::fact::word_hashes(&statement);
+    if let Some(title) = &raw.title {
+        for h in crate::fact::word_hashes(title) {
+            if !fact_word_hashes.contains(&h) {
+                fact_word_hashes.push(h);
+            }
+        }
+    }
+    for (_, alias_text) in &raw.aliases {
+        for h in crate::fact::word_hashes(alias_text) {
+            if !fact_word_hashes.contains(&h) {
+                fact_word_hashes.push(h);
+            }
+        }
+    }
+    Some(Fact {
+        id,
+        surface_tokens,
+        folded_tokens,
+        word_hashes: fact_word_hashes,
+        block,
+        entities,
+        kind,
+        valid_from,
+        valid_to,
+        validity_explicit,
+        recorded_at,
+        supersedes: None,
+        superseded_by: None,
+        subject,
+        predicate,
+        predicate_token_seqs,
+        predicate_ids,
+        source: SourceRef {
+            pack: source_pack.to_string(),
+            span: raw.source_span,
+            title: raw.title.clone(),
+        },
+        relation,
+        derived_from: Vec::new(),
+        derivation_depth: 0,
+    })
+}
+
+fn evaluate_guarded_supersession<F, G>(
+    store: &Store,
+    fact: &Fact,
+    ignored_ids: &[FactId],
+    allow_implicit_supersede: bool,
+    can_mutate_existing: &mut F,
+    can_existing_supersede_incoming: &mut G,
+) -> (Option<FactId>, Vec<FactId>, Vec<FactId>)
+where
+    F: FnMut(FactId, bool) -> bool,
+    G: FnMut(FactId) -> bool,
+{
+    let mut old_ids: Vec<FactId> = Vec::new();
+    let mut blocked_for_this: Vec<FactId> = Vec::new();
+    let mut superseder_id: Option<FactId> = None;
+    if let (Some(subj), Some(_)) = (fact.subject.as_deref(), fact.valid_from) {
+        let candidates =
+            store.supersession_candidates(subj, fact.predicate.as_deref(), fact.kind);
+        superseder_id = candidates
+            .iter()
+            .filter(|cid| !ignored_ids.contains(cid))
+            .filter_map(|&cid| store.get(cid))
+            .filter(|f| {
+                should_supersede_fact(f, fact, false) && can_existing_supersede_incoming(f.id)
+            })
+            .min_by_key(|f| (f.valid_from, f.id))
+            .map(|f| f.id);
+        if let Some(sup_id) = superseder_id {
+            if !can_mutate_existing(sup_id, true) {
+                blocked_for_this.push(sup_id);
+            }
+        } else {
+            let mut matched: Vec<FactId> = candidates
                 .iter()
-                .flat_map(|e| {
-                    e.surface
-                        .split(|c: char| !c.is_alphanumeric())
-                        .filter(|w| !w.is_empty())
-                        .map(|w| w.to_lowercase())
-                        .collect::<Vec<_>>()
-                })
+                .filter(|cid| !ignored_ids.contains(cid))
+                .filter_map(|&cid| store.get(cid))
+                .filter(|f| should_supersede_fact(fact, f, true))
+                .map(|f| f.id)
                 .collect();
-            let mut folded = crate::retrieve::folded_word_tokens_excluding(
-                tokenizer,
-                &statement,
-                &exclude,
-            );
-            for (_, alias_text) in &raw.aliases {
-                for t in crate::retrieve::folded_word_tokens(tokenizer, alias_text) {
-                    if !folded.contains(&t) {
-                        folded.push(t);
-                    }
+            matched.sort_unstable();
+            for cid in matched {
+                if !can_mutate_existing(cid, true) {
+                    blocked_for_this.push(cid);
+                } else if allow_implicit_supersede {
+                    old_ids.push(cid);
                 }
             }
-            for t in folded {
-                if !surface_tokens.contains(&t) {
-                    surface_tokens.push(t);
-                    folded_tokens.push(t);
-                }
+        }
+    }
+    (superseder_id, old_ids, blocked_for_this)
+}
+
+/// Preflight Biba authorization for a single raw fact BEFORE executing any
+/// explicit or automatic tombstones or WAL appends.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn preflight_raw_fact_with_biba_guard<T: Tokenizer, F, G>(
+    store: &Store,
+    tokenizer: &T,
+    raw: &RawFact,
+    source_pack: &str,
+    recorded_at: Day,
+    allow_implicit_supersede: bool,
+    quarantine_on_protected_conflict: bool,
+    ignored_ids: &[FactId],
+    mut can_mutate_existing: F,
+    mut can_existing_supersede_incoming: G,
+) -> GuardedPreflightResult
+where
+    F: FnMut(FactId, bool) -> bool,
+    G: FnMut(FactId) -> bool,
+{
+    let Some(fact) = build_fact_for_ingest(tokenizer, raw, source_pack, recorded_at) else {
+        return GuardedPreflightResult {
+            accepted: false,
+            blocked_protected_ids: Vec::new(),
+        };
+    };
+    let existing_active_same_id = store
+        .get(fact.id)
+        .is_some_and(|e| e.superseded_by.is_none());
+    if !ignored_ids.contains(&fact.id) && !can_mutate_existing(fact.id, existing_active_same_id) {
+        return GuardedPreflightResult {
+            accepted: false,
+            blocked_protected_ids: vec![fact.id],
+        };
+    }
+    let (_, _, blocked_for_this) = evaluate_guarded_supersession(
+        store,
+        &fact,
+        ignored_ids,
+        allow_implicit_supersede,
+        &mut can_mutate_existing,
+        &mut can_existing_supersede_incoming,
+    );
+    if !blocked_for_this.is_empty() && quarantine_on_protected_conflict {
+        return GuardedPreflightResult {
+            accepted: false,
+            blocked_protected_ids: blocked_for_this,
+        };
+    }
+    GuardedPreflightResult {
+        accepted: true,
+        blocked_protected_ids: blocked_for_this,
+    }
+}
+
+/// Ingest already-atomized raw facts while enforcing Biba non-overwrite and
+/// supersession guards:
+/// - Never replaces an existing active fact whose `FactId` collides when
+///   `!can_mutate_existing(id, existing_active_in_store)`.
+/// - Never implicitly supersedes an existing active candidate `cid` when
+///   `!can_mutate_existing(cid, true)` or `!allow_implicit_supersede`.
+/// - Never lets an existing newer fact supersede an incoming fact when
+///   `!can_existing_supersede_incoming(cid)`.
+/// - In guarded reverse-order date ingestion, never mutates an existing
+///   protected fact's `supersedes` lineage (marks only the incoming fact's
+///   `superseded_by` when `!can_mutate_existing(sup_id, true)` or
+///   `!allow_implicit_supersede`).
+/// - When `quarantine_on_protected_conflict` is `true`, skips inserting a raw
+///   fact that would replace or supersede any protected existing fact.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ingest_raw_facts_with_biba_guard<T: Tokenizer, F, G>(
+    store: &mut Store,
+    index: &mut Index,
+    tokenizer: &T,
+    raws: &[RawFact],
+    source_pack: &str,
+    recorded_at: Day,
+    allow_implicit_supersede: bool,
+    quarantine_on_protected_conflict: bool,
+    mut can_mutate_existing: F,
+    mut can_existing_supersede_incoming: G,
+) -> GuardedIngestResult
+where
+    F: FnMut(FactId, bool) -> bool,
+    G: FnMut(FactId) -> bool,
+{
+    let mut ids = Vec::new();
+    let mut blocked_protected_ids = Vec::new();
+    let mut superseded_ids = Vec::new();
+    let mut replaced_active_ids = Vec::new();
+    for raw in raws {
+        let Some(mut fact) = build_fact_for_ingest(tokenizer, raw, source_pack, recorded_at) else {
+            continue;
+        };
+        let id = fact.id;
+        // Guard duplicate-ID replacement: never replace or downgrade an existing
+        // active delta fact (or shadow an existing protected shard fact with the
+        // same FactId) when Biba policy forbids mutating it.
+        let existing_same_id = store.get(id).cloned();
+        let existing_active_same_id = existing_same_id
+            .as_ref()
+            .is_some_and(|e| e.superseded_by.is_none());
+        if !can_mutate_existing(id, existing_active_same_id) {
+            if !blocked_protected_ids.contains(&id) {
+                blocked_protected_ids.push(id);
             }
+            continue;
         }
 
-        // Word-channel identity (cycle 17): statement, title,
-        // and alias texts.
-        let mut fact_word_hashes = crate::fact::word_hashes(&statement);
-        if let Some(title) = &raw.title {
-            for h in crate::fact::word_hashes(title) {
-                if !fact_word_hashes.contains(&h) {
-                    fact_word_hashes.push(h);
-                }
-            }
-        }
-        for (_, alias_text) in &raw.aliases {
-            for h in crate::fact::word_hashes(alias_text) {
-                if !fact_word_hashes.contains(&h) {
-                    fact_word_hashes.push(h);
-                }
-            }
-        }
-        let fact = Fact {
-            id,
-            surface_tokens,
-            folded_tokens,
-            word_hashes: fact_word_hashes,
-            block,
-            entities,
-            kind,
-            valid_from,
-            valid_to,
-            validity_explicit,
-            recorded_at,
-            supersedes: None,
-            superseded_by: None,
-            subject,
-            predicate,
-            predicate_token_seqs,
-            predicate_ids,
-            source: SourceRef {
-                pack: source_pack.to_string(),
-                span: raw.source_span,
-                title: raw.title.clone(),
-            },
-            relation,
-            derived_from: Vec::new(),
-            derivation_depth: 0,
-        };
         // Index registration is per distinct fact: a statement that
         // collapses onto an already-stored fact id (exact duplicate,
         // or the same fact arriving in a later patch) replaces the
         // old index entry cleanly so metadata updates (title/aliases/
         // word hashes) stay in sync with the store without double counting.
-        let mut old_ids: Vec<FactId> = Vec::new();
-        let mut superseder_id: Option<FactId> = None;
-        if let (Some(subj), Some(_)) = (fact.subject.as_deref(), fact.valid_from) {
-            let candidates =
-                store.supersession_candidates(subj, fact.predicate.as_deref(), fact.kind);
-            superseder_id = candidates
-                .iter()
-                .filter_map(|&cid| store.get(cid))
-                .filter(|f| should_supersede_fact(f, &fact, false))
-                .min_by_key(|f| (f.valid_from, f.id))
-                .map(|f| f.id);
-            if superseder_id.is_none() {
-                old_ids = candidates
-                    .iter()
-                    .filter_map(|&cid| store.get(cid))
-                    .filter(|f| should_supersede_fact(&fact, f, true))
-                    .map(|f| f.id)
-                    .collect();
-                old_ids.sort_unstable();
+        let (superseder_id, old_ids, blocked_for_this) = evaluate_guarded_supersession(
+            store,
+            &fact,
+            &[],
+            allow_implicit_supersede,
+            &mut can_mutate_existing,
+            &mut can_existing_supersede_incoming,
+        );
+        if !blocked_for_this.is_empty() {
+            for &cid in &blocked_for_this {
+                if !blocked_protected_ids.contains(&cid) {
+                    blocked_protected_ids.push(cid);
+                }
+            }
+            if quarantine_on_protected_conflict {
+                continue;
             }
         }
-        if let Some(existing) = store.get(id).cloned() {
+        if let Some(existing) = existing_same_id {
             index.remove(&existing);
+            if existing_active_same_id {
+                replaced_active_ids.push(id);
+            }
         }
-        index.add(&fact);
-        store.insert(fact);
         if let Some(sup_id) = superseder_id {
-            // Reverse-order date ingestion: an already-stored newer fact
-            // supersedes the incoming older fact immediately.
-            store.apply_supersession(sup_id, id);
+            if allow_implicit_supersede && can_mutate_existing(sup_id, true) {
+                index.add(&fact);
+                store.insert(fact);
+                // Reverse-order date ingestion: an already-stored newer fact
+                // supersedes the incoming older fact immediately.
+                store.apply_supersession(sup_id, id);
+            } else {
+                // Guarded reverse-order ingestion: never mutate the existing
+                // protected fact's `supersedes` lineage; mark only the incoming
+                // fact as superseded.
+                let sup_valid_from = store.get(sup_id).and_then(|f| f.valid_from);
+                fact.superseded_by = Some(sup_id);
+                if fact.valid_to.is_none() {
+                    fact.valid_to = sup_valid_from;
+                }
+                index.add(&fact);
+                store.insert(fact);
+            }
         } else {
+            index.add(&fact);
+            store.insert(fact);
             for old_id in &old_ids {
                 store.apply_supersession(id, *old_id);
+                if !superseded_ids.contains(old_id) {
+                    superseded_ids.push(*old_id);
+                }
             }
             // Write-time derivation (SPEC §9.3): conclusions through a
             // premise this fact just superseded are retracted, then
@@ -1051,7 +1244,12 @@ pub fn ingest_raw_facts<T: Tokenizer>(
         }
         ids.push(id);
     }
-    ids
+    GuardedIngestResult {
+        inserted_ids: ids,
+        blocked_protected_ids,
+        superseded_ids,
+        replaced_active_ids,
+    }
 }
 
 #[cfg(test)]
@@ -2050,6 +2248,155 @@ mod tests {
             "disjoint explicit closed interval must not be superseded by implicit newer fact"
         );
         assert_eq!(store.get(curr).unwrap().superseded_by, None);
+    }
+
+    #[test]
+    fn p1_3_guarded_reverse_order_date_ingestion_never_mutates_higher_trust_lineage() {
+        let mut store = Store::new();
+        let mut index = Index::new();
+        let tok = NaiveTokenizer;
+        let base = days_from_civil(2026, 12, 9);
+
+        // 1. Existing L3 lineage: older_l3 (2024-01-01) superseded by newer_l3 (2025-06-01).
+        let oldest_l3 = ingest_raw_facts(
+            &mut store,
+            &mut index,
+            &tok,
+            &[RawFact {
+                statement: "Alice Smith works in Sapporo since 2024-01-01.".into(),
+                source_span: (0, 0),
+                aliases: vec![],
+                title: None,
+            }],
+            "l3-pack",
+            base,
+        )[0];
+        let newer_l3 = ingest_raw_facts(
+            &mut store,
+            &mut index,
+            &tok,
+            &[RawFact {
+                statement: "Alice Smith works in Tokyo since 2025-06-01.".into(),
+                source_span: (0, 0),
+                aliases: vec![],
+                title: None,
+            }],
+            "l3-pack",
+            base,
+        )[0];
+        assert_eq!(store.get(newer_l3).unwrap().supersedes, Some(oldest_l3));
+        assert_eq!(store.get(oldest_l3).unwrap().superseded_by, Some(newer_l3));
+
+        // 2. Guarded reverse-order ingestion of an older lower-trust L1 claim
+        //    (even with allow_implicit_supersede=true or false) must NOT overwrite
+        //    `newer_l3.supersedes`, while marking `older_l1.superseded_by = Some(newer_l3)`.
+        for (allow_implicit, stmt, pack) in [
+            (
+                false,
+                "Alice Smith works in Kyoto since 2024-06-01.",
+                "l1-pack-a",
+            ),
+            (
+                true,
+                "Alice Smith works in Osaka since 2024-09-01.",
+                "l1-pack-b",
+            ),
+        ] {
+            let res = ingest_raw_facts_with_biba_guard(
+                &mut store,
+                &mut index,
+                &tok,
+                &[RawFact {
+                    statement: stmt.into(),
+                    source_span: (0, 0),
+                    aliases: vec![],
+                    title: None,
+                }],
+                pack,
+                base,
+                allow_implicit,
+                false,
+                |fid, _| fid != newer_l3,
+                |_| true,
+            );
+            assert_eq!(res.inserted_ids.len(), 1);
+            let older_l1 = res.inserted_ids[0];
+            assert_eq!(
+                store.get(newer_l3).unwrap().supersedes,
+                Some(oldest_l3),
+                "allow_implicit={allow_implicit}: protected L3 fact's supersedes lineage must remain untouched"
+            );
+            assert_eq!(store.get(newer_l3).unwrap().superseded_by, None);
+            assert_eq!(
+                store.get(older_l1).unwrap().superseded_by,
+                Some(newer_l3),
+                "allow_implicit={allow_implicit}: older incoming L1 fact must be marked superseded_by newer L3 fact"
+            );
+            assert_eq!(
+                store.get(older_l1).unwrap().valid_to,
+                Some(days_from_civil(2025, 6, 1))
+            );
+        }
+
+        // 3. Guarded reverse-order ingestion when existing fact has `supersedes == None`
+        //    must keep `supersedes == None` when `allow_implicit_supersede == false` or protected.
+        let fresh_l3 = ingest_raw_facts(
+            &mut store,
+            &mut index,
+            &tok,
+            &[RawFact {
+                statement: "Bob Jones lives in Kyoto since 2025-06-01.".into(),
+                source_span: (0, 0),
+                aliases: vec![],
+                title: None,
+            }],
+            "l3-pack",
+            base,
+        )[0];
+        assert_eq!(store.get(fresh_l3).unwrap().supersedes, None);
+
+        let bob_res = ingest_raw_facts_with_biba_guard(
+            &mut store,
+            &mut index,
+            &tok,
+            &[RawFact {
+                statement: "Bob Jones lives in Osaka since 2024-01-01.".into(),
+                source_span: (0, 0),
+                aliases: vec![],
+                title: None,
+            }],
+            "l1-pack",
+            base,
+            false,
+            false,
+            |fid, _| fid != fresh_l3,
+            |_| true,
+        );
+        let bob_l1 = bob_res.inserted_ids[0];
+        assert_eq!(store.get(fresh_l3).unwrap().supersedes, None);
+        assert_eq!(store.get(bob_l1).unwrap().superseded_by, Some(fresh_l3));
+
+        // 4. Direct unguarded library ingest still links both directions as before.
+        let direct_newer = ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "Carol Lee works in Tokyo since 2025-06-01.",
+            "direct",
+            base,
+        )[0];
+        let direct_older = ingest(
+            &mut store,
+            &mut index,
+            &SentenceAtomizer,
+            &tok,
+            "Carol Lee works in Kyoto since 2024-01-01.",
+            "direct",
+            base,
+        )[0];
+        assert_eq!(store.get(direct_newer).unwrap().supersedes, Some(direct_older));
+        assert_eq!(store.get(direct_older).unwrap().superseded_by, Some(direct_newer));
     }
 }
 

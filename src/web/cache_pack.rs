@@ -4,12 +4,14 @@
 use crate::bpack::{write_bpack_with_source, Bpack, BsrcStore, BuildOptions};
 use crate::fact::FactId;
 use crate::index::Index;
-use crate::ingest::biba_manifest::TrustTier;
+use crate::ingest::biba_manifest::{BmanifestV3, BmanifestV3Entry, TrustTier};
 use crate::ingest::{ingest_raw_facts, RawFact};
+use crate::overlay::manifest_path_for;
 use crate::serve::bproof::{
     compute_bsrc_merkle_root, hash256, hex_decode_32, hex_encode_32, verify_bproof_offline,
     BproofCertificate, BproofError, BproofIssueParams, BproofSpanInput, BproofVerifyContext,
-    BproofVerifyReport, BsrcMerkleTree, TRUST_TIER_L0_UNTRUSTED, TRUST_TIER_L1_CORROBORATED,
+    BproofVerifyReport, BsrcMerkleTree, TRUST_TIER_COLD_ARCHIVE, TRUST_TIER_L0_UNTRUSTED,
+    TRUST_TIER_L1_CORROBORATED, TRUST_TIER_L2_VERIFIED, TRUST_TIER_L3_SOVEREIGN,
 };
 use crate::serve::{parse_json, JsonVal};
 use crate::store::Store;
@@ -257,9 +259,11 @@ pub fn cache_key_for_context(
     let q = &config.quarantine;
     let sg = &q.surprise_gate;
     let cr = &q.corroboration;
+    let effective_max_tier = q.max_trust_tier.min(TrustTier::L1Corroborated);
     let canonical = format!(
-        "{req_part}|ns={namespace}|tok={tokenizer_id}|day={}|rel={:016x}|blk={}|sg={:016x},{:016x},{:016x},{:016x},{:016x},{:016x},{:016x},{:016x}|cr={},{}",
+        "{req_part}|ns={namespace}|tok={tokenizer_id}|day={}|maxt={}|rel={:016x}|blk={}|sg={:016x},{:016x},{:016x},{:016x},{:016x},{:016x},{:016x},{:016x}|cr={},{}",
         config.as_of_day,
+        effective_max_tier.as_u8(),
         q.default_source_reliability.to_bits(),
         q.block_directive_promotion as u8,
         sg.dedup_threshold.to_bits(),
@@ -355,7 +359,7 @@ pub fn verify_packed_bproof(
         expected_merkle_root: Some(expected_root),
         expected_commitment_digest: None,
         expected_fact_spans: &expected_spans,
-        required_min_trust_tier: TRUST_TIER_L0_UNTRUSTED,
+        required_min_trust_tier: TRUST_TIER_COLD_ARCHIVE,
         full_source_audit: true,
         ..BproofVerifyContext::default()
     };
@@ -374,6 +378,16 @@ pub fn verify_packed_bproof(
 }
 
 fn spans_match_certificate(spans: &[PackedWebSpan], cert: &BproofCertificate) -> bool {
+    let Some(expected_min_tier) = spans
+        .iter()
+        .map(|sp| trust_tier_to_bproof_u8(sp.trust_tier))
+        .min()
+    else {
+        return false;
+    };
+    if cert.header.min_trust_tier != expected_min_tier {
+        return false;
+    }
     let packed = spans.iter().map(|sp| {
         (
             sp.fact_id,
@@ -401,8 +415,11 @@ fn packed_text_matches_spans(text: &str, spans: &[PackedWebSpan]) -> bool {
 
 fn packed_line(tier: TrustTier, statement: &str, url: &str) -> String {
     let tier_label = match tier {
+        TrustTier::ColdArchive => "ColdArchive",
+        TrustTier::L0Staging => "L0",
         TrustTier::L1Corroborated => "L1",
-        _ => "L0",
+        TrustTier::L2Verified => "L2",
+        TrustTier::L3Axiom => "L3",
     };
     format!("[{tier_label}] {statement} (source: {url})")
 }
@@ -536,6 +553,11 @@ impl WebCachePacker {
         F: FnOnce() -> Result<RustXngSearchResponse, RustXngError>,
     {
         ensure_private_cache_dir(&self.config.cache_dir)?;
+        let effective_max_tier = self
+            .config
+            .quarantine
+            .max_trust_tier
+            .min(TrustTier::L1Corroborated);
         let key = cache_key_for_context(req, provider_namespace, tokenizer.id(), &self.config);
         let pointer_path = self.config.cache_dir.join(format!("{key}.current"));
 
@@ -543,6 +565,7 @@ impl WebCachePacker {
         if !force_refresh && self.config.ttl_secs > 0 {
             if let Some(gen_id) = read_generation_pointer(&pointer_path)? {
                 let bpack_path = self.config.cache_dir.join(format!("{key}.{gen_id}.bpack"));
+                let manifest_path = manifest_path_for(&bpack_path);
                 let bsrc_path = self.config.cache_dir.join(format!("{key}.{gen_id}.bsrc"));
                 let meta_path = self
                     .config
@@ -550,16 +573,29 @@ impl WebCachePacker {
                     .join(format!("{key}.{gen_id}.meta.json"));
 
                 if bpack_path.exists()
+                    && manifest_path.exists()
                     && bsrc_path.exists()
                     && meta_path.exists()
                     && reject_symlink(&bpack_path).is_ok()
+                    && reject_symlink(&manifest_path).is_ok()
                     && reject_symlink(&bsrc_path).is_ok()
                     && reject_symlink(&meta_path).is_ok()
                 {
-                    if let Ok(meta) = load_cache_meta(&meta_path) {
+                    if let (Ok(meta), Ok(manifest)) = (
+                        load_cache_meta(&meta_path),
+                        BmanifestV3::load_from_path(&manifest_path),
+                    ) {
                         let age = now_epoch_secs.saturating_sub(meta.created_epoch_secs);
                         let effective_ttl = self.config.ttl_secs.min(meta.ttl_secs);
-                        if age < effective_ttl {
+                        let ceiling_ok = meta.claims.iter().all(|c| c.tier <= effective_max_tier)
+                            && (effective_max_tier >= TrustTier::L1Corroborated
+                                || meta.promoted_l1_count == 0)
+                            && !manifest.entries.is_empty()
+                            && manifest
+                                .entries
+                                .iter()
+                                .all(|e| e.trust_tier <= effective_max_tier);
+                        if age < effective_ttl && ceiling_ok {
                             if let (Ok(bpack), Ok(bsrc)) =
                                 (Bpack::open(&bpack_path), BsrcStore::open(&bsrc_path))
                             {
@@ -586,7 +622,9 @@ impl WebCachePacker {
 
         // 2. Cache miss or TTL expired: fetch from provider and run Phase 6A quarantine.
         let resp = fetch_fn()?;
-        let mut pipeline = WebQuarantinePipeline::new(self.config.quarantine.clone());
+        let mut quarantine_cfg = self.config.quarantine.clone();
+        quarantine_cfg.max_trust_tier = effective_max_tier;
+        let mut pipeline = WebQuarantinePipeline::new(quarantine_cfg);
         let report = pipeline.ingest_hits(&resp.results);
 
         // 3. Build verbatim .bsrc source payload and ingest into .bpack v2 shard,
@@ -601,6 +639,7 @@ impl WebCachePacker {
         let mut seen_fact_idx: BTreeMap<FactId, usize> = BTreeMap::new();
 
         for (mut rec, raw_fact) in candidate_records.into_iter().zip(raw_facts) {
+            rec.tier = rec.tier.min(effective_max_tier);
             let ids = ingest_raw_facts(
                 &mut store,
                 &mut index,
@@ -626,10 +665,11 @@ impl WebCachePacker {
 
             if let Some(&existing_idx) = seen_fact_idx.get(&persisted_id) {
                 // Deduplicate identical persisted FactId so every FactId maps to exactly one
-                // .bsrc span; keep the stronger trust tier and update span to match Store.
+                // .bsrc span; keep the stronger trust tier (still clamped by effective_max_tier)
+                // and update span to match Store.
                 let existing = &mut cached_claims[existing_idx];
                 if rec.tier.as_u8() > existing.tier.as_u8() {
-                    existing.tier = rec.tier;
+                    existing.tier = rec.tier.min(effective_max_tier);
                 }
                 existing.bsrc_byte_start = span_start;
                 existing.bsrc_byte_len = span_len;
@@ -644,6 +684,7 @@ impl WebCachePacker {
         // 4. Write all generation files to unique immutable paths, then atomically swap `.current`.
         let gen_id = next_generation_id(now_epoch_secs);
         let bpack_path = self.config.cache_dir.join(format!("{key}.{gen_id}.bpack"));
+        let manifest_path = manifest_path_for(&bpack_path);
         let bsrc_path = self.config.cache_dir.join(format!("{key}.{gen_id}.bsrc"));
         let meta_path = self
             .config
@@ -659,15 +700,57 @@ impl WebCachePacker {
             &source_text,
         )?;
         restrict_file_permissions(&bpack_path)?;
+
+        // Persist a BMAN v3 companion manifest bearing the capped trust tier so opening
+        // this cached .bpack as an OverlayEngine anchor never falls back to legacy L2Verified.
+        let shard_tier = cached_claims
+            .iter()
+            .map(|c| c.tier)
+            .min()
+            .unwrap_or(effective_max_tier)
+            .min(effective_max_tier);
+        let shard_domain_bloom = report
+            .claims
+            .iter()
+            .fold(0u64, |acc, c| acc | c.origin_domain_bloom);
+        let bpack_filename = bpack_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "invalid cached .bpack filename")
+            })?
+            .to_string();
+        let manifest = BmanifestV3 {
+            generation: 1,
+            next_shard_id: 1,
+            entries: vec![BmanifestV3Entry {
+                shard_id: 0,
+                level: 1,
+                trust_tier: shard_tier,
+                origin_domain_bloom: shard_domain_bloom,
+                bpack_rel: bpack_filename,
+                btomb_rel: String::new(),
+            }],
+            next_mem_shard_id: 1,
+            mem_entries: Vec::new(),
+        };
+        let manifest_bytes = manifest.encode()?;
+        atomic_write_new(&self.config.cache_dir, &manifest_path, &manifest_bytes)?;
+
         BsrcStore::write(&bsrc_path, &source_text)?;
         restrict_file_permissions(&bsrc_path)?;
 
+        let promoted_l1_count = if effective_max_tier >= TrustTier::L1Corroborated {
+            report.promoted_l1_count
+        } else {
+            0
+        };
         let source_root_hex = hex_encode_32(&compute_bsrc_merkle_root(source_text.as_bytes()));
         let meta = CacheMetaFile {
             query: req.query.clone(),
             created_epoch_secs: now_epoch_secs,
             ttl_secs: self.config.ttl_secs,
-            promoted_l1_count: report.promoted_l1_count,
+            promoted_l1_count,
             quarantined_injection_count: report.quarantined_injection_count,
             bsrc_merkle_root_hex: Some(source_root_hex),
             unresponsive_engines: resp.unresponsive_engines,
@@ -712,7 +795,7 @@ impl WebCachePacker {
             if !packed_spans.is_empty() && !source_text.is_empty() {
                 let tree = BsrcMerkleTree::build(source_text.as_bytes());
                 let root_hex = hex_encode_32(&tree.root());
-                let mut min_tier = TRUST_TIER_L1_CORROBORATED;
+                let mut min_tier = TRUST_TIER_L3_SOVEREIGN;
                 let mut span_inputs = Vec::with_capacity(packed_spans.len());
                 for sp in &packed_spans {
                     let tier_u8 = trust_tier_to_bproof_u8(sp.trust_tier);
@@ -916,8 +999,11 @@ fn atomic_write_new(dir: &Path, final_path: &Path, bytes: &[u8]) -> io::Result<(
 
 fn trust_tier_to_bproof_u8(tier: TrustTier) -> u8 {
     match tier {
+        TrustTier::ColdArchive => TRUST_TIER_COLD_ARCHIVE,
+        TrustTier::L0Staging => TRUST_TIER_L0_UNTRUSTED,
         TrustTier::L1Corroborated => TRUST_TIER_L1_CORROBORATED,
-        _ => TRUST_TIER_L0_UNTRUSTED,
+        TrustTier::L2Verified => TRUST_TIER_L2_VERIFIED,
+        TrustTier::L3Axiom => TRUST_TIER_L3_SOVEREIGN,
     }
 }
 
@@ -1280,8 +1366,31 @@ fn load_cache_meta(path: &Path) -> Result<CacheMetaFile, WebCacheError> {
                 .and_then(JsonVal::as_str)
                 .unwrap_or("")
                 .to_string();
-            let tier_u8 = item.get("tier").and_then(JsonVal::as_u64).unwrap_or(1) as u8;
-            let tier = TrustTier::from_u8(tier_u8).unwrap_or(TrustTier::L0Staging);
+            let tier_raw = match item.get("tier") {
+                Some(JsonVal::UInt(u)) => *u,
+                Some(JsonVal::Num(n))
+                    if n.is_finite()
+                        && *n >= 0.0
+                        && n.fract() == 0.0
+                        && *n <= (u64::MAX as f64) =>
+                {
+                    *n as u64
+                }
+                Some(other) => {
+                    return Err(WebCacheError::Metadata(format!(
+                        "invalid claim tier {other:?}"
+                    )));
+                }
+                None => {
+                    return Err(WebCacheError::Metadata("missing claim tier".to_string()));
+                }
+            };
+            let tier = u8::try_from(tier_raw)
+                .ok()
+                .and_then(TrustTier::from_u8)
+                .ok_or_else(|| {
+                    WebCacheError::Metadata(format!("invalid claim tier {tier_raw}"))
+                })?;
             let bsrc_byte_start = item
                 .get("bsrc_byte_start")
                 .and_then(JsonVal::as_usize)
@@ -1400,6 +1509,442 @@ mod tests {
         let mut bad = res.clone();
         bad.packed_text = res.packed_text.replacen("[L0]", "[L1]", 1);
         assert!(verify_packed_bproof(&bad).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn r2_p0_3_web_cache_packer_ceiling_and_bmanifest_isolation() {
+        use crate::ingest::biba_manifest::{
+            TRUST_MASK_L0_STAGING, TRUST_MASK_L1_CORROBORATED, TRUST_MASK_L2_VERIFIED,
+            TRUST_MASK_VERIFIED_DEFAULT,
+        };
+        use crate::overlay::OverlayEngine;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_r2_p0_3_cache_ceiling_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let tok = crate::tokenizer::O200kTokenizer::new();
+        let req = RustXngSearchRequest::new("PostgreSQL autovacuum");
+        let make_resp = || RustXngSearchResponse {
+            query: req.query.clone(),
+            number_of_results: 2,
+            results: vec![
+                RustXngResult {
+                    title: "DB Guide A".into(),
+                    url: "https://db-alpha.example.org/vacuum".into(),
+                    content: "PostgreSQL autovacuum prevents transaction ID wraparound.".into(),
+                    body: Some(
+                        "Detailed operations manual covering MVCC visibility maps and freeze age."
+                            .into(),
+                    ),
+                    engine: Some("duckduckgo".into()),
+                    engines: vec!["duckduckgo".into()],
+                    score: Some(1.0),
+                    published_date: None,
+                },
+                RustXngResult {
+                    title: "DB Guide B".into(),
+                    url: "https://db-beta.example.net/ops".into(),
+                    content: "PostgreSQL autovacuum prevents transaction ID wraparound.".into(),
+                    body: Some(
+                        "Independent DBA field report on WAL checkpoints, bloat, and vacuum tuning."
+                            .into(),
+                    ),
+                    engine: Some("brave".into()),
+                    engines: vec!["brave".into()],
+                    score: Some(0.95),
+                    published_date: None,
+                },
+            ],
+            unresponsive_engines: Vec::new(),
+        };
+
+        let fetch_calls = AtomicUsize::new(0);
+
+        // 1. L1-ceiling packer populates cache with corroborated L1 claim and BMAN v3 manifest.
+        let mut l1_cfg = WebCacheConfig {
+            cache_dir: dir.clone(),
+            ..WebCacheConfig::default()
+        };
+        l1_cfg.quarantine.max_trust_tier = TrustTier::L1Corroborated;
+        let l1_packer = WebCachePacker::new(l1_cfg);
+        let l1_res = l1_packer
+            .execute_with_fetcher(&req, &tok, 1_700_000_000, || {
+                fetch_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(make_resp())
+            })
+            .unwrap();
+        assert!(!l1_res.cache_hit);
+        assert!(l1_res.promoted_l1_count >= 1);
+        assert!(l1_res
+            .packed_spans
+            .iter()
+            .any(|s| s.trust_tier == TrustTier::L1Corroborated));
+        assert!(manifest_path_for(&l1_res.bpack_path).exists());
+
+        // Reopening L1 cached .bpack as OverlayEngine anchor must NEVER treat it as legacy L2.
+        let l1_eng = OverlayEngine::open(&l1_res.bpack_path, None).unwrap();
+        assert!(l1_eng
+            .shard_trust_tiers()
+            .iter()
+            .all(|&t| t <= TrustTier::L1Corroborated));
+        let (l2_hits, _) = l1_eng.search_with_trust_mask(
+            &tok,
+            "PostgreSQL autovacuum wraparound",
+            &[],
+            None,
+            TRUST_MASK_L2_VERIFIED,
+            10,
+        );
+        assert!(
+            l2_hits.is_empty(),
+            "cached web .bpack must never appear under L2Verified mask"
+        );
+
+        // 2. L0-ceiling packer on the SAME cache_dir must NOT reuse the L1 cache generation!
+        let mut l0_cfg = WebCacheConfig {
+            cache_dir: dir.clone(),
+            ..WebCacheConfig::default()
+        };
+        l0_cfg.quarantine.max_trust_tier = TrustTier::L0Staging;
+        let l0_packer = WebCachePacker::new(l0_cfg);
+        let l0_res = l0_packer
+            .execute_with_fetcher(&req, &tok, 1_700_000_010, || {
+                fetch_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(make_resp())
+            })
+            .unwrap();
+        assert!(!l0_res.cache_hit, "L0 ceiling must not reuse L1 cache");
+        assert_ne!(l0_res.cache_key, l1_res.cache_key);
+        assert_eq!(fetch_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(l0_res.promoted_l1_count, 0);
+        assert!(!l0_res.packed_spans.is_empty());
+        assert!(l0_res
+            .packed_spans
+            .iter()
+            .all(|s| s.trust_tier == TrustTier::L0Staging));
+        let cert = l0_res.bproof.as_ref().expect("bproof issued");
+        assert_eq!(cert.header.min_trust_tier, TRUST_TIER_L0_UNTRUSTED);
+        assert!(cert
+            .spans
+            .iter()
+            .all(|s| s.trust_tier == TRUST_TIER_L0_UNTRUSTED));
+        assert!(verify_packed_bproof(&l0_res).unwrap().valid);
+
+        // Reopening L0 cached .bpack as OverlayEngine anchor must preserve L0Staging tier.
+        assert!(manifest_path_for(&l0_res.bpack_path).exists());
+        let l0_eng = OverlayEngine::open(&l0_res.bpack_path, None).unwrap();
+        assert_eq!(l0_eng.shard_trust_tiers(), vec![TrustTier::L0Staging]);
+        let (ver_hits, _) = l0_eng.search_with_trust_mask(
+            &tok,
+            "PostgreSQL autovacuum wraparound",
+            &[],
+            None,
+            TRUST_MASK_VERIFIED_DEFAULT,
+            10,
+        );
+        assert!(ver_hits.is_empty());
+        let (l1_only_hits, _) = l0_eng.search_with_trust_mask(
+            &tok,
+            "PostgreSQL autovacuum wraparound",
+            &[],
+            None,
+            TRUST_MASK_L1_CORROBORATED,
+            10,
+        );
+        assert!(l1_only_hits.is_empty());
+        let (l0_hits, _) = l0_eng.search_with_trust_mask(
+            &tok,
+            "PostgreSQL autovacuum wraparound",
+            &[],
+            None,
+            TRUST_MASK_L0_STAGING,
+            10,
+        );
+        assert!(!l0_hits.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn r3_p1_e_cold_archive_ceiling_never_emits_l0_or_l1_in_meta_manifest_or_bproof() {
+        use crate::ingest::biba_manifest::{
+            TRUST_MASK_ACTIVE_ALL, TRUST_MASK_COLD_ARCHIVE, TRUST_MASK_L0_STAGING,
+            TRUST_MASK_L1_CORROBORATED,
+        };
+        use crate::overlay::OverlayEngine;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_r3_p1_e_cold_archive_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let tok = crate::tokenizer::O200kTokenizer::new();
+        let req = RustXngSearchRequest::new("PostgreSQL autovacuum");
+        let make_resp = || RustXngSearchResponse {
+            query: req.query.clone(),
+            number_of_results: 2,
+            results: vec![
+                RustXngResult {
+                    title: "DB Guide A".into(),
+                    url: "https://db-alpha.example.org/vacuum".into(),
+                    content: "PostgreSQL autovacuum prevents transaction ID wraparound.".into(),
+                    body: Some(
+                        "Detailed operations manual covering MVCC visibility maps and freeze age."
+                            .into(),
+                    ),
+                    engine: Some("duckduckgo".into()),
+                    engines: vec!["duckduckgo".into()],
+                    score: Some(1.0),
+                    published_date: None,
+                },
+                RustXngResult {
+                    title: "DB Guide B".into(),
+                    url: "https://db-beta.example.net/ops".into(),
+                    content: "PostgreSQL autovacuum prevents transaction ID wraparound.".into(),
+                    body: Some(
+                        "Independent DBA field report on WAL checkpoints, bloat, and vacuum tuning."
+                            .into(),
+                    ),
+                    engine: Some("brave".into()),
+                    engines: vec!["brave".into()],
+                    score: Some(0.95),
+                    published_date: None,
+                },
+            ],
+            unresponsive_engines: Vec::new(),
+        };
+
+        let fetch_calls = AtomicUsize::new(0);
+
+        // Pre-populate an L0 cache entry in the same directory to verify ColdArchive ceiling
+        // never reuses an L0 generation.
+        let mut l0_cfg = WebCacheConfig {
+            cache_dir: dir.clone(),
+            ..WebCacheConfig::default()
+        };
+        l0_cfg.quarantine.max_trust_tier = TrustTier::L0Staging;
+        let l0_packer = WebCachePacker::new(l0_cfg);
+        let l0_res = l0_packer
+            .execute_with_fetcher(&req, &tok, 1_700_000_000, || {
+                fetch_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(make_resp())
+            })
+            .unwrap();
+        assert!(!l0_res.cache_hit);
+
+        // Now execute under a ColdArchive ceiling.
+        let mut cold_cfg = WebCacheConfig {
+            cache_dir: dir.clone(),
+            ..WebCacheConfig::default()
+        };
+        cold_cfg.quarantine.max_trust_tier = TrustTier::ColdArchive;
+        let cold_packer = WebCachePacker::new(cold_cfg);
+        let cold_res = cold_packer
+            .execute_with_fetcher(&req, &tok, 1_700_000_010, || {
+                fetch_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(make_resp())
+            })
+            .unwrap();
+
+        assert!(!cold_res.cache_hit, "ColdArchive ceiling must not reuse L0 cache");
+        assert_ne!(cold_res.cache_key, l0_res.cache_key);
+        assert_eq!(fetch_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(cold_res.promoted_l1_count, 0);
+        assert!(!cold_res.packed_spans.is_empty());
+        assert!(cold_res
+            .packed_spans
+            .iter()
+            .all(|s| s.trust_tier == TrustTier::ColdArchive));
+
+        // 1. Rendered packed_text must label spans [ColdArchive], never [L0] or [L1].
+        assert!(
+            cold_res.packed_text.contains("[ColdArchive]"),
+            "packed_text must preserve ColdArchive tier label: {}",
+            cold_res.packed_text
+        );
+        assert!(!cold_res.packed_text.contains("[L0]"));
+        assert!(!cold_res.packed_text.contains("[L1]"));
+
+        // 2. Persisted .meta.json must contain only ColdArchive (tier 0) and promoted_l1_count 0.
+        let bpack_stem = cold_res
+            .bpack_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.strip_suffix(".bpack"))
+            .expect("cached .bpack filename");
+        let meta_path = dir.join(format!("{bpack_stem}.meta.json"));
+        let persisted_meta = load_cache_meta(&meta_path).unwrap();
+        assert_eq!(persisted_meta.promoted_l1_count, 0);
+        assert!(!persisted_meta.claims.is_empty());
+        assert!(persisted_meta
+            .claims
+            .iter()
+            .all(|c| c.tier == TrustTier::ColdArchive));
+
+        // 3. Persisted .bmanifest (BMAN v3) and OverlayEngine must emit only ColdArchive.
+        let manifest_path = manifest_path_for(&cold_res.bpack_path);
+        let manifest = BmanifestV3::load_from_path(&manifest_path).unwrap();
+        assert!(!manifest.entries.is_empty());
+        assert!(manifest
+            .entries
+            .iter()
+            .all(|e| e.trust_tier == TrustTier::ColdArchive));
+        let cold_eng = OverlayEngine::open(&cold_res.bpack_path, None).unwrap();
+        assert_eq!(cold_eng.shard_trust_tiers(), vec![TrustTier::ColdArchive]);
+        for forbidden_mask in [
+            TRUST_MASK_ACTIVE_ALL,
+            TRUST_MASK_L0_STAGING,
+            TRUST_MASK_L1_CORROBORATED,
+        ] {
+            let (hits, _) = cold_eng.search_with_trust_mask(
+                &tok,
+                "PostgreSQL autovacuum wraparound",
+                &[],
+                None,
+                forbidden_mask,
+                10,
+            );
+            assert!(
+                hits.is_empty(),
+                "ColdArchive cached .bpack must not appear under mask {forbidden_mask:#x}"
+            );
+        }
+        let (cold_hits, _) = cold_eng.search_with_trust_mask(
+            &tok,
+            "PostgreSQL autovacuum wraparound",
+            &[],
+            None,
+            TRUST_MASK_COLD_ARCHIVE,
+            10,
+        );
+        assert!(!cold_hits.is_empty());
+
+        // 4. Both in-memory and on-disk .bproof must certify ColdArchive (0), NEVER L0 (1) or L1 (2).
+        let cert = cold_res.bproof.as_ref().expect("bproof issued");
+        assert_eq!(cert.header.min_trust_tier, TRUST_TIER_COLD_ARCHIVE);
+        assert!(cert
+            .spans
+            .iter()
+            .all(|s| s.trust_tier == TRUST_TIER_COLD_ARCHIVE));
+        let disk_cert =
+            BproofCertificate::from_bytes(&fs::read(&cold_res.bproof_path).unwrap()).unwrap();
+        assert_eq!(disk_cert, *cert);
+        assert_eq!(disk_cert.header.min_trust_tier, TRUST_TIER_COLD_ARCHIVE);
+        assert!(disk_cert
+            .spans
+            .iter()
+            .all(|s| s.trust_tier == TRUST_TIER_COLD_ARCHIVE));
+        assert!(verify_packed_bproof(&cold_res).unwrap().valid);
+
+        // 5. Warm TTL cache hit under ColdArchive ceiling also preserves ColdArchive everywhere.
+        let warm_res = cold_packer
+            .execute_with_fetcher(&req, &tok, 1_700_000_020, || {
+                fetch_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(make_resp())
+            })
+            .unwrap();
+        assert!(warm_res.cache_hit);
+        assert_eq!(fetch_calls.load(Ordering::SeqCst), 2);
+        assert!(warm_res
+            .packed_spans
+            .iter()
+            .all(|s| s.trust_tier == TrustTier::ColdArchive));
+        assert!(!warm_res.packed_text.contains("[L0]"));
+        assert!(!warm_res.packed_text.contains("[L1]"));
+        let warm_cert = warm_res.bproof.as_ref().expect("warm bproof");
+        assert_eq!(warm_cert.header.min_trust_tier, TRUST_TIER_COLD_ARCHIVE);
+        assert!(warm_cert
+            .spans
+            .iter()
+            .all(|s| s.trust_tier == TRUST_TIER_COLD_ARCHIVE));
+        assert!(verify_packed_bproof(&warm_res).unwrap().valid);
+
+        // 6. Upgrading a ColdArchive span or text label to L0 must fail offline verification.
+        let mut forged_text = cold_res.clone();
+        forged_text.packed_text = forged_text.packed_text.replacen("[ColdArchive]", "[L0]", 1);
+        assert!(verify_packed_bproof(&forged_text).is_err());
+
+        let mut forged_span = cold_res.clone();
+        forged_span.packed_text = forged_span.packed_text.replacen("[ColdArchive]", "[L0]", 1);
+        forged_span.packed_spans[0].trust_tier = TrustTier::L0Staging;
+        assert!(verify_packed_bproof(&forged_span).is_err());
+
+        // Forging an L0 certificate for ColdArchive packed spans must also fail verification.
+        let bsrc = BsrcStore::open(&cold_res.bsrc_path).unwrap();
+        let tree = BsrcMerkleTree::build(bsrc.as_str().as_bytes());
+        let l0_inputs: Vec<BproofSpanInput> = cold_res
+            .packed_spans
+            .iter()
+            .map(|sp| BproofSpanInput {
+                fact_id: sp.fact_id,
+                byte_start: sp.bsrc_byte_start,
+                byte_len: sp.bsrc_byte_len,
+                trust_tier: TRUST_TIER_L0_UNTRUSTED,
+            })
+            .collect();
+        let forged_cert = BproofCertificate::issue(
+            &tree,
+            BproofIssueParams {
+                manifest_gen: 1,
+                as_of_day: cold_packer.config().as_of_day,
+                modality: 0,
+                conformal_alpha_q8: 13,
+                min_trust_tier: TRUST_TIER_L0_UNTRUSTED,
+                unsat_checked: true,
+            },
+            &l0_inputs,
+        )
+        .unwrap();
+        let mut mismatched_cert = cold_res.clone();
+        mismatched_cert.bproof = Some(forged_cert);
+        mismatched_cert.bproof_path = PathBuf::new();
+        assert!(verify_packed_bproof(&mismatched_cert).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn p2_e_load_cache_meta_rejects_fractional_and_negative_tiers() {
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_p2_e_fractional_tier_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let meta_path = dir.join("fractional.meta.json");
+
+        // Fractional tier like 1.5 must be rejected (never truncated to 1).
+        let fractional_json = r#"{"query":"q","created_epoch_secs":1700000000,"ttl_secs":3600,"promoted_l1_count":0,"quarantined_injection_count":0,"claims":[{"fact_id":1,"url":"https://example.com","title":"t","statement":"s","tier":1.5,"bsrc_byte_start":0,"bsrc_byte_len":1,"quarantined_directive":false}]}"#;
+        fs::write(&meta_path, fractional_json).unwrap();
+        assert!(
+            matches!(load_cache_meta(&meta_path), Err(WebCacheError::Metadata(_))),
+            "fractional tier 1.5 must be rejected"
+        );
+
+        // Negative tier must be rejected.
+        let neg_json = fractional_json.replace("\"tier\":1.5", "\"tier\":-1");
+        fs::write(&meta_path, neg_json).unwrap();
+        assert!(
+            matches!(load_cache_meta(&meta_path), Err(WebCacheError::Metadata(_))),
+            "negative tier must be rejected"
+        );
+
+        // Exact integer tier (both integer 1 and exact float 1.0) is accepted.
+        let int_json = fractional_json.replace("\"tier\":1.5", "\"tier\":1");
+        fs::write(&meta_path, int_json).unwrap();
+        let meta = load_cache_meta(&meta_path).unwrap();
+        assert_eq!(meta.claims[0].tier, TrustTier::L0Staging);
+
+        let exact_float_json = fractional_json.replace("\"tier\":1.5", "\"tier\":1.0");
+        fs::write(&meta_path, exact_float_json).unwrap();
+        let meta_f = load_cache_meta(&meta_path).unwrap();
+        assert_eq!(meta_f.claims[0].tier, TrustTier::L0Staging);
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -8,10 +8,13 @@ use std::process::Command;
 
 use babelea::bpack::{compile_to_bytes, write_bpack, Bpack, BuildOptions};
 use babelea::index::Index;
+use babelea::ingest::biba_manifest::TrustTier;
 use babelea::ingest::{ingest_raw_facts, RawFact};
 use babelea::overlay::OverlayEngine;
 use babelea::repack::kv_delta::{KvDeltaCandidate, KvDeltaConfig, KvMonotonicSessionLedger};
-use babelea::serve::{handle_rpc_line, parse_json, JsonVal};
+use babelea::serve::{
+    handle_rpc_line, handle_rpc_line_with_config, parse_json, JsonVal, ServeConfig,
+};
 use babelea::store::Store;
 use babelea::tokenizer::{O200kTokenizer, Tokenizer};
 
@@ -674,11 +677,15 @@ fn issue_85_regression_supersede_fact_emits_kv_delta_patch() {
         .expect("Turn 1 must pin PostgreSQL 5432");
     let old_id = pg_hit.get("fact_id").and_then(JsonVal::as_str).unwrap().to_string();
 
-    // Supersede the pinned fact via babelea_upsert.
+    // Supersede the pinned fact via babelea_upsert under an L2Verified server ceiling.
+    let cfg = ServeConfig {
+        max_write_trust_tier: TrustTier::L2Verified,
+    };
     let upsert = format!(
-        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"babelea_upsert","arguments":{{"text":"Production PostgreSQL cluster runs in ap-northeast-3 Osaka on port 6432.","supersede_fact_id":"{old_id}"}}}}}}"#
+        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"babelea_upsert","arguments":{{"text":"Production PostgreSQL cluster runs in ap-northeast-3 Osaka on port 6432.","trust_tier":"L2Verified","supersede_fact_id":"{old_id}"}}}}}}"#
     );
-    let u_resp = parse_json(&handle_rpc_line(&mut eng, &tok, &upsert).unwrap()).unwrap();
+    let u_resp =
+        parse_json(&handle_rpc_line_with_config(&mut eng, &tok, &upsert, &cfg).unwrap()).unwrap();
     assert_eq!(u_resp.get("result").and_then(|r| r.get("isError")).and_then(JsonVal::as_bool), Some(false));
 
     // Turn 2 must emit a KvDeltaPatch (patch_count >= 1) and include 6432 in tail_delta_text.
@@ -964,9 +971,14 @@ fn issue_86_regression_mcp_auto_supersede_false_preserves_existing_and_legacy_pr
     let bytes = compile_to_bytes(&store, &index, &tok, &BuildOptions::default());
     let mut eng = OverlayEngine::from_bpack(Bpack::from_bytes(bytes).expect("open bpack"));
 
+    let cfg = ServeConfig {
+        max_write_trust_tier: TrustTier::L3Axiom,
+    };
+
     // 1. MCP upsert with trust_tier=L2Verified and auto_supersede=false must NOT delete existing L2 port 5432.
     let add_req = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"babelea_upsert","arguments":{"text":"Production PostgreSQL cluster runs in ap-northeast-3 Osaka on port 6432.","trust_tier":"L2Verified","auto_supersede":false}}}"#;
-    let add_resp = parse_json(&handle_rpc_line(&mut eng, &tok, add_req).unwrap()).unwrap();
+    let add_resp =
+        parse_json(&handle_rpc_line_with_config(&mut eng, &tok, add_req, &cfg).unwrap()).unwrap();
     let add_sc = add_resp.get("result").unwrap().get("structuredContent").unwrap();
     assert_eq!(
         add_sc.get("superseded_ids").and_then(JsonVal::as_arr).map(|a| a.len()),
@@ -981,10 +993,12 @@ fn issue_86_regression_mcp_auto_supersede_false_preserves_existing_and_legacy_pr
     // 2. Insert an uncompacted L3Sovereign fact in delta, then run legacy auto_supersede: true (omitting trust_tier).
     //    The uncompacted L3 delta fact must NOT be deleted!
     let l3_req = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"babelea_upsert","arguments":{"text":"Sovereign vault HSM listens on port 7100.","trust_tier":"L3Sovereign"}}}"#;
-    handle_rpc_line(&mut eng, &tok, l3_req).unwrap();
+    handle_rpc_line_with_config(&mut eng, &tok, l3_req, &cfg).unwrap();
 
     let legacy_req = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"babelea_upsert","arguments":{"text":"Sovereign vault HSM listens on port 7200.","auto_supersede":true}}}"#;
-    let legacy_resp = parse_json(&handle_rpc_line(&mut eng, &tok, legacy_req).unwrap()).unwrap();
+    let legacy_resp =
+        parse_json(&handle_rpc_line_with_config(&mut eng, &tok, legacy_req, &cfg).unwrap())
+            .unwrap();
     let legacy_sc = legacy_resp.get("result").unwrap().get("structuredContent").unwrap();
     assert_eq!(
         legacy_sc.get("superseded_ids").and_then(JsonVal::as_arr).map(|a| a.len()),

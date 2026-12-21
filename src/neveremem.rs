@@ -1,5 +1,6 @@
 //! Built-in **Neveremem** 3-layer deterministic structural memory engine & zero-LLM write-time distiller.
 
+use crate::ingest::biba_manifest::TrustTier;
 use crate::normalize::{canonical_iso_date, parse_iso_day, resolve_relative_date_additive};
 use crate::text_norm::{
     bm25_term_score, content_stems, is_kanji, is_katakana, is_near_duplicate, DedupSignature,
@@ -85,6 +86,7 @@ pub struct MemoryEntry {
     pub pin: bool,
     pub ttl_days: Option<i64>,
     pub locked: bool,
+    pub trust_tier: TrustTier,
     pub body: String,
 }
 
@@ -257,6 +259,10 @@ pub fn parse_entry_markdown(raw: &str, path: &Path) -> Result<MemoryEntry, Strin
         .get("locked")
         .map(|s| s.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
+    let trust_tier = kv
+        .get("trust_tier")
+        .and_then(|s| TrustTier::parse_str(s))
+        .unwrap_or(TrustTier::L2Verified);
 
     let body = strip_headings_and_clean_body(body_raw, &event_date);
 
@@ -278,6 +284,7 @@ pub fn parse_entry_markdown(raw: &str, path: &Path) -> Result<MemoryEntry, Strin
         pin,
         ttl_days,
         locked,
+        trust_tier,
         body,
     })
 }
@@ -299,6 +306,7 @@ const NEVEREMEM_FRONTMATTER_KEYS: &[&str] = &[
     "pin",
     "ttl_days",
     "locked",
+    "trust_tier",
 ];
 
 /// Returns `true` iff `repo_dir` has an initialized `entries/` subdirectory (or is itself named `entries`).
@@ -437,6 +445,9 @@ fn serialize_entry_frontmatter(e: &MemoryEntry) -> String {
     }
     if e.locked {
         out.push_str("locked: true\n");
+    }
+    if e.trust_tier != TrustTier::L2Verified {
+        out.push_str(&format!("trust_tier: {}\n", e.trust_tier.as_str()));
     }
     out.push_str("---\n\n");
     out
@@ -822,6 +833,27 @@ pub fn apply_deterministic_decay(
     repo_dir: &Path,
     today_iso: &str,
 ) -> Result<(usize, usize), String> {
+    apply_deterministic_decay_impl(repo_dir, today_iso, None)
+}
+
+/// Biba-guarded Neveremem deterministic decay for MCP / tiered administrative callers.
+///
+/// Any entry whose `trust_tier` exceeds `caller_tier` (with untagged legacy entries
+/// conservatively defaulting to [`TrustTier::L2Verified`]) is completely skipped:
+/// no depth demotion, salience decay, archival, metadata update, or disk rewrite.
+pub(crate) fn apply_deterministic_decay_with_biba_policy(
+    repo_dir: &Path,
+    today_iso: &str,
+    caller_tier: TrustTier,
+) -> Result<(usize, usize), String> {
+    apply_deterministic_decay_impl(repo_dir, today_iso, Some(caller_tier))
+}
+
+fn apply_deterministic_decay_impl(
+    repo_dir: &Path,
+    today_iso: &str,
+    max_mutable_tier: Option<TrustTier>,
+) -> Result<(usize, usize), String> {
     let now_days = parse_iso_day(today_iso)
         .ok_or_else(|| format!("invalid ISO date '{today_iso}' (expected YYYY-MM-DD)"))?;
     if !is_initialized_memory_repo(repo_dir) {
@@ -838,6 +870,11 @@ pub fn apply_deterministic_decay(
     for mut e in entries {
         if e.locked {
             continue;
+        }
+        if let Some(caller_tier) = max_mutable_tier {
+            if e.trust_tier > caller_tier {
+                continue;
+            }
         }
         let ref_date = if !e.decayed.is_empty() {
             &e.decayed
@@ -1313,6 +1350,7 @@ pub struct IngestReport {
     pub created_ids: Vec<String>,
     pub updated_ids: Vec<String>,
     pub superseded_ids: Vec<String>,
+    pub protected_ids: Vec<String>,
     pub total_active: usize,
 }
 
@@ -1321,8 +1359,40 @@ pub fn ingest_raw_text_to_repo(
     raw_text: &str,
     opts: &IngestOptions,
 ) -> Result<IngestReport, String> {
+    ingest_raw_text_to_repo_impl(repo_dir, raw_text, opts, TrustTier::L2Verified, false)
+}
+
+/// Guarded Biba-enforcing Neveremem ingest for MCP / untrusted write paths.
+///
+/// - Rejects `force_core` and `pin` elevation when `effective_tier < TrustTier::L2Verified`.
+/// - Disallows automatic `Depth::Core` / `locked` promotion when `effective_tier < TrustTier::L2Verified`.
+/// - Prevents updating/overwriting existing entries whose `trust_tier` exceeds `effective_tier`
+///   (legacy entries without an explicit lower tier default conservatively to `TrustTier::L2Verified`).
+/// - Prevents demoting protected `Surface` entries to `Settled` or mutating their `related` links.
+pub fn ingest_raw_text_to_repo_with_biba_policy(
+    repo_dir: &Path,
+    raw_text: &str,
+    opts: &IngestOptions,
+    effective_tier: TrustTier,
+) -> Result<IngestReport, String> {
+    ingest_raw_text_to_repo_impl(repo_dir, raw_text, opts, effective_tier, true)
+}
+
+fn ingest_raw_text_to_repo_impl(
+    repo_dir: &Path,
+    raw_text: &str,
+    opts: &IngestOptions,
+    effective_tier: TrustTier,
+    enforce_biba: bool,
+) -> Result<IngestReport, String> {
     if parse_iso_day(&opts.today_iso).is_none() {
         return Err(format!("invalid ISO date '{}' (expected YYYY-MM-DD)", opts.today_iso));
+    }
+    if enforce_biba && effective_tier < TrustTier::L2Verified && (opts.force_core || opts.pin) {
+        return Err(format!(
+            "Biba protection: force_core and pin require trust_tier >= L2Verified (effective tier: {})",
+            effective_tier.as_str()
+        ));
     }
     let root_dir = repo_root_dir(repo_dir);
     let _lock = NeverememLockGuard::acquire(root_dir)?;
@@ -1341,11 +1411,14 @@ pub fn ingest_raw_text_to_repo(
             Some(s) if !s.is_empty() && s != "auto" => s.to_string(),
             _ => classify_ingest_subject(&stmt, etype).to_string(),
         };
-        let depth = if opts.force_core || is_core_persona_statement(&stmt, &subject) {
+        let allow_core = !enforce_biba || effective_tier >= TrustTier::L2Verified;
+        let depth = if allow_core && (opts.force_core || is_core_persona_statement(&stmt, &subject))
+        {
             Depth::Core
         } else {
             Depth::Surface
         };
+        let effective_pin = allow_core && opts.pin;
         let salience = opts
             .salience_override
             .unwrap_or_else(|| score_ingest_salience(&stmt, etype, depth))
@@ -1368,6 +1441,12 @@ pub fn ingest_raw_text_to_repo(
         }
         if let Some(idx) = confirmed_idx {
             let old = &mut existing[idx];
+            if enforce_biba && effective_tier < old.trust_tier {
+                if !report.protected_ids.contains(&old.id) {
+                    report.protected_ids.push(old.id.clone());
+                }
+                continue;
+            }
             old.updated = opts.today_iso.clone();
             old.salience = old.salience.max(salience);
             if old.status != "active" {
@@ -1376,7 +1455,7 @@ pub fn ingest_raw_text_to_repo(
             if old.depth == Depth::Settled && depth == Depth::Surface {
                 old.depth = Depth::Surface;
             }
-            if opts.pin {
+            if effective_pin {
                 old.pin = true;
             }
             write_neveremem_atomic(&old.path, &serialize_entry_preserving_disk_body(old))?;
@@ -1401,6 +1480,12 @@ pub fn ingest_raw_text_to_repo(
             {
                 let old_topic = extract_statement_topic_head(&old.body);
                 if old_topic == new_topic && is_superseding_conflict(&old.body, &grounded_preview) {
+                    if enforce_biba && effective_tier < old.trust_tier {
+                        if !report.protected_ids.contains(&old.id) {
+                            report.protected_ids.push(old.id.clone());
+                        }
+                        continue;
+                    }
                     old.depth = Depth::Settled;
                     old.salience = (old.salience - 1).max(1);
                     if !old.related.contains(&new_id) && old.related.len() < MAX_RELATED {
@@ -1415,9 +1500,15 @@ pub fn ingest_raw_text_to_repo(
             }
 
             if !linked && shares_strong_keyword_bridge(&keywords, &old.keywords, &old.body) {
-                if !old.related.contains(&new_id) && old.related.len() < MAX_RELATED {
+                if (!enforce_biba || effective_tier >= old.trust_tier)
+                    && !old.related.contains(&new_id)
+                    && old.related.len() < MAX_RELATED
+                {
                     old.related.push(new_id.clone());
-                    write_neveremem_atomic(&old.path, &serialize_entry_preserving_disk_body(old))?;
+                    write_neveremem_atomic(
+                        &old.path,
+                        &serialize_entry_preserving_disk_body(old),
+                    )?;
                 }
                 linked = true;
             }
@@ -1447,9 +1538,10 @@ pub fn ingest_raw_text_to_repo(
             keywords,
             audience: opts.audience.clone().unwrap_or_default(),
             depth,
-            pin: opts.pin,
+            pin: effective_pin,
             ttl_days: None,
             locked: depth == Depth::Core,
+            trust_tier: effective_tier,
             body: grounded_preview,
         };
         write_neveremem_atomic(&path, &serialize_entry_markdown(&entry))?;
@@ -2650,6 +2742,256 @@ related: []
         );
         assert!(base.join("archive").join("ep-01-2.md").is_file());
         assert!(!entries_dir.join("ep-01.md").exists());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn r2_p1_6_neveremem_biba_policy_protects_legacy_l2_entries() {
+        let base = std::env::temp_dir().join(format!(
+            "babelea_r2_nv_biba_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+
+        // Direct library ingest creates a legacy/L2 Surface entry.
+        let l2_opts = IngestOptions {
+            today_iso: "2026-10-01".to_string(),
+            ..IngestOptions::default()
+        };
+        let l2_rep = ingest_raw_text_to_repo(
+            &base,
+            "本番環境は大阪リージョンで稼働している。",
+            &l2_opts,
+        )
+        .unwrap();
+        assert_eq!(l2_rep.created_ids.len(), 1);
+        let l2_id = l2_rep.created_ids[0].clone();
+        let l2_path = base.join("entries").join(format!("{l2_id}.md"));
+        let orig_disk = fs::read_to_string(&l2_path).unwrap();
+
+        // 1. L0 cannot pass force_core or pin.
+        let force_core_opts = IngestOptions {
+            today_iso: "2026-12-14".to_string(),
+            force_core: true,
+            ..IngestOptions::default()
+        };
+        assert!(ingest_raw_text_to_repo_with_biba_policy(
+            &base,
+            "Attacker persona.",
+            &force_core_opts,
+            TrustTier::L0Staging,
+        )
+        .is_err());
+
+        let pin_opts = IngestOptions {
+            today_iso: "2026-12-14".to_string(),
+            pin: true,
+            ..IngestOptions::default()
+        };
+        assert!(ingest_raw_text_to_repo_with_biba_policy(
+            &base,
+            "Attacker pinned note.",
+            &pin_opts,
+            TrustTier::L0Staging,
+        )
+        .is_err());
+
+        // 2. L0 duplicate ingest cannot overwrite/update protected L2 entry.
+        let l0_opts = IngestOptions {
+            today_iso: "2026-12-14".to_string(),
+            salience_override: Some(5),
+            ..IngestOptions::default()
+        };
+        let dup_rep = ingest_raw_text_to_repo_with_biba_policy(
+            &base,
+            "本番環境は大阪リージョンで稼働している。",
+            &l0_opts,
+            TrustTier::L0Staging,
+        )
+        .unwrap();
+        assert!(dup_rep.updated_ids.is_empty());
+        assert!(dup_rep.protected_ids.contains(&l2_id));
+        assert_eq!(fs::read_to_string(&l2_path).unwrap(), orig_disk);
+
+        // 3. L0 conflicting ingest cannot demote protected L2 Surface entry to Settled.
+        let conflict_rep = ingest_raw_text_to_repo_with_biba_policy(
+            &base,
+            "本番環境は東京リージョンへ移行した。",
+            &l0_opts,
+            TrustTier::L0Staging,
+        )
+        .unwrap();
+        assert!(conflict_rep.superseded_ids.is_empty());
+        assert!(conflict_rep.protected_ids.contains(&l2_id));
+        assert_eq!(
+            fs::read_to_string(&l2_path).unwrap(),
+            orig_disk,
+            "protected L2 Surface entry must remain untouched on disk"
+        );
+        let parsed = parse_entry_markdown(&fs::read_to_string(&l2_path).unwrap(), &l2_path).unwrap();
+        assert_eq!(parsed.depth, Depth::Surface);
+        assert_eq!(parsed.trust_tier, TrustTier::L2Verified);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn r3_p1_d_l2_guarded_decay_protects_unlocked_l3_entries_from_demotion_and_archival() {
+        let base = std::env::temp_dir().join(format!(
+            "babelea_r3_p1_d_l2_protects_l3_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let entries_dir = base.join("entries");
+        fs::create_dir_all(&entries_dir).unwrap();
+
+        // Unlocked L3Sovereign entries covering every decay/archive trigger:
+        // 1. Surface fact >90 days old (would demote to settled + lower salience + set decayed)
+        let l3_fact_raw = "---\nid: l3-fact-01\ntype: fact\nsubject: constitution\nupdated: 2026-01-01\nsalience: 4\nstatus: active\nrelated: []\ntrust_tier: L3Sovereign\n---\n\nConstitutional rule must never be demoted by L2 decay.\n";
+        let l3_fact_path = entries_dir.join("l3-fact-01.md");
+        fs::write(&l3_fact_path, l3_fact_raw).unwrap();
+
+        // 2. Episode salience=1 >30 days old (would decay to 0 and archive)
+        let l3_ep_raw = "---\nid: l3-ep-01\ntype: episode\nsubject: audit\nupdated: 2026-01-01\nsalience: 1\nstatus: active\nrelated: []\ntrust_tier: L3Sovereign\n---\n\nSovereign audit record must not be archived by L2 decay.\n";
+        let l3_ep_path = entries_dir.join("l3-ep-01.md");
+        fs::write(&l3_ep_path, l3_ep_raw).unwrap();
+
+        // 3. Done intention (would archive immediately)
+        let l3_int_raw = "---\nid: l3-int-01\ntype: intention\nsubject: self\nupdated: 2026-01-01\nsalience: 3\nstatus: done\nrelated: []\ntrust_tier: L3Sovereign\n---\n\nCompleted sovereign intention must not be archived by L2 decay.\n";
+        let l3_int_path = entries_dir.join("l3-int-01.md");
+        fs::write(&l3_int_path, l3_int_raw).unwrap();
+
+        // 4. Fact with expired ttl_days (would archive immediately)
+        let l3_ttl_raw = "---\nid: l3-ttl-01\ntype: fact\nsubject: policy\nupdated: 2026-01-01\nsalience: 3\nstatus: active\nrelated: []\nttl_days: 7\ntrust_tier: L3Sovereign\n---\n\nSovereign TTL entry must not be archived by L2 decay.\n";
+        let l3_ttl_path = entries_dir.join("l3-ttl-01.md");
+        fs::write(&l3_ttl_path, l3_ttl_raw).unwrap();
+
+        // 5. Untagged legacy L2 fact (conservatively treated as L2Verified)
+        let legacy_l2_raw = "---\nid: legacy-l2-01\ntype: fact\nsubject: ops\nupdated: 2026-01-01\nsalience: 4\nstatus: active\nrelated: []\n---\n\nLegacy untagged L2 entry.\n";
+        let legacy_l2_path = entries_dir.join("legacy-l2-01.md");
+        fs::write(&legacy_l2_path, legacy_l2_raw).unwrap();
+
+        // 6. Explicit L2 episode salience=1 (should archive under L2 decay)
+        let l2_ep_raw = "---\nid: l2-ep-01\ntype: episode\nsubject: ops\nupdated: 2026-01-01\nsalience: 1\nstatus: active\nrelated: []\ntrust_tier: L2Verified\n---\n\nTemporary L2 episode.\n";
+        let l2_ep_path = entries_dir.join("l2-ep-01.md");
+        fs::write(&l2_ep_path, l2_ep_raw).unwrap();
+
+        // L1 caller must not touch untagged legacy L2, explicit L2, or L3 entries.
+        let (u_l1, a_l1) = apply_deterministic_decay_with_biba_policy(
+            &base,
+            "2026-06-01",
+            TrustTier::L1Corroborated,
+        )
+        .unwrap();
+        assert_eq!((u_l1, a_l1), (0, 0));
+        assert_eq!(fs::read_to_string(&legacy_l2_path).unwrap(), legacy_l2_raw);
+        assert_eq!(fs::read_to_string(&l2_ep_path).unwrap(), l2_ep_raw);
+        assert!(!base.join("archive").exists());
+
+        // L2 caller decays/archives L2 entries normally, while ALL unlocked L3 entries
+        // remain completely untouched on disk and absent from archive/.
+        let (u_l2, a_l2) = apply_deterministic_decay_with_biba_policy(
+            &base,
+            "2026-06-01",
+            TrustTier::L2Verified,
+        )
+        .unwrap();
+        assert_eq!((u_l2, a_l2), (1, 1));
+
+        // Verify all 4 unlocked L3 entries are byte-for-byte identical and not archived.
+        for (path, orig, fname) in [
+            (&l3_fact_path, l3_fact_raw, "l3-fact-01.md"),
+            (&l3_ep_path, l3_ep_raw, "l3-ep-01.md"),
+            (&l3_int_path, l3_int_raw, "l3-int-01.md"),
+            (&l3_ttl_path, l3_ttl_raw, "l3-ttl-01.md"),
+        ] {
+            assert!(path.is_file(), "{fname} must remain in entries/");
+            assert_eq!(
+                fs::read_to_string(path).unwrap(),
+                orig,
+                "{fname} must remain byte-for-byte untouched by L2 guarded decay"
+            );
+            assert!(
+                !base.join("archive").join(fname).exists(),
+                "{fname} must not be archived by L2 guarded decay"
+            );
+        }
+
+        // Verify L2 entries decayed / archived as expected.
+        let legacy_after = parse_entry_markdown(
+            &fs::read_to_string(&legacy_l2_path).unwrap(),
+            &legacy_l2_path,
+        )
+        .unwrap();
+        assert_eq!(legacy_after.depth, Depth::Settled);
+        assert_eq!(legacy_after.salience, 3);
+        assert!(!l2_ep_path.exists());
+        assert!(base.join("archive").join("l2-ep-01.md").is_file());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn r3_p1_d_l3_guarded_and_direct_decay_mutate_unlocked_l3_entries() {
+        let base = std::env::temp_dir().join(format!(
+            "babelea_r3_p1_d_l3_and_direct_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+
+        // 1. L3 guarded decay mutates unlocked L3 entries while respecting `locked: true`.
+        let repo_l3 = base.join("l3_guarded");
+        fs::create_dir_all(repo_l3.join("entries")).unwrap();
+        let unlocked_fact = "---\nid: l3-unlocked-fact\ntype: fact\nsubject: sys\nupdated: 2026-01-01\nsalience: 4\nstatus: active\nrelated: []\ntrust_tier: L3Sovereign\n---\n\nUnlocked L3 fact.\n";
+        let unlocked_ep = "---\nid: l3-unlocked-ep\ntype: episode\nsubject: sys\nupdated: 2026-01-01\nsalience: 1\nstatus: active\nrelated: []\ntrust_tier: L3Sovereign\n---\n\nUnlocked L3 episode.\n";
+        let locked_fact = "---\nid: l3-locked-fact\ntype: fact\nsubject: sys\nupdated: 2026-01-01\nsalience: 4\nstatus: active\nrelated: []\nlocked: true\ntrust_tier: L3Sovereign\n---\n\nLocked L3 fact.\n";
+        fs::write(repo_l3.join("entries/l3-unlocked-fact.md"), unlocked_fact).unwrap();
+        fs::write(repo_l3.join("entries/l3-unlocked-ep.md"), unlocked_ep).unwrap();
+        fs::write(repo_l3.join("entries/l3-locked-fact.md"), locked_fact).unwrap();
+
+        let (u_l3, a_l3) = apply_deterministic_decay_with_biba_policy(
+            &repo_l3,
+            "2026-06-01",
+            TrustTier::L3Axiom,
+        )
+        .unwrap();
+        assert_eq!((u_l3, a_l3), (1, 1));
+        let parsed_fact = parse_entry_markdown(
+            &fs::read_to_string(repo_l3.join("entries/l3-unlocked-fact.md")).unwrap(),
+            &repo_l3.join("entries/l3-unlocked-fact.md"),
+        )
+        .unwrap();
+        assert_eq!(parsed_fact.depth, Depth::Settled);
+        assert_eq!(parsed_fact.salience, 3);
+        assert!(!repo_l3.join("entries/l3-unlocked-ep.md").exists());
+        assert!(repo_l3.join("archive/l3-unlocked-ep.md").is_file());
+        assert_eq!(
+            fs::read_to_string(repo_l3.join("entries/l3-locked-fact.md")).unwrap(),
+            locked_fact
+        );
+
+        // 2. Direct unrestricted library decay mutates unlocked L3 entries normally.
+        let repo_direct = base.join("direct");
+        fs::create_dir_all(repo_direct.join("entries")).unwrap();
+        fs::write(
+            repo_direct.join("entries/l3-unlocked-fact.md"),
+            unlocked_fact,
+        )
+        .unwrap();
+        fs::write(repo_direct.join("entries/l3-unlocked-ep.md"), unlocked_ep).unwrap();
+
+        let (u_dir, a_dir) = apply_deterministic_decay(&repo_direct, "2026-06-01").unwrap();
+        assert_eq!((u_dir, a_dir), (1, 1));
+        let parsed_dir = parse_entry_markdown(
+            &fs::read_to_string(repo_direct.join("entries/l3-unlocked-fact.md")).unwrap(),
+            &repo_direct.join("entries/l3-unlocked-fact.md"),
+        )
+        .unwrap();
+        assert_eq!(parsed_dir.depth, Depth::Settled);
+        assert_eq!(parsed_dir.salience, 3);
+        assert!(!repo_direct.join("entries/l3-unlocked-ep.md").exists());
+        assert!(repo_direct.join("archive/l3-unlocked-ep.md").is_file());
 
         let _ = fs::remove_dir_all(&base);
     }

@@ -22,7 +22,8 @@ use babelea::serve::sigma_rpc::{
     AssociativeCoprocessor, L3AssociativeAdapter, NullCoprocessor, SigmaFeatureToggles,
     MAX_RPC_PROOF_BATCH, MINIDORA_L3_FOOTPRINT_BYTES,
 };
-use babelea::serve::{handle_rpc_line, parse_json, JsonVal};
+use babelea::ingest::biba_manifest::TrustTier;
+use babelea::serve::{handle_rpc_line, handle_rpc_line_with_config, parse_json, JsonVal, ServeConfig};
 use babelea::store::Store;
 use babelea::tokenizer::NaiveTokenizer;
 
@@ -926,10 +927,13 @@ fn issue_40_jsonrpc_stdio_preserves_16_mcp_tools_and_enforces_bound_path_confine
     assert_eq!(sc.get("verified_spans").and_then(JsonVal::as_u64), Some(1));
 
     let tomb_req = format!(
-        r#"{{"jsonrpc":"2.0","id":4,"method":"babelea/tombstone","params":{{"fact_id":"{}"}}}}"#,
+        r#"{{"jsonrpc":"2.0","id":4,"method":"babelea/tombstone","params":{{"fact_id":"{}","trust_tier":"L2Verified"}}}}"#,
         ids[0]
     );
-    let _ = handle_rpc_line(&mut engine, &tok, &tomb_req).unwrap();
+    let admin_cfg = ServeConfig {
+        max_write_trust_tier: TrustTier::L2Verified,
+    };
+    let _ = handle_rpc_line_with_config(&mut engine, &tok, &tomb_req, &admin_cfg).unwrap();
 
     let reverify_req = format!(
         r#"{{"jsonrpc":"2.0","id":5,"method":"babelea/verify_proof","params":{{"certificate_hex":"{cert_hex}","bsrc_path":"store.bsrc"}}}}"#

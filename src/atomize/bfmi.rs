@@ -18,7 +18,7 @@
 //!   prefix_max_end, dense_id, reserved)` for `O(log N_facts)` offset-to-`dense_id`
 //!   resolution.
 
-use crate::bpack::BsrcStore;
+use crate::bpack::{open_mmap_readonly_checked, Backing, BsrcStore};
 use crate::fact::fnv1a;
 use std::collections::HashSet;
 use std::fmt;
@@ -480,53 +480,6 @@ impl RankBitVecView {
     }
 }
 
-enum BfmiBacking {
-    #[cfg(unix)]
-    Mmap {
-        ptr: *mut u8,
-        len: usize,
-    },
-    Owned(Vec<u8>),
-}
-
-#[cfg(unix)]
-unsafe impl Send for BfmiBacking {}
-#[cfg(unix)]
-unsafe impl Sync for BfmiBacking {}
-
-impl BfmiBacking {
-    #[inline]
-    fn as_slice(&self) -> &[u8] {
-        match self {
-            #[cfg(unix)]
-            BfmiBacking::Mmap { ptr, len } => {
-                if *len == 0 {
-                    &[]
-                } else {
-                    unsafe { std::slice::from_raw_parts(*ptr as *const u8, *len) }
-                }
-            }
-            BfmiBacking::Owned(v) => v.as_slice(),
-        }
-    }
-}
-
-impl Drop for BfmiBacking {
-    fn drop(&mut self) {
-        #[cfg(unix)]
-        if let BfmiBacking::Mmap { ptr, len } = self {
-            if *len > 0 {
-                extern "C" {
-                    fn munmap(addr: *mut core::ffi::c_void, length: usize) -> core::ffi::c_int;
-                }
-                unsafe {
-                    let _ = munmap(*ptr as *mut core::ffi::c_void, *len);
-                }
-            }
-        }
-    }
-}
-
 fn write_atomic_bfmi(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -560,104 +513,9 @@ fn write_atomic_bfmi(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(unix)]
-fn mmap_bfmi_readonly(path: &Path) -> io::Result<BfmiBacking> {
-    use core::ffi::{c_int, c_void};
-    use std::os::unix::io::AsRawFd;
-    const PROT_READ: c_int = 1;
-    const MAP_PRIVATE: c_int = 2;
-
-    let file = File::open(path)?;
-    let raw_len = file.metadata()?.len();
-    let len = usize::try_from(raw_len).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            ".bfmi file too large for address space",
-        )
-    })?;
-    if len == 0 || len > isize::MAX as usize {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid .bfmi file length for mmap",
-        ));
-    }
-
-    #[cfg(all(
-        target_pointer_width = "32",
-        any(all(target_os = "linux", not(target_env = "musl")), target_os = "android")
-    ))]
-    let ptr: *mut u8 = {
-        extern "C" {
-            fn mmap64(
-                addr: *mut c_void,
-                length: usize,
-                prot: c_int,
-                flags: c_int,
-                fd: c_int,
-                offset: i64,
-            ) -> *mut c_void;
-        }
-        unsafe {
-            mmap64(
-                std::ptr::null_mut(),
-                len,
-                PROT_READ,
-                MAP_PRIVATE,
-                file.as_raw_fd(),
-                0,
-            ) as *mut u8
-        }
-    };
-
-    #[cfg(not(all(
-        target_pointer_width = "32",
-        any(all(target_os = "linux", not(target_env = "musl")), target_os = "android")
-    )))]
-    let ptr: *mut u8 = {
-        extern "C" {
-            fn mmap(
-                addr: *mut c_void,
-                length: usize,
-                prot: c_int,
-                flags: c_int,
-                fd: c_int,
-                offset: i64,
-            ) -> *mut c_void;
-        }
-        unsafe {
-            mmap(
-                std::ptr::null_mut(),
-                len,
-                PROT_READ,
-                MAP_PRIVATE,
-                file.as_raw_fd(),
-                0,
-            ) as *mut u8
-        }
-    };
-
-    if ptr == (!0usize as *mut u8) {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(BfmiBacking::Mmap { ptr, len })
-}
-
-#[cfg(all(not(unix), not(all(target_arch = "wasm32", target_os = "unknown"))))]
-fn mmap_bfmi_readonly(path: &Path) -> io::Result<BfmiBacking> {
-    Ok(BfmiBacking::Owned(std::fs::read(path)?))
-}
-
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-fn mmap_bfmi_readonly(_path: &Path) -> io::Result<BfmiBacking> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "filesystem mmap is not available on wasm32-unknown-unknown; use from_bytes or PagedCacheBacking",
-    ))
-}
-
 /// Zero-copy `.bfmi` UTF-8 8-level Wavelet Matrix + Sampled SA/ISA index.
 pub struct BfmiIndex {
-    backing: BfmiBacking,
+    backing: Backing,
     header: BfmiHeader,
     c_table: [usize; 257],
     wm_zeros: [usize; 8],
@@ -849,18 +707,17 @@ impl BfmiIndex {
         Ok(bytes.len())
     }
 
-    /// Open a `.bfmi` file via zero-copy read-only `mmap` (on Unix) and verify CRCs.
+    /// Open a `.bfmi` file via zero-copy read-only `mmap` (on Unix) and verify length + CRCs.
     pub fn open(path: &Path) -> io::Result<Self> {
-        let backing = mmap_bfmi_readonly(path)?;
-        Self::from_backing(backing)
+        open_mmap_readonly_checked(path, Self::from_backing)
     }
 
     /// Construct a `BfmiIndex` from an in-memory `.bfmi` byte buffer and verify CRCs.
     pub fn from_bytes(bytes: Vec<u8>) -> io::Result<Self> {
-        Self::from_backing(BfmiBacking::Owned(bytes))
+        Self::from_backing(Backing::Owned(bytes))
     }
 
-    fn from_backing(backing: BfmiBacking) -> io::Result<Self> {
+    fn from_backing(backing: Backing) -> io::Result<Self> {
         let slice = backing.as_slice();
         if slice.len() < BFMI_HEADER_LEN {
             return Err(io::Error::new(
@@ -1018,10 +875,10 @@ impl BfmiIndex {
         let expected_end = span_table_off
             .checked_add(span_bytes)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "span_table end overflow"))?;
-        if expected_end > slice.len() {
+        if expected_end != slice.len() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "truncated .bfmi SA/ISA/span section",
+                ".bfmi file length mismatch against SA/ISA/span sections",
             ));
         }
 

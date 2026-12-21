@@ -534,7 +534,16 @@ impl Tombstone {
     }
 }
 
-/// Backing buffer for `Bpack`: read-only POSIX `mmap` on Unix, or owned bytes.
+/// Backing buffer for `Bpack` / `BsrcStore` / `MappedMemoryPack` / `BfmiIndex`:
+/// read-only POSIX `mmap` on Unix, or owned bytes.
+///
+/// # Operational Preconditions (`Backing::Mmap`)
+/// `Backing::Mmap` assumes the underlying file inode is immutable for the entire lifetime
+/// of the mapping. External processes must **never** overwrite in-place or truncate a mapped
+/// `.bpack` / `.bmem` / `.bsrc` / `.bfmi` file (use atomic write-to-temp + `sync_all` + `rename`
+/// for replacements; mount external/untrusted pack directories read-only when possible).
+/// Truncating a mapped file externally can trigger `SIGBUS`; mutating bytes in-place
+/// violates Rust's immutable `&[u8]` aliasing guarantee.
 pub(crate) enum Backing {
     #[cfg(unix)]
     Mmap {
@@ -544,7 +553,9 @@ pub(crate) enum Backing {
     Owned(Vec<u8>),
 }
 
-// Safety: Mmap is read-only (`PROT_READ | MAP_PRIVATE`) and immutable for its lifetime.
+// Safety: `Backing::Mmap` maps the file `PROT_READ | MAP_PRIVATE` and relies on the
+// operational precondition that the backing inode is immutable for the mapping's lifetime
+// (no external in-place overwrite or truncation).
 #[cfg(unix)]
 unsafe impl Send for Backing {}
 #[cfg(unix)]
@@ -558,8 +569,9 @@ impl Backing {
                 if *len == 0 {
                     &[]
                 } else {
-                    // Safety: ptr was mapped for `len` bytes (validated `1..=isize::MAX as usize`
-                    // in `validate_mmap_len`) and stays valid until Drop.
+                    // Safety: `ptr` was mapped for `len` bytes (`1..=isize::MAX as usize`,
+                    // verified against `fstat` length before and after `mmap`) and stays
+                    // valid until `Drop`, under the immutable-inode precondition above.
                     unsafe { std::slice::from_raw_parts(*ptr as *const u8, *len) }
                 }
             }
@@ -644,7 +656,7 @@ fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &[u8] {
     &s.as_bytes()[..end]
 }
 
-#[cfg(any(unix, test))]
+#[cfg(any(not(all(target_arch = "wasm32", target_os = "unknown")), test))]
 fn validate_mmap_len(raw_len: u64) -> io::Result<usize> {
     let len = usize::try_from(raw_len).map_err(|_| {
         io::Error::new(
@@ -668,14 +680,108 @@ fn validate_mmap_len(raw_len: u64) -> io::Result<usize> {
 }
 
 #[cfg(unix)]
-pub(crate) fn mmap_readonly(path: &Path) -> io::Result<Backing> {
+const fn unix_open_nonblock_flags() -> core::ffi::c_int {
+    // Open with O_NONBLOCK (plus O_NOCTTY where known) so opening a FIFO with no
+    // writer or a TTY device returns immediately and fails closed at the descriptor-
+    // based `meta.is_file()` check instead of blocking indefinitely.
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        not(any(
+            target_arch = "mips",
+            target_arch = "mips32r6",
+            target_arch = "mips64",
+            target_arch = "mips64r6",
+            target_arch = "sparc",
+            target_arch = "sparc64"
+        ))
+    ))]
+    {
+        0o4000 | 0o400 // O_NONBLOCK | O_NOCTTY
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "mips",
+            target_arch = "mips32r6",
+            target_arch = "mips64",
+            target_arch = "mips64r6"
+        )
+    ))]
+    {
+        0x0080 | 0x0800 // O_NONBLOCK | O_NOCTTY
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "sparc", target_arch = "sparc64")
+    ))]
+    {
+        0x4000 | 0x8000 // O_NONBLOCK | O_NOCTTY
+    }
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    {
+        0x0004 | 0x20000 // O_NONBLOCK | O_NOCTTY
+    }
+    #[cfg(any(
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0004 | 0x8000 // O_NONBLOCK | O_NOCTTY
+    }
+    #[cfg(any(target_os = "solaris", target_os = "illumos"))]
+    {
+        0x0080 | 0x0800 // O_NONBLOCK | O_NOCTTY
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "solaris",
+        target_os = "illumos"
+    )))]
+    {
+        0
+    }
+}
+
+/// Open `path` via read-only `mmap` (on Unix), run container validation (`build`),
+/// and verify that the open file's `fstat` byte length matches the mapped length both
+/// immediately after `mmap` and after header/metadata validation completes.
+///
+/// Rejects non-regular files (`!meta.is_file()`). Relies on the operational precondition
+/// that external processes do not overwrite in-place or truncate mapped files (publish by
+/// atomic write+rename; a read-only mount is recommended).
+#[cfg(unix)]
+pub(crate) fn open_mmap_readonly_checked<T, F>(path: &Path, build: F) -> io::Result<T>
+where
+    F: FnOnce(Backing) -> io::Result<T>,
+{
     use core::ffi::{c_int, c_void};
+    use std::fs::OpenOptions;
+    use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::io::AsRawFd;
     const PROT_READ: c_int = 1;
     const MAP_PRIVATE: c_int = 2;
 
-    let file = File::open(path)?;
-    let raw_len = file.metadata()?.len();
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(unix_open_nonblock_flags())
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "mapped pack path must be a regular file",
+        ));
+    }
+    let raw_len = meta.len();
     let len = validate_mmap_len(raw_len)?;
 
     // Use the exact target ABI 64-bit `off_t` (`i64`) for `mmap`:
@@ -739,6 +845,9 @@ pub(crate) fn mmap_readonly(path: &Path) -> io::Result<Backing> {
         return Err(io::Error::last_os_error());
     }
 
+    // Wrap immediately so any validation failure below cleanly unmaps via `Drop`.
+    let backing = Backing::Mmap { ptr, len };
+
     // Advise random access (MADV_RANDOM = 1 on Linux/macOS/BSD) for Block-Max WAND jumps.
     #[cfg(any(
         target_os = "linux",
@@ -759,20 +868,87 @@ pub(crate) fn mmap_readonly(path: &Path) -> io::Result<Backing> {
         }
     }
 
-    Ok(Backing::Mmap { ptr, len })
+    let post_mmap_len = file.metadata()?.len();
+    if post_mmap_len != raw_len || backing.as_slice().len() != len {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "mapped file length mismatch immediately after mmap",
+        ));
+    }
+
+    let value = build(backing)?;
+
+    let post_parse_len = file.metadata()?.len();
+    if post_parse_len != raw_len {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "mapped file length changed during open validation",
+        ));
+    }
+
+    Ok(value)
+}
+
+#[cfg(unix)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn mmap_readonly(path: &Path) -> io::Result<Backing> {
+    open_mmap_readonly_checked(path, Ok)
 }
 
 #[cfg(all(not(unix), not(all(target_arch = "wasm32", target_os = "unknown"))))]
+pub(crate) fn open_mmap_readonly_checked<T, F>(path: &Path, build: F) -> io::Result<T>
+where
+    F: FnOnce(Backing) -> io::Result<T>,
+{
+    let mut file = File::open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "mapped pack path must be a regular file",
+        ));
+    }
+    let raw_len = meta.len();
+    let len = validate_mmap_len(raw_len)?;
+    let mut bytes = Vec::with_capacity(len);
+    io::Read::read_to_end(&mut file, &mut bytes)?;
+    if bytes.len() != len || file.metadata()?.len() != raw_len {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "file length mismatch during open",
+        ));
+    }
+    let value = build(Backing::Owned(bytes))?;
+    if file.metadata()?.len() != raw_len {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "file length changed during open validation",
+        ));
+    }
+    Ok(value)
+}
+
+#[cfg(all(not(unix), not(all(target_arch = "wasm32", target_os = "unknown"))))]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn mmap_readonly(path: &Path) -> io::Result<Backing> {
-    Ok(Backing::Owned(std::fs::read(path)?))
+    open_mmap_readonly_checked(path, Ok)
 }
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-pub(crate) fn mmap_readonly(_path: &Path) -> io::Result<Backing> {
+pub(crate) fn open_mmap_readonly_checked<T, F>(_path: &Path, _build: F) -> io::Result<T>
+where
+    F: FnOnce(Backing) -> io::Result<T>,
+{
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "filesystem mmap is not available on wasm32-unknown-unknown; use PagedBpackEdgeView or Bpack::from_bytes",
     ))
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn mmap_readonly(_path: &Path) -> io::Result<Backing> {
+    open_mmap_readonly_checked(_path, Ok)
 }
 
 /// Options controlling `.bpack` compilation.
@@ -1436,18 +1612,28 @@ impl<'a> ParsedPhoneticSub<'a> {
         let mut hi = num_b;
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            let k = read_u16_le(buckets, mid * 12);
+            let Some(base) = mid.checked_mul(12) else {
+                return;
+            };
+            let Some(end_entry) = base.checked_add(12) else {
+                return;
+            };
+            if end_entry > buckets.len() {
+                return;
+            }
+            let k = read_u16_le(buckets, base);
             if k < target_key {
                 lo = mid + 1;
             } else if k > target_key {
                 hi = mid;
             } else {
-                let start = read_u32_le(buckets, mid * 12 + 4) as usize;
-                let count = read_u32_le(buckets, mid * 12 + 8) as usize;
+                let start = read_u32_le(buckets, base + 4) as usize;
+                let count = read_u32_le(buckets, base + 8) as usize;
                 if let Some(end) = start.checked_add(count) {
-                    if let Some(byte_end) = end.checked_mul(4) {
+                    if let (Some(byte_start), Some(byte_end)) =
+                        (start.checked_mul(4), end.checked_mul(4))
+                    {
                         if byte_end <= ids_buf.len() {
-                            let byte_start = start * 4;
                             for chunk in ids_buf[byte_start..byte_end].chunks_exact(4) {
                                 out.push(u32::from_le_bytes(chunk.try_into().unwrap()));
                             }
@@ -1464,7 +1650,10 @@ impl<'a> ParsedPhoneticSub<'a> {
         if idx >= self.num_skels {
             return None;
         }
-        let base = idx * 24;
+        let base = idx.checked_mul(24)?;
+        if base.checked_add(24)? > self.skel_entries.len() {
+            return None;
+        }
         let str_off = read_u32_le(self.skel_entries, base) as usize;
         let df = read_u32_le(self.skel_entries, base + 4);
         let post_off = usize::try_from(read_u64_le(self.skel_entries, base + 8)).ok()?;
@@ -2106,8 +2295,7 @@ impl Bpack {
     /// and the $O(1)$ header + directory checksum in `< 50 µs` without page-faulting payload
     /// sections (call [`Bpack::verify_integrity`] for an explicit full-payload FNV-1a scan).
     pub fn open(path: &Path) -> io::Result<Self> {
-        let backing = mmap_readonly(path)?;
-        Self::from_backing(backing, false)
+        open_mmap_readonly_checked(path, |backing| Self::from_backing(backing, false))
     }
 
     /// Construct a `Bpack` directly from owned bytes, verifying full header and payload integrity.
@@ -2777,7 +2965,11 @@ impl Bpack {
         let mut hi = n;
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            let base = mid * stride;
+            let base = mid.checked_mul(stride)?;
+            let end = base.checked_add(stride)?;
+            if end > dict.len() {
+                return None;
+            }
             let k = read_u64_le(dict, base);
             if k < key {
                 lo = mid + 1;
@@ -2785,9 +2977,9 @@ impl Bpack {
                 hi = mid;
             } else {
                 return if stride == 40 {
-                    Some(decode_dict_entry_v2(&dict[base..base + 40]))
+                    Some(decode_dict_entry_v2(&dict[base..end]))
                 } else {
-                    Some(decode_dict_entry_v1_as_v2(&dict[base..base + 32]))
+                    Some(decode_dict_entry_v1_as_v2(&dict[base..end]))
                 };
             }
         }
@@ -3075,6 +3267,7 @@ impl Bpack {
         let mut best_skel_weight: HashMap<(bool, u32), f64> = HashMap::new();
         let mut cand_sids: Vec<u32> = Vec::new();
 
+        let max_facts = self.header.num_facts as usize;
         for qt in q_phon {
             if qt.skeleton.len() < 2 {
                 continue;
@@ -3115,9 +3308,13 @@ impl Bpack {
             cand_sids.dedup();
 
             for &sid in &cand_sids {
-                let Some((skel_str, df, _)) = target.skel_record(sid) else {
+                let Some((skel_str, df, post_bytes)) = target.skel_record(sid) else {
                     continue;
                 };
+                let df_usize = df as usize;
+                if df_usize == 0 || df_usize > max_facts || df_usize > post_bytes.len() {
+                    continue;
+                }
                 if !crate::reasoning::phonetic_skeletons_match(&qt.skeleton, skel_str) {
                     continue;
                 }
@@ -3143,37 +3340,28 @@ impl Bpack {
             let Some((_, df, post_bytes)) = target.skel_record(sid) else {
                 continue;
             };
-            let mut pos = 0usize;
-            let mut prev = 0u32;
-            let mut idx = 0u32;
-            while idx < df && pos < post_bytes.len() {
-                let Some(delta) = read_varint(post_bytes, &mut pos) else {
-                    break;
-                };
-                let dense_id = if idx == 0 {
-                    delta
-                } else {
-                    prev.saturating_add(delta)
-                };
-                prev = dense_id;
-                idx += 1;
-
-                if tombstone.is_some_and(|t| t.is_dead(dense_id)) {
-                    continue;
-                }
-                let Some(meta) = self.fact_meta_v2(dense_id) else {
-                    continue;
-                };
-                if meta.is_superseded() {
-                    continue;
-                }
-                if let Some(mask) = facet_filter {
-                    if (meta.facet_mask & mask) == 0 {
-                        continue;
+            let _ = visit_delta_block_docs_checked(
+                post_bytes,
+                df as usize,
+                max_facts,
+                |dense_id| {
+                    if tombstone.is_some_and(|t| t.is_dead(dense_id)) {
+                        return;
                     }
-                }
-                *scores.entry(dense_id).or_insert(0.0) += weight;
-            }
+                    let Some(meta) = self.fact_meta_v2(dense_id) else {
+                        return;
+                    };
+                    if meta.is_superseded() {
+                        return;
+                    }
+                    if let Some(mask) = facet_filter {
+                        if (meta.facet_mask & mask) == 0 {
+                            return;
+                        }
+                    }
+                    *scores.entry(dense_id).or_insert(0.0) += weight;
+                },
+            );
         }
 
         let mut out: Vec<BpackHit> = scores
@@ -3472,6 +3660,218 @@ impl Ord for HeapHit {
     }
 }
 
+/// Parse a v1 12-byte interleaved block header at `off`:
+/// `(last_doc, raw_block_max_bits, count, payload_start, next_off)`.
+#[inline]
+fn decode_v1_block_header(data: &[u8], off: usize) -> Option<(u32, u32, usize, usize, usize)> {
+    let payload_start = off.checked_add(12)?;
+    let hdr = data.get(off..payload_start)?;
+    let last_doc = read_u32_le(hdr, 0);
+    let max_bits = read_u32_le(hdr, 4);
+    let count = read_u16_le(hdr, 8) as usize;
+    let payload_len = read_u16_le(hdr, 10) as usize;
+    let next_off = payload_start.checked_add(payload_len)?;
+    if next_off > data.len() {
+        return None;
+    }
+    Some((last_doc, max_bits, count, payload_start, next_off))
+}
+
+/// Return the validated 12-byte v2 skip entry slice at `idx`.
+#[inline]
+fn decode_v2_skip_entry(
+    data: &[u8],
+    skip_table_bytes: usize,
+    num_blocks: usize,
+    idx: usize,
+) -> Option<&[u8]> {
+    if idx >= num_blocks {
+        return None;
+    }
+    let base = idx.checked_mul(12)?;
+    let end = base.checked_add(12)?;
+    if end <= skip_table_bytes {
+        data.get(base..end)
+    } else {
+        None
+    }
+}
+
+/// Return validated `(abs_start, abs_end)` payload bounds for v2 block `idx`.
+#[inline]
+fn decode_v2_payload_bounds(
+    data: &[u8],
+    skip_table_bytes: usize,
+    num_blocks: usize,
+    idx: usize,
+) -> Option<(usize, usize)> {
+    let rel_start = if idx == 0 {
+        0usize
+    } else {
+        let prev_idx = idx.checked_sub(1)?;
+        let prev_entry = decode_v2_skip_entry(data, skip_table_bytes, num_blocks, prev_idx)?;
+        read_u32_le(prev_entry, 8) as usize
+    };
+    let cur_entry = decode_v2_skip_entry(data, skip_table_bytes, num_blocks, idx)?;
+    let rel_end = read_u32_le(cur_entry, 8) as usize;
+    let abs_start = skip_table_bytes.checked_add(rel_start)?;
+    let abs_end = skip_table_bytes.checked_add(rel_end)?;
+    if abs_start <= abs_end && abs_end <= data.len() {
+        Some((abs_start, abs_end))
+    } else {
+        None
+    }
+}
+
+/// Validate that `payload` encodes exactly `expected_count` delta-varint doc IDs
+/// with no malformed/truncated varint, no `u32` delta overflow, no trailing bytes,
+/// and `1 <= expected_count <= max_count.min(payload.len())`.
+///
+/// Performs zero heap allocations.
+fn validate_delta_block_docs(payload: &[u8], expected_count: usize, max_count: usize) -> bool {
+    if expected_count == 0 || expected_count > max_count || expected_count > payload.len() {
+        return false;
+    }
+    let mut pos = 0usize;
+    let mut prev = 0u32;
+    for i in 0..expected_count {
+        let Some(delta) = read_varint(payload, &mut pos) else {
+            return false;
+        };
+        prev = if i == 0 {
+            delta
+        } else {
+            let Some(next_doc) = prev.checked_add(delta) else {
+                return false;
+            };
+            next_doc
+        };
+    }
+    pos == payload.len()
+}
+
+/// Validate `payload` with zero heap allocation and then stream each decoded doc ID
+/// directly to `visit`. Guarantees atomic fail-closed behavior (if validation fails,
+/// `visit` is never invoked) without materializing a scratch `Vec<u32>`.
+fn visit_delta_block_docs_checked<F>(
+    payload: &[u8],
+    expected_count: usize,
+    max_count: usize,
+    mut visit: F,
+) -> bool
+where
+    F: FnMut(u32),
+{
+    if !validate_delta_block_docs(payload, expected_count, max_count) {
+        return false;
+    }
+    let mut pos = 0usize;
+    let mut prev = 0u32;
+    for i in 0..expected_count {
+        let Some(delta) = read_varint(payload, &mut pos) else {
+            return false;
+        };
+        let doc = if i == 0 {
+            delta
+        } else {
+            let Some(next_doc) = prev.checked_add(delta) else {
+                return false;
+            };
+            next_doc
+        };
+        prev = doc;
+        visit(doc);
+    }
+    true
+}
+
+/// Decode `expected_count` delta-encoded varint doc IDs from `payload` into `out`.
+/// On any malformed/truncated varint, delta overflow, count mismatch, trailing bytes,
+/// `expected_count > payload.len()`, or allocation failure, truncates `out` back to
+/// its length on entry and returns `false`.
+fn decode_delta_block_docs(payload: &[u8], expected_count: usize, out: &mut Vec<u32>) -> bool {
+    if expected_count == 0 || expected_count > payload.len() {
+        return false;
+    }
+    if expected_count > BLOCK_SIZE
+        && !validate_delta_block_docs(payload, expected_count, payload.len())
+    {
+        return false;
+    }
+    if out.try_reserve_exact(expected_count).is_err() {
+        return false;
+    }
+    let start_len = out.len();
+    let mut pos = 0usize;
+    let mut prev = 0u32;
+    for i in 0..expected_count {
+        let Some(delta) = read_varint(payload, &mut pos) else {
+            out.truncate(start_len);
+            return false;
+        };
+        let doc = if i == 0 {
+            delta
+        } else {
+            let Some(next_doc) = prev.checked_add(delta) else {
+                out.truncate(start_len);
+                return false;
+            };
+            next_doc
+        };
+        out.push(doc);
+        prev = doc;
+    }
+    if pos != payload.len() {
+        out.truncate(start_len);
+        return false;
+    }
+    true
+}
+
+/// Decode `expected_count` delta-encoded varint doc IDs from `payload` and append remapped
+/// live doc IDs to `out`. On any malformed/truncated varint, delta overflow, count mismatch,
+/// `expected_count > payload.len().min(remap.len())`, trailing bytes, or allocation failure,
+/// truncates `out` back to its length on entry and returns `false`.
+fn decode_delta_block_remapped(
+    payload: &[u8],
+    expected_count: usize,
+    remap: &[u32],
+    out: &mut Vec<u32>,
+) -> bool {
+    if !validate_delta_block_docs(payload, expected_count, remap.len()) {
+        return false;
+    }
+    let start_len = out.len();
+    let mut pos = 0usize;
+    let mut prev = 0u32;
+    for i in 0..expected_count {
+        let Some(delta) = read_varint(payload, &mut pos) else {
+            out.truncate(start_len);
+            return false;
+        };
+        let doc = if i == 0 {
+            delta
+        } else {
+            let Some(next_doc) = prev.checked_add(delta) else {
+                out.truncate(start_len);
+                return false;
+            };
+            next_doc
+        };
+        prev = doc;
+        if let Some(&new_d) = remap.get(doc as usize) {
+            if new_d != u32::MAX {
+                if out.try_reserve(1).is_err() {
+                    out.truncate(start_len);
+                    return false;
+                }
+                out.push(new_d);
+            }
+        }
+    }
+    true
+}
+
 /// Lazy cursor over Block-Max encoded postings for one term (supporting both
 /// `.bpack` v2 separated `BlockSkipEntry[]` $O(\log B)$ binary/galloping skips
 /// and legacy `.bpack` v1 interleaved 12B block headers).
@@ -3519,12 +3919,16 @@ impl<'a> BlockCursor<'a> {
         zero_surp_block_ub: f32,
         separated_skip: bool,
     ) -> Self {
-        let skip_table_bytes = if separated_skip {
-            num_blocks.saturating_mul(12)
+        let (skip_table_bytes, valid) = if num_blocks == 0 {
+            (0, false)
+        } else if separated_skip {
+            match num_blocks.checked_mul(12) {
+                Some(bytes) if bytes <= data.len() => (bytes, true),
+                _ => (0, false),
+            }
         } else {
-            0
+            (0, true)
         };
-        let valid = num_blocks > 0 && (!separated_skip || skip_table_bytes <= data.len());
         let global_max = if zero_surp_block_ub > 0.0 {
             zero_surp_block_ub
         } else {
@@ -3568,8 +3972,14 @@ impl<'a> BlockCursor<'a> {
     }
 
     #[inline]
-    fn v2_skip_last_doc(&self, idx: usize) -> u32 {
-        read_u32_le(self.data, idx * 12)
+    fn v2_skip_entry(&self, idx: usize) -> Option<&'a [u8]> {
+        decode_v2_skip_entry(self.data, self.skip_table_bytes, self.num_blocks, idx)
+    }
+
+    #[inline]
+    fn v2_skip_last_doc(&self, idx: usize) -> Option<u32> {
+        let entry = self.v2_skip_entry(idx)?;
+        Some(read_u32_le(entry, 0))
     }
 
     #[inline]
@@ -3582,25 +3992,14 @@ impl<'a> BlockCursor<'a> {
     }
 
     #[inline]
-    fn v2_skip_max_score(&self, idx: usize) -> f32 {
-        self.scale_block_max(f32::from_bits(read_u32_le(self.data, idx * 12 + 4)))
+    fn v2_skip_max_score(&self, idx: usize) -> Option<f32> {
+        let entry = self.v2_skip_entry(idx)?;
+        Some(self.scale_block_max(f32::from_bits(read_u32_le(entry, 4))))
     }
 
     #[inline]
     fn v2_payload_bounds(&self, idx: usize) -> Option<(usize, usize)> {
-        let rel_start = if idx == 0 {
-            0usize
-        } else {
-            read_u32_le(self.data, (idx - 1) * 12 + 8) as usize
-        };
-        let rel_end = read_u32_le(self.data, idx * 12 + 8) as usize;
-        let abs_start = self.skip_table_bytes.checked_add(rel_start)?;
-        let abs_end = self.skip_table_bytes.checked_add(rel_end)?;
-        if abs_start <= abs_end && abs_end <= self.data.len() {
-            Some((abs_start, abs_end))
-        } else {
-            None
-        }
+        decode_v2_payload_bounds(self.data, self.skip_table_bytes, self.num_blocks, idx)
     }
 
     /// Galloping (exponential) + binary search over contiguous 12B `BlockSkipEntry[]`
@@ -3610,28 +4009,45 @@ impl<'a> BlockCursor<'a> {
         if start_idx >= self.num_blocks {
             return None;
         }
-        if self.v2_skip_last_doc(start_idx) >= target_doc {
+        if self.v2_skip_last_doc(start_idx)? >= target_doc {
             return Some(start_idx);
         }
         let mut prev = start_idx;
         let mut step = 1usize;
-        let mut hi = start_idx + 1;
-        while hi < self.num_blocks && self.v2_skip_last_doc(hi) < target_doc {
+        let mut hi = start_idx.checked_add(1)?;
+        while hi < self.num_blocks && self.v2_skip_last_doc(hi)? < target_doc {
             prev = hi;
-            step = step.saturating_mul(2);
-            hi = start_idx.saturating_add(step);
+            match step.checked_mul(2).and_then(|next_step| {
+                start_idx
+                    .checked_add(next_step)
+                    .map(|next_hi| (next_step, next_hi))
+            }) {
+                Some((next_step, next_hi)) => {
+                    step = next_step;
+                    hi = next_hi;
+                }
+                None => {
+                    hi = self.num_blocks;
+                    break;
+                }
+            }
         }
-        let mut lo = prev + 1;
-        let mut right = hi.min(self.num_blocks - 1) + 1;
+        let mut lo = prev.checked_add(1)?;
+        let mut right = if hi < self.num_blocks {
+            hi.checked_add(1)?
+        } else {
+            self.num_blocks
+        };
         while lo < right {
-            let mid = lo + (right - lo) / 2;
-            if self.v2_skip_last_doc(mid) < target_doc {
-                lo = mid + 1;
+            let span = right.checked_sub(lo)?;
+            let mid = lo.checked_add(span / 2)?;
+            if self.v2_skip_last_doc(mid)? < target_doc {
+                lo = mid.checked_add(1)?;
             } else {
                 right = mid;
             }
         }
-        if lo < self.num_blocks && self.v2_skip_last_doc(lo) >= target_doc {
+        if lo < self.num_blocks && self.v2_skip_last_doc(lo)? >= target_doc {
             Some(lo)
         } else {
             None
@@ -3644,18 +4060,25 @@ impl<'a> BlockCursor<'a> {
             return;
         }
         if self.separated_skip {
-            self.cur_block_last = self.v2_skip_last_doc(self.block_idx);
-            self.cur_block_max = self.v2_skip_max_score(self.block_idx);
-        } else {
-            if self.block_offset + 12 > self.data.len() {
+            let (Some(last_doc), Some(max_score)) = (
+                self.v2_skip_last_doc(self.block_idx),
+                self.v2_skip_max_score(self.block_idx),
+            ) else {
                 self.exhausted = true;
                 return;
-            }
-            let off = self.block_offset;
-            self.cur_block_last = read_u32_le(self.data, off);
-            self.cur_block_max = self.scale_block_max(f32::from_bits(read_u32_le(self.data, off + 4)));
-            let payload_len = read_u16_le(self.data, off + 10) as usize;
-            self.cur_block_next_off = off + 12 + payload_len;
+            };
+            self.cur_block_last = last_doc;
+            self.cur_block_max = max_score;
+        } else {
+            let Some((last_doc, max_bits, _count, _payload_start, next_off)) =
+                decode_v1_block_header(self.data, self.block_offset)
+            else {
+                self.exhausted = true;
+                return;
+            };
+            self.cur_block_last = last_doc;
+            self.cur_block_max = self.scale_block_max(f32::from_bits(max_bits));
+            self.cur_block_next_off = next_off;
         }
     }
 
@@ -3665,78 +4088,49 @@ impl<'a> BlockCursor<'a> {
         }
         self.block_docs.clear();
         self.in_block_pos = 0;
-        if self.separated_skip {
+        let ok = if self.separated_skip {
             let Some((p_start, p_end)) = self.v2_payload_bounds(self.block_idx) else {
                 self.exhausted = true;
                 return;
             };
-            let payload = &self.data[p_start..p_end];
-            let expected_count = if self.block_idx + 1 < self.num_blocks {
+            let Some(payload) = self.data.get(p_start..p_end) else {
+                self.exhausted = true;
+                return;
+            };
+            let expected_count = if self
+                .block_idx
+                .checked_add(1)
+                .is_some_and(|next| next < self.num_blocks)
+            {
                 BLOCK_SIZE
             } else {
-                self.total_df
-                    .saturating_sub(self.block_idx * BLOCK_SIZE)
-                    .min(BLOCK_SIZE)
+                let Some(prev_docs) = self.block_idx.checked_mul(BLOCK_SIZE) else {
+                    self.exhausted = true;
+                    return;
+                };
+                let Some(rem) = self.total_df.checked_sub(prev_docs) else {
+                    self.exhausted = true;
+                    return;
+                };
+                rem.min(BLOCK_SIZE)
             };
-            let mut pos = 0usize;
-            let mut prev = 0u32;
-            let mut i = 0usize;
-            while pos < payload.len() && (expected_count == 0 || i < expected_count) {
-                let Some(delta) = read_varint(payload, &mut pos) else {
-                    break;
-                };
-                let doc = if i == 0 {
-                    delta
-                } else {
-                    let Some(next_doc) = prev.checked_add(delta) else {
-                        self.exhausted = true;
-                        break;
-                    };
-                    next_doc
-                };
-                self.block_docs.push(doc);
-                prev = doc;
-                i += 1;
-            }
+            decode_delta_block_docs(payload, expected_count, &mut self.block_docs)
         } else {
-            let off = self.block_offset;
-            if off.checked_add(12).is_none_or(|e| e > self.data.len()) {
-                self.exhausted = true;
-                return;
-            }
-            let count = read_u16_le(self.data, off + 8) as usize;
-            let payload_len = read_u16_le(self.data, off + 10) as usize;
-            let Some(end) = (off + 12).checked_add(payload_len) else {
+            let Some((_last_doc, _max_bits, count, payload_start, end)) =
+                decode_v1_block_header(self.data, self.block_offset)
+            else {
                 self.exhausted = true;
                 return;
             };
-            if end > self.data.len() {
+            let Some(payload) = self.data.get(payload_start..end) else {
                 self.exhausted = true;
                 return;
-            }
-            let payload = &self.data[off + 12..end];
-            let mut pos = 0usize;
-            let mut prev = 0u32;
-            for i in 0..count {
-                if let Some(delta) = read_varint(payload, &mut pos) {
-                    let doc = if i == 0 {
-                        delta
-                    } else {
-                        let Some(next_doc) = prev.checked_add(delta) else {
-                            self.exhausted = true;
-                            break;
-                        };
-                        next_doc
-                    };
-                    self.block_docs.push(doc);
-                    prev = doc;
-                } else {
-                    break;
-                }
-            }
-        }
+            };
+            decode_delta_block_docs(payload, count, &mut self.block_docs)
+        };
         self.decoded_block_idx = Some(self.block_idx);
-        if self.block_docs.is_empty() {
+        if !ok || self.block_docs.is_empty() {
+            self.block_docs.clear();
             self.exhausted = true;
         }
     }
@@ -3749,19 +4143,19 @@ impl<'a> BlockCursor<'a> {
         }
         if self.separated_skip {
             let b_idx = self.v2_find_block_from(self.block_idx, target_doc)?;
-            return Some((self.v2_skip_max_score(b_idx), self.v2_skip_last_doc(b_idx)));
+            return Some((self.v2_skip_max_score(b_idx)?, self.v2_skip_last_doc(b_idx)?));
         }
         let mut b_idx = self.block_idx;
         let mut off = self.block_offset;
-        while b_idx < self.num_blocks && off + 12 <= self.data.len() {
-            let last_doc = read_u32_le(self.data, off);
-            let b_max = self.scale_block_max(f32::from_bits(read_u32_le(self.data, off + 4)));
-            let payload_len = read_u16_le(self.data, off + 10) as usize;
+        while b_idx < self.num_blocks {
+            let (last_doc, max_bits, _count, _payload_start, next_off) =
+                decode_v1_block_header(self.data, off)?;
+            let b_max = self.scale_block_max(f32::from_bits(max_bits));
             if last_doc >= target_doc {
                 return Some((b_max, last_doc));
             }
-            off += 12 + payload_len;
-            b_idx += 1;
+            off = next_off;
+            b_idx = b_idx.checked_add(1)?;
         }
         None
     }
@@ -3770,11 +4164,19 @@ impl<'a> BlockCursor<'a> {
         if self.exhausted {
             return;
         }
-        self.in_block_pos += 1;
+        let Some(next_pos) = self.in_block_pos.checked_add(1) else {
+            self.exhausted = true;
+            return;
+        };
+        self.in_block_pos = next_pos;
         if self.in_block_pos < self.block_docs.len() {
             return;
         }
-        self.block_idx += 1;
+        let Some(next_block) = self.block_idx.checked_add(1) else {
+            self.exhausted = true;
+            return;
+        };
+        self.block_idx = next_block;
         if !self.separated_skip {
             self.block_offset = self.cur_block_next_off;
         }
@@ -3784,7 +4186,7 @@ impl<'a> BlockCursor<'a> {
         }
         self.read_current_block_header();
         if !self.exhausted {
-            stats.blocks_decoded += 1;
+            stats.blocks_decoded = stats.blocks_decoded.saturating_add(1);
             self.decode_current_block();
         }
     }
@@ -3795,23 +4197,35 @@ impl<'a> BlockCursor<'a> {
         }
         if self.cur_block_last < target_doc {
             if self.separated_skip {
-                match self.v2_find_block_from(self.block_idx + 1, target_doc) {
+                let Some(next_start) = self.block_idx.checked_add(1) else {
+                    self.exhausted = true;
+                    return;
+                };
+                match self.v2_find_block_from(next_start, target_doc) {
                     Some(target_idx) => {
-                        stats.blocks_skipped += target_idx - self.block_idx;
+                        if let Some(skipped) = target_idx.checked_sub(self.block_idx) {
+                            stats.blocks_skipped = stats.blocks_skipped.saturating_add(skipped);
+                        }
                         self.block_idx = target_idx;
                         self.read_current_block_header();
                     }
                     None => {
-                        stats.blocks_skipped += self.num_blocks - self.block_idx;
+                        if let Some(skipped) = self.num_blocks.checked_sub(self.block_idx) {
+                            stats.blocks_skipped = stats.blocks_skipped.saturating_add(skipped);
+                        }
                         self.exhausted = true;
                         return;
                     }
                 }
             } else {
                 while !self.exhausted && self.cur_block_last < target_doc {
-                    self.block_idx += 1;
+                    let Some(next_block) = self.block_idx.checked_add(1) else {
+                        self.exhausted = true;
+                        return;
+                    };
+                    self.block_idx = next_block;
                     self.block_offset = self.cur_block_next_off;
-                    stats.blocks_skipped += 1;
+                    stats.blocks_skipped = stats.blocks_skipped.saturating_add(1);
                     if self.block_idx >= self.num_blocks {
                         self.exhausted = true;
                         return;
@@ -3824,18 +4238,35 @@ impl<'a> BlockCursor<'a> {
             return;
         }
         if self.decoded_block_idx != Some(self.block_idx) {
-            stats.blocks_decoded += 1;
+            stats.blocks_decoded = stats.blocks_decoded.saturating_add(1);
             self.decode_current_block();
         }
-        if self.exhausted || self.in_block_pos >= self.block_docs.len() {
+        let Some(slice) = self.block_docs.get(self.in_block_pos..) else {
+            self.exhausted = true;
+            return;
+        };
+        if self.exhausted || slice.is_empty() {
             self.exhausted = true;
             return;
         }
-        let slice = &self.block_docs[self.in_block_pos..];
         match slice.binary_search(&target_doc) {
-            Ok(rel) => self.in_block_pos += rel,
+            Ok(rel) => {
+                let Some(next_pos) = self.in_block_pos.checked_add(rel) else {
+                    self.exhausted = true;
+                    return;
+                };
+                if next_pos >= self.block_docs.len() {
+                    self.exhausted = true;
+                    return;
+                }
+                self.in_block_pos = next_pos;
+            }
             Err(rel) => {
-                self.in_block_pos += rel;
+                let Some(next_pos) = self.in_block_pos.checked_add(rel) else {
+                    self.exhausted = true;
+                    return;
+                };
+                self.in_block_pos = next_pos;
                 if self.in_block_pos >= self.block_docs.len() {
                     self.advance_one(stats);
                 }
@@ -3929,17 +4360,19 @@ impl<'a> ShardDictIter<'a> {
         if self.idx >= self.count {
             return None;
         }
-        let base = self.idx * self.stride;
+        let base = self.idx.checked_mul(self.stride)?;
+        let end = base.checked_add(self.stride)?;
+        let slice = self.dict.get(base..end)?;
         if self.stride == 40 {
-            Some(decode_dict_entry_v2(&self.dict[base..base + 40]))
+            Some(decode_dict_entry_v2(slice))
         } else {
-            Some(decode_dict_entry_v1_as_v2(&self.dict[base..base + 32]))
+            Some(decode_dict_entry_v1_as_v2(slice))
         }
     }
 
     #[inline]
     fn advance(&mut self) {
-        self.idx += 1;
+        self.idx = self.idx.checked_add(1).unwrap_or(self.count);
     }
 
     fn decode_remapped_into(&self, entry: &PostingDictEntryV2, remap: &[u32], out: &mut Vec<u32>) {
@@ -3955,12 +4388,12 @@ impl<'a> ShardDictIter<'a> {
         let Some(end) = start.checked_add(blen) else {
             return;
         };
-        if end > self.post.len() {
+        let Some(data) = self.post.get(start..end) else {
             return;
-        }
-        let data = &self.post[start..end];
+        };
         let num_blocks = entry.num_blocks as usize;
         let total_df = entry.df as usize;
+        let start_len = out.len();
 
         if self.separated_skip {
             let Some(skip_bytes) = num_blocks.checked_mul(12) else {
@@ -3970,72 +4403,50 @@ impl<'a> ShardDictIter<'a> {
                 return;
             }
             for b in 0..num_blocks {
-                let rel_start = if b == 0 {
-                    0usize
-                } else {
-                    read_u32_le(data, (b - 1) * 12 + 8) as usize
+                let Some((abs_start, abs_end)) =
+                    decode_v2_payload_bounds(data, skip_bytes, num_blocks, b)
+                else {
+                    out.truncate(start_len);
+                    return;
                 };
-                let rel_end = read_u32_le(data, b * 12 + 8) as usize;
-                let Some(abs_start) = skip_bytes.checked_add(rel_start) else {
-                    break;
+                let Some(payload) = data.get(abs_start..abs_end) else {
+                    out.truncate(start_len);
+                    return;
                 };
-                let Some(abs_end) = skip_bytes.checked_add(rel_end) else {
-                    break;
-                };
-                if abs_start > abs_end || abs_end > data.len() {
-                    break;
-                }
-                let payload = &data[abs_start..abs_end];
-                let expected = if b + 1 < num_blocks {
+                let expected = if b.checked_add(1).is_some_and(|n| n < num_blocks) {
                     BLOCK_SIZE
                 } else {
-                    total_df.saturating_sub(b * BLOCK_SIZE).min(BLOCK_SIZE)
-                };
-                let mut pos = 0usize;
-                let mut prev = 0u32;
-                let mut i = 0usize;
-                while pos < payload.len() && (expected == 0 || i < expected) {
-                    let Some(delta) = read_varint(payload, &mut pos) else {
-                        break;
+                    let Some(prev_docs) = b.checked_mul(BLOCK_SIZE) else {
+                        out.truncate(start_len);
+                        return;
                     };
-                    let doc = if i == 0 { delta } else { prev.saturating_add(delta) };
-                    prev = doc;
-                    i += 1;
-                    if let Some(&new_d) = remap.get(doc as usize) {
-                        if new_d != u32::MAX {
-                            out.push(new_d);
-                        }
-                    }
+                    let Some(rem) = total_df.checked_sub(prev_docs) else {
+                        out.truncate(start_len);
+                        return;
+                    };
+                    rem.min(BLOCK_SIZE)
+                };
+                if !decode_delta_block_remapped(payload, expected, remap, out) {
+                    out.truncate(start_len);
+                    return;
                 }
             }
         } else {
             let mut off = 0usize;
             for _ in 0..num_blocks {
-                if off.checked_add(12).is_none_or(|e| e > data.len()) {
-                    break;
-                }
-                let count = read_u16_le(data, off + 8) as usize;
-                let plen = read_u16_le(data, off + 10) as usize;
-                let Some(p_end) = (off + 12).checked_add(plen) else {
-                    break;
+                let Some((_last_doc, _max_bits, count, payload_start, p_end)) =
+                    decode_v1_block_header(data, off)
+                else {
+                    out.truncate(start_len);
+                    return;
                 };
-                if p_end > data.len() {
-                    break;
-                }
-                let payload = &data[off + 12..p_end];
-                let mut pos = 0usize;
-                let mut prev = 0u32;
-                for i in 0..count {
-                    let Some(delta) = read_varint(payload, &mut pos) else {
-                        break;
-                    };
-                    let doc = if i == 0 { delta } else { prev.saturating_add(delta) };
-                    prev = doc;
-                    if let Some(&new_d) = remap.get(doc as usize) {
-                        if new_d != u32::MAX {
-                            out.push(new_d);
-                        }
-                    }
+                let Some(payload) = data.get(payload_start..p_end) else {
+                    out.truncate(start_len);
+                    return;
+                };
+                if !decode_delta_block_remapped(payload, count, remap, out) {
+                    out.truncate(start_len);
+                    return;
                 }
                 off = p_end;
             }
@@ -4158,33 +4569,22 @@ fn remap_phonetic_subtable_into(
     shard_remap: &[u32],
     dest: &mut HashMap<String, Vec<u32>>,
 ) {
-    let mut local_ids = Vec::new();
+    let max_docs = shard_remap.len();
     for sid in 0..(sub.num_skels as u32) {
         let Some((skel_str, df, post_bytes)) = sub.skel_record(sid) else {
             continue;
         };
-        local_ids.clear();
-        let mut pos = 0usize;
-        let mut prev = 0u32;
-        let mut idx = 0u32;
-        while idx < df && pos < post_bytes.len() {
-            let Some(delta) = read_varint(post_bytes, &mut pos) else {
-                break;
-            };
-            let old_d = if idx == 0 { delta } else { prev.saturating_add(delta) };
-            prev = old_d;
-            idx += 1;
-            if let Some(&new_d) = shard_remap.get(old_d as usize) {
+        let _ = visit_delta_block_docs_checked(post_bytes, df as usize, max_docs, |doc| {
+            if let Some(&new_d) = shard_remap.get(doc as usize) {
                 if new_d != u32::MAX {
-                    local_ids.push(new_d);
+                    if let Some(list) = dest.get_mut(skel_str) {
+                        list.push(new_d);
+                    } else {
+                        dest.entry(skel_str.to_string()).or_default().push(new_d);
+                    }
                 }
             }
-        }
-        if !local_ids.is_empty() {
-            dest.entry(skel_str.to_string())
-                .or_default()
-                .extend_from_slice(&local_ids);
-        }
+        });
     }
 }
 
@@ -5394,10 +5794,9 @@ impl BsrcStore {
         Ok(buf.len())
     }
 
-    /// Open a `.bsrc` file via zero-copy `mmap` (on Unix) and verify magic + checksum.
+    /// Open a `.bsrc` file via zero-copy `mmap` (on Unix) and verify magic, length, and checksum.
     pub fn open(path: &Path) -> io::Result<Self> {
-        let backing = mmap_readonly(path)?;
-        Self::from_backing(backing)
+        open_mmap_readonly_checked(path, Self::from_backing)
     }
 
     pub fn from_bytes(bytes: Vec<u8>) -> io::Result<Self> {
@@ -5426,10 +5825,10 @@ impl BsrcStore {
                 "overflow in .bsrc payload end",
             ));
         };
-        if slice.len() < payload_end {
+        if slice.len() != payload_end {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "truncated .bsrc payload",
+                ".bsrc file length mismatch against header payload length",
             ));
         }
         let payload = &slice[BSRC_HEADER_LEN..payload_end];
@@ -6066,5 +6465,451 @@ mod u3_tests {
         bad_meta[48..56].copy_from_slice(&hdr_crc.to_le_bytes());
         bad_meta[56..64].copy_from_slice(&pay_crc.to_le_bytes());
         assert!(Bpack::from_bytes(bad_meta).is_err());
+    }
+
+    #[test]
+    fn r3_open_rejects_file_length_mismatch_drift_and_non_regular() {
+        let tok = O200kTokenizer::new();
+        let dir = std::env::temp_dir().join(format!("babelea_r3_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut store = Store::new();
+        let mut index = Index::new();
+        crate::ingest::ingest_raw_facts(
+            &mut store,
+            &mut index,
+            &tok,
+            &[crate::ingest::RawFact {
+                statement: "Mmap open checks file length consistency.".to_string(),
+                source_span: (0, 40),
+                aliases: vec![],
+                title: None,
+            }],
+            "audit",
+            20000,
+        );
+
+        // 1. .bpack extended/truncated rejected on open.
+        let bpack_path = dir.join("pack.bpack");
+        write_bpack(&bpack_path, &store, &index, &tok, &BuildOptions::default()).unwrap();
+        assert!(Bpack::open(&bpack_path).is_ok());
+
+        let mut extended = std::fs::read(&bpack_path).unwrap();
+        extended.push(0u8);
+        let ext_path = dir.join("extended.bpack");
+        std::fs::write(&ext_path, &extended).unwrap();
+        assert_eq!(
+            Bpack::open(&ext_path).err().expect("extended .bpack must fail").kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        let mut truncated = std::fs::read(&bpack_path).unwrap();
+        truncated.pop();
+        let trunc_path = dir.join("truncated.bpack");
+        std::fs::write(&trunc_path, &truncated).unwrap();
+        assert_eq!(
+            Bpack::open(&trunc_path).err().expect("truncated .bpack must fail").kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        // 2. .bsrc trailing byte rejected on open and from_bytes.
+        let bsrc_path = dir.join("source.bsrc");
+        BsrcStore::write(&bsrc_path, "exact payload").unwrap();
+        assert!(BsrcStore::open(&bsrc_path).is_ok());
+        let mut bsrc_ext = std::fs::read(&bsrc_path).unwrap();
+        bsrc_ext.push(b'X');
+        let bsrc_ext_path = dir.join("source_ext.bsrc");
+        std::fs::write(&bsrc_ext_path, &bsrc_ext).unwrap();
+        assert_eq!(
+            BsrcStore::open(&bsrc_ext_path).err().expect("extended .bsrc must fail").kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        // 3. .bmem v3 open rejects extended/truncated files.
+        let mut mem = crate::memory::MemoryIndex::new();
+        mem.add_turn(
+            &tok,
+            "s1",
+            "t1",
+            20000,
+            "Mmap open checks bmem length consistency.",
+        );
+        let bmem_path = dir.join("mem.bmem");
+        mem.save_to_path_with_tokenizer(&bmem_path, &tok).unwrap();
+        assert!(crate::memory::MappedMemoryPack::open(&bmem_path).is_ok());
+        let mut bmem_ext = std::fs::read(&bmem_path).unwrap();
+        bmem_ext.push(0u8);
+        let bmem_ext_path = dir.join("mem_ext.bmem");
+        std::fs::write(&bmem_ext_path, &bmem_ext).unwrap();
+        assert_eq!(
+            crate::memory::MappedMemoryPack::open(&bmem_ext_path)
+                .err()
+                .expect("extended .bmem must fail")
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        // 4. .bfmi open rejects extended/truncated files and non-regular paths.
+        let bfmi_path = dir.join("idx.bfmi");
+        crate::atomize::bfmi::BfmiIndex::write_to_path(&bfmi_path, "exact payload", &[(0, 13)])
+            .unwrap();
+        assert!(crate::atomize::bfmi::BfmiIndex::open(&bfmi_path).is_ok());
+        let mut bfmi_ext = std::fs::read(&bfmi_path).unwrap();
+        bfmi_ext.push(0u8);
+        let bfmi_ext_path = dir.join("idx_ext.bfmi");
+        std::fs::write(&bfmi_ext_path, &bfmi_ext).unwrap();
+        assert_eq!(
+            crate::atomize::bfmi::BfmiIndex::open(&bfmi_ext_path)
+                .err()
+                .expect("extended .bfmi must fail")
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        // 5. Non-regular path (directory) is rejected with InvalidData.
+        let dir_err = open_mmap_readonly_checked(&dir, Ok)
+            .err()
+            .expect("directory must be rejected as non-regular file");
+        assert_eq!(dir_err.kind(), io::ErrorKind::InvalidData);
+
+        // 6. Length drift (append or truncate) during validation is rejected with InvalidData.
+        let drift_append = dir.join("drift_append.bin");
+        std::fs::write(&drift_append, b"BPACK-DRIFT-TEST").unwrap();
+        let err_append = open_mmap_readonly_checked(&drift_append, |_backing| {
+            let mut f = std::fs::OpenOptions::new().append(true).open(&drift_append)?;
+            f.write_all(b"!")?;
+            f.sync_all()?;
+            Ok(())
+        })
+        .expect_err("appending during validation must fail");
+        assert_eq!(err_append.kind(), io::ErrorKind::InvalidData);
+
+        let drift_trunc = dir.join("drift_trunc.bin");
+        std::fs::write(&drift_trunc, b"BPACK-DRIFT-TEST").unwrap();
+        let err_trunc = open_mmap_readonly_checked(&drift_trunc, |_backing| {
+            let f = std::fs::OpenOptions::new().write(true).open(&drift_trunc)?;
+            f.set_len(4)?;
+            Ok(())
+        })
+        .expect_err("truncating during validation must fail");
+        assert_eq!(err_trunc.kind(), io::ErrorKind::InvalidData);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn r4_block_cursor_and_dict_iter_handle_overflow_and_truncated_bounds_safely() {
+        let mut stats = SearchStats::default();
+
+        // 1. v1 header with payload_len exceeding buffer must exhaust safely.
+        let mut v1_oob = Vec::new();
+        v1_oob.extend_from_slice(&5u32.to_le_bytes());
+        v1_oob.extend_from_slice(&1.0f32.to_bits().to_le_bytes());
+        v1_oob.extend_from_slice(&1u16.to_le_bytes());
+        v1_oob.extend_from_slice(&u16::MAX.to_le_bytes());
+        v1_oob.push(5u8);
+        let c_v1_oob = BlockCursor::new(&v1_oob, 1, 1, 1.0, 1.0, false);
+        assert!(!c_v1_oob.has_doc());
+
+        // 2. v1 two-block stream where block 2 has truncated payload_len:
+        //    block 1 decodes, shallow_block_for returns None for block 2, advance_one exhausts.
+        let mut v1_two = Vec::new();
+        v1_two.extend_from_slice(&5u32.to_le_bytes());
+        v1_two.extend_from_slice(&1.0f32.to_bits().to_le_bytes());
+        v1_two.extend_from_slice(&1u16.to_le_bytes());
+        v1_two.extend_from_slice(&1u16.to_le_bytes());
+        v1_two.push(5u8);
+        v1_two.extend_from_slice(&20u32.to_le_bytes());
+        v1_two.extend_from_slice(&1.0f32.to_bits().to_le_bytes());
+        v1_two.extend_from_slice(&1u16.to_le_bytes());
+        v1_two.extend_from_slice(&100u16.to_le_bytes());
+        v1_two.push(20u8);
+        let mut c_v1_two = BlockCursor::new(&v1_two, 2, 2, 1.0, 1.0, false);
+        assert!(c_v1_two.has_doc());
+        assert_eq!(c_v1_two.cur_doc(), 5);
+        assert_eq!(c_v1_two.shallow_block_for(15, &mut stats), None);
+        c_v1_two.advance_one(&mut stats);
+        assert!(!c_v1_two.has_doc());
+
+        // 3. Direct overflow check on block_offset near usize::MAX in v1 paths.
+        let mut c_ovf = BlockCursor::new(&v1_two, 2, 2, 1.0, 1.0, false);
+        c_ovf.block_offset = usize::MAX - 8;
+        assert_eq!(c_ovf.shallow_block_for(10, &mut stats), None);
+        c_ovf.read_current_block_header();
+        assert!(!c_ovf.has_doc());
+
+        // 4. v2 separated skip table: num_blocks * 12 overflow must exhaust safely.
+        let c_v2_mul_ovf = BlockCursor::new(&[0u8; 24], (usize::MAX / 12) + 1, 1, 1.0, 1.0, true);
+        assert!(!c_v2_mul_ovf.has_doc());
+        assert_eq!(c_v2_mul_ovf.v2_skip_entry(usize::MAX), None);
+
+        // 5. v2 separated skip table: rel_payload_end = u32::MAX must exhaust safely.
+        let mut v2_oob = Vec::new();
+        v2_oob.extend_from_slice(&10u32.to_le_bytes());
+        v2_oob.extend_from_slice(&1.0f32.to_bits().to_le_bytes());
+        v2_oob.extend_from_slice(&u32::MAX.to_le_bytes());
+        let c_v2_oob = BlockCursor::new(&v2_oob, 1, 1, 1.0, 1.0, true);
+        assert!(!c_v2_oob.has_doc());
+
+        // 6. v2 varint delta overflow (doc0 = u32::MAX, delta = 1) must exhaust safely.
+        let mut payload_ovf = Vec::new();
+        write_varint(u32::MAX, &mut payload_ovf);
+        write_varint(1, &mut payload_ovf);
+        let mut v2_delta_ovf = Vec::new();
+        v2_delta_ovf.extend_from_slice(&u32::MAX.to_le_bytes());
+        v2_delta_ovf.extend_from_slice(&1.0f32.to_bits().to_le_bytes());
+        v2_delta_ovf.extend_from_slice(&(payload_ovf.len() as u32).to_le_bytes());
+        v2_delta_ovf.extend_from_slice(&payload_ovf);
+        let c_v2_delta_ovf = BlockCursor::new(&v2_delta_ovf, 1, 2, 1.0, 1.0, true);
+        assert!(!c_v2_delta_ovf.has_doc());
+        assert!(c_v2_delta_ovf.block_docs.is_empty());
+
+        // 7. Malformed mid-block (truncated 2nd varint) emits 0 docs in BlockCursor
+        //    and rolls back partial remapped docs in ShardDictIter::decode_remapped_into.
+        let bad_payload = [0x05u8, 0x80u8];
+        let mut v2_mid_bad = Vec::new();
+        v2_mid_bad.extend_from_slice(&10u32.to_le_bytes());
+        v2_mid_bad.extend_from_slice(&1.0f32.to_bits().to_le_bytes());
+        v2_mid_bad.extend_from_slice(&(bad_payload.len() as u32).to_le_bytes());
+        v2_mid_bad.extend_from_slice(&bad_payload);
+        let c_v2_mid_bad = BlockCursor::new(&v2_mid_bad, 1, 2, 1.0, 1.0, true);
+        assert!(!c_v2_mid_bad.has_doc());
+        assert!(c_v2_mid_bad.block_docs.is_empty());
+
+        let iter = ShardDictIter {
+            dict: &[],
+            post: &v2_mid_bad,
+            stride: 40,
+            separated_skip: true,
+            idx: 0,
+            count: 0,
+        };
+        let entry = PostingDictEntryV2 {
+            key: 1,
+            offset: 0,
+            byte_len: v2_mid_bad.len() as u64,
+            df: 2,
+            num_blocks: 1,
+            max_score_bits: 1.0f32.to_bits(),
+            reserved: 0,
+        };
+        let remap = vec![0u32, 1, 2, 3, 4, 5, 6];
+        let mut out = vec![99u32];
+        iter.decode_remapped_into(&entry, &remap, &mut out);
+        assert_eq!(out, vec![99u32], "malformed block must roll back partial output");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn p1_9_open_mmap_rejects_fifo_without_blocking() {
+        let dir = std::env::temp_dir().join(format!(
+            "babelea_p1_9_fifo_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo_path = dir.join("no_writer.fifo");
+
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo_path)
+            .status()
+            .expect("mkfifo must be available on Unix");
+        assert!(status.success(), "mkfifo failed with status {status}");
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let fifo_for_thread = fifo_path.clone();
+        let handle = std::thread::spawn(move || {
+            let bpack_err = Bpack::open(&fifo_for_thread)
+                .err()
+                .expect("Bpack::open on FIFO must fail");
+            let bsrc_err = BsrcStore::open(&fifo_for_thread)
+                .err()
+                .expect("BsrcStore::open on FIFO must fail");
+            let _ = tx.send((bpack_err.kind(), bsrc_err.kind()));
+        });
+
+        let (bpack_kind, bsrc_kind) = rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("opening FIFO with no writer must not block");
+        handle.join().unwrap();
+
+        assert_eq!(bpack_kind, io::ErrorKind::InvalidData);
+        assert_eq!(bsrc_kind, io::ErrorKind::InvalidData);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn p2_2_phonetic_posting_bounds_and_zero_alloc_streaming() {
+        // 1. Direct helper checks: expected_count > payload.len() or > max_count fails
+        //    without allocating or invoking the visitor.
+        let valid_three = [0u8, 2u8, 3u8]; // docs: 0, 2, 5
+        let mut scratch: Vec<u32> = Vec::new();
+        assert!(!decode_delta_block_docs(&valid_three, u32::MAX as usize, &mut scratch));
+        assert_eq!(
+            scratch.capacity(),
+            0,
+            "oversized expected_count must reject before allocating"
+        );
+        assert!(!decode_delta_block_docs(&valid_three, 4, &mut scratch));
+        assert_eq!(scratch.capacity(), 0);
+
+        let remap_small = [0u32, 1u32];
+        assert!(!decode_delta_block_remapped(
+            &valid_three,
+            3,
+            &remap_small,
+            &mut scratch
+        ));
+        assert_eq!(
+            scratch.capacity(),
+            0,
+            "expected_count > remap.len() must reject before allocating"
+        );
+        assert!(!decode_delta_block_remapped(
+            &valid_three,
+            u32::MAX as usize,
+            &remap_small,
+            &mut scratch
+        ));
+        assert_eq!(scratch.capacity(), 0);
+
+        let mut visited = Vec::new();
+        assert!(!visit_delta_block_docs_checked(&valid_three, 3, 2, |d| {
+            visited.push(d)
+        }));
+        assert!(visited.is_empty(), "count > max_count must never invoke visitor");
+
+        assert!(!visit_delta_block_docs_checked(&valid_three, 4, 10, |d| {
+            visited.push(d)
+        }));
+        assert!(
+            visited.is_empty(),
+            "count > payload.len() must never invoke visitor"
+        );
+
+        // Truncated second varint must fail atomically before emitting doc0.
+        assert!(!visit_delta_block_docs_checked(&[0x00, 0x80], 2, 10, |d| {
+            visited.push(d)
+        }));
+        assert!(visited.is_empty());
+
+        // Trailing garbage byte must fail atomically before emitting docs.
+        assert!(!visit_delta_block_docs_checked(&[0x00, 0x01, 0x02], 2, 10, |d| {
+            visited.push(d)
+        }));
+        assert!(visited.is_empty());
+
+        // Valid payload streams exact doc IDs in order.
+        assert!(visit_delta_block_docs_checked(&valid_three, 3, 10, |d| {
+            visited.push(d)
+        }));
+        assert_eq!(visited, vec![0, 2, 5]);
+
+        // 2. End-to-end Bpack::search_phonetic_cross_script rejects tampered df > payload.len()
+        //    AND tampered df > num_facts (even when df <= post_bytes.len() and bytes are valid).
+        let tok = O200kTokenizer::new();
+        let mut store = Store::new();
+        let mut index = Index::new();
+        crate::ingest::ingest_raw_facts(
+            &mut store,
+            &mut index,
+            &tok,
+            &[
+                crate::ingest::RawFact {
+                    statement: "キャッシュ サーバ は高速です。".to_string(),
+                    source_span: (0, 42),
+                    aliases: vec![],
+                    title: None,
+                },
+                crate::ingest::RawFact {
+                    statement: "テスト データ を検証します。".to_string(),
+                    source_span: (43, 84),
+                    aliases: vec![],
+                    title: None,
+                },
+            ],
+            "ops",
+            20000,
+        );
+        let base_bytes = compile_to_bytes(&store, &index, &tok, &BuildOptions::default());
+        let base_pack = Bpack::from_bytes(base_bytes.clone()).unwrap();
+        let q_phon = crate::reasoning::extract_phonetic_tokens("cache");
+        assert!(!q_phon.is_empty());
+        let baseline_hits = base_pack.search_phonetic_cross_script(&q_phon, None, None, 10);
+        assert_eq!(baseline_hits.len(), 1, "untampered phonetic query must hit");
+
+        // Locate TAG_PHONETIC_INDEX section and the matching Katakana skeleton entry.
+        let num_sec = read_u32_le(&base_bytes, 32) as usize;
+        let dir_end = 64 + num_sec * 24;
+        let mut phon_off = 0usize;
+        for i in 0..num_sec {
+            let e = 64 + i * 24;
+            if read_u32_le(&base_bytes, e) == TAG_PHONETIC_INDEX {
+                phon_off = read_u64_le(&base_bytes, e + 8) as usize;
+                break;
+            }
+        }
+        assert!(phon_off >= dir_end);
+        let kata_start = phon_off + 16;
+        let kata_len = read_u64_le(&base_bytes, phon_off) as usize;
+        let kata_sub = ParsedPhoneticSub::parse(&base_bytes[kata_start..kata_start + kata_len])
+            .expect("valid kata phonetic subtable");
+        assert!(
+            kata_sub.postings.len() >= 3,
+            "need >= 3 posting bytes to test df > num_facts with df <= post_bytes.len()"
+        );
+        let mut target_sid = None;
+        for sid in 0..(kata_sub.num_skels as u32) {
+            if let Some((skel, _, _)) = kata_sub.skel_record(sid) {
+                if q_phon
+                    .iter()
+                    .any(|qt| crate::reasoning::phonetic_skeletons_match(&qt.skeleton, skel))
+                {
+                    target_sid = Some(sid as usize);
+                    break;
+                }
+            }
+        }
+        let target_sid = target_sid.expect("matching katakana skeleton entry must exist");
+        let entry_off = kata_start + 32 + target_sid * 24;
+
+        let rechecksum = |buf: &mut [u8]| {
+            let hdr_crc = compute_v2_header_checksum(buf, dir_end);
+            let pay_crc = compute_v2_payload_checksum(buf, dir_end);
+            buf[48..56].copy_from_slice(&hdr_crc.to_le_bytes());
+            buf[56..64].copy_from_slice(&pay_crc.to_le_bytes());
+        };
+
+        // Case A: df = u32::MAX (> payload.len() and > num_facts).
+        let mut huge_df = base_bytes.clone();
+        huge_df[entry_off + 4..entry_off + 8].copy_from_slice(&u32::MAX.to_le_bytes());
+        rechecksum(&mut huge_df);
+        let pack_huge = Bpack::from_bytes(huge_df).unwrap();
+        assert!(
+            pack_huge
+                .search_phonetic_cross_script(&q_phon, None, None, 10)
+                .is_empty(),
+            "df = u32::MAX must be rejected cleanly without allocating"
+        );
+
+        // Case B: df = num_facts + 1 (= 3) with 3 valid 1-byte varints in post_bytes
+        //         so df <= post_bytes.len() still fails the df <= num_facts bound.
+        let mut over_facts = base_bytes;
+        let over_df = base_pack.num_facts() + 1;
+        assert_eq!(over_df, 3);
+        over_facts[entry_off + 4..entry_off + 8].copy_from_slice(&over_df.to_le_bytes());
+        over_facts[entry_off + 8..entry_off + 16].copy_from_slice(&0u64.to_le_bytes());
+        over_facts[entry_off + 16..entry_off + 20].copy_from_slice(&over_df.to_le_bytes());
+        rechecksum(&mut over_facts);
+        let pack_over = Bpack::from_bytes(over_facts).unwrap();
+        assert!(
+            pack_over
+                .search_phonetic_cross_script(&q_phon, None, None, 10)
+                .is_empty(),
+            "df > num_facts must be rejected even when df <= post_bytes.len()"
+        );
     }
 }
