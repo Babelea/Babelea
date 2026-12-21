@@ -1195,68 +1195,37 @@ fn build_fact_index_fingerprint(
     }
 }
 
-fn merge_sidecars(items: &[FactEpistemicSidecar]) -> FactEpistemicSidecar {
-    let mut bloom = 0u64;
-    let mut max_tier = TrustTier::ColdArchive;
-    let mut has_any = false;
-    let mut subject_hash = None;
-    let mut relation_hash = None;
-    let mut single_valued = true;
-
-    for sc in items {
-        if !has_any {
-            max_tier = sc.trust_tier;
-            has_any = true;
-        } else if sc.trust_tier > max_tier {
-            max_tier = sc.trust_tier;
-        }
-        bloom |= sc.origin_domain_bloom;
-        if subject_hash.is_none() {
-            subject_hash = sc.subject_hash;
-        }
-        if relation_hash.is_none() {
-            relation_hash = sc.relation_hash;
-        }
-        if !sc.single_valued {
-            single_valued = false;
-        }
-    }
-
-    let promoted_tier = max_tier.effective_with_domain_bloom(bloom);
-    FactEpistemicSidecar {
-        trust_tier: promoted_tier,
-        origin_domain_bloom: bloom,
-        subject_hash,
-        relation_hash,
-        single_valued,
-    }
-}
-
 fn merge_sidecars_capped(
     items: &[(FactEpistemicSidecar, Option<TrustTier>)],
 ) -> FactEpistemicSidecar {
-    let capped: Vec<FactEpistemicSidecar> = items
-        .iter()
-        .map(|&(mut sc, cap)| {
-            if let Some(c) = cap {
-                if sc.trust_tier > c {
-                    sc.trust_tier = c;
-                }
-            }
-            sc
-        })
-        .collect();
-    let mut merged = merge_sidecars(&capped);
-    let combined_cap = items
-        .iter()
-        .map(|&(_, cap)| cap)
-        .try_fold(None::<TrustTier>, |acc, cap| match (acc, cap) {
-            (_, None) => None,
-            (None, Some(c)) => Some(Some(c)),
-            (Some(a), Some(c)) => Some(Some(a.max(c))),
-        })
-        .flatten();
-    if let Some(cap) = combined_cap {
+    let mut merged = FactEpistemicSidecar::default();
+    let mut combined_cap: Option<Option<TrustTier>> = Some(None);
+    for &(sc, cap) in items {
+        let clamped_tier = match cap {
+            Some(c) if sc.trust_tier > c => c,
+            _ => sc.trust_tier,
+        };
+        if clamped_tier > merged.trust_tier {
+            merged.trust_tier = clamped_tier;
+        }
+        merged.origin_domain_bloom |= sc.origin_domain_bloom;
+        if merged.subject_hash.is_none() {
+            merged.subject_hash = sc.subject_hash;
+        }
+        if merged.relation_hash.is_none() {
+            merged.relation_hash = sc.relation_hash;
+        }
+        merged.single_valued |= sc.single_valued;
+        combined_cap = match (combined_cap, cap) {
+            (None, _) | (_, None) => None,
+            (Some(None), Some(c)) => Some(Some(c)),
+            (Some(Some(a)), Some(c)) => Some(Some(a.max(c))),
+        };
+    }
+    merged.trust_tier = merged
+        .trust_tier
+        .effective_with_domain_bloom(merged.origin_domain_bloom);
+    if let Some(cap) = combined_cap.flatten() {
         if merged.trust_tier > cap {
             merged.trust_tier = cap;
         }

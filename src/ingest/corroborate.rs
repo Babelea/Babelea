@@ -245,14 +245,18 @@ pub fn extract_registrable_domain(url: &str) -> Option<String> {
         Some(colon) => &host_port[..colon],
         None => host_port,
     };
-    let normalized_host: String = raw_host
-        .chars()
-        .map(|c| match c {
-            '\u{3002}' | '\u{FF0E}' | '\u{FF61}' => '.',
-            _ => c,
-        })
-        .collect();
-    let host = normalized_host.trim_end_matches('.').to_lowercase();
+    let host = if raw_host.is_ascii() {
+        raw_host.trim_end_matches('.').to_ascii_lowercase()
+    } else {
+        let normalized_host: String = raw_host
+            .chars()
+            .map(|c| match c {
+                '\u{3002}' | '\u{FF0E}' | '\u{FF61}' => '.',
+                _ => c,
+            })
+            .collect();
+        normalized_host.trim_end_matches('.').to_lowercase()
+    };
 
     if host.is_empty() || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return None;
@@ -658,8 +662,8 @@ fn push_ascii_claim_segment(seg: &str, tokens: &mut Vec<String>) {
             cur.push(b as char);
             idx += 1;
         } else if b == b'.'
-            && !cur.is_empty()
-            && cur.bytes().all(|x| x.is_ascii_digit())
+            && !cur.strip_prefix('-').unwrap_or(&cur).is_empty()
+            && cur.strip_prefix('-').unwrap_or(&cur).bytes().all(|x| x.is_ascii_digit())
             && idx + 1 < bytes.len()
             && bytes[idx + 1].is_ascii_digit()
             && !cur.contains('.')
@@ -9602,6 +9606,10 @@ mod tests {
         assert_ne!(
             CorroborationTracker::canonical_claim_key("delta -5"),
             CorroborationTracker::canonical_claim_key("delta 5")
+        );
+        assert_eq!(
+            CorroborationTracker::canonical_claim_key("temp <= -5.2"),
+            CorroborationTracker::canonical_claim_key("temp <=-5.2")
         );
     }
 

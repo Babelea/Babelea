@@ -541,7 +541,6 @@ impl<'a> PeerShardRegistry<'a> {
         Self::default()
     }
 
-    /// Mount an immutable peer `.bpack` shard (with optional `.btomb` and `.bsrc` sidecars).
     /// Mount an immutable peer `.bpack` shard (with optional `.btomb` and `.bsrc` sidecars),
     /// defaulting the locally verified shard trust ceiling to [`TrustTier::L2`].
     pub fn register_peer_shard(
@@ -599,8 +598,6 @@ impl<'a> PeerShardRegistry<'a> {
         }
     }
 
-    /// Resolve and cryptographically/structurally verify every [`PeerSpanProof`] in `envelope`
-    /// directly against the mounted immutable peer `.bpack` / [`BsrcStore`].
     /// Resolve and cryptographically/structurally verify every [`PeerSpanProof`] in `envelope`
     /// directly against the mounted immutable peer `.bpack` / [`BsrcStore`].
     pub fn verify_and_resolve<T: Tokenizer>(
@@ -932,23 +929,32 @@ pub fn is_aligned_evidence_slice(full_text: &str, byte_start: usize, byte_len: u
     }
 
     if !prefix.is_empty() {
-        let prefix_low = prefix.to_ascii_lowercase();
-        if prefix_low.ends_with("non-")
-            || prefix_low.ends_with("un-")
-            || (prefix_low.ends_with('-') && first_ch.is_some_and(|c| c.is_ascii_alphanumeric()))
-            || (prefix_low.ends_with('−') && first_ch.is_some_and(|c| c.is_ascii_digit()))
+        let ends_ci = |hay: &str, pat: &str| {
+            hay.len() >= pat.len()
+                && hay.is_char_boundary(hay.len() - pat.len())
+                && hay[hay.len() - pat.len()..].eq_ignore_ascii_case(pat)
+        };
+        if ends_ci(prefix, "non-")
+            || ends_ci(prefix, "un-")
+            || (prefix.ends_with('-') && first_ch.is_some_and(|c| c.is_ascii_alphanumeric()))
+            || (prefix.ends_with('−') && first_ch.is_some_and(|c| c.is_ascii_digit()))
         {
             return false;
         }
 
         let ws_trimmed = prefix.trim_end_matches(|c: char| c.is_whitespace());
         if ws_trimmed.len() < prefix.len() {
-            let ws_low = ws_trimmed.to_ascii_lowercase();
-            let last_word = ws_low
+            let last_word = ws_trimmed
                 .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '\'')
                 .next()
                 .unwrap_or("");
-            if matches!(last_word, "not" | "no" | "never" | "neither" | "nor" | "without") {
+            if last_word.eq_ignore_ascii_case("not")
+                || last_word.eq_ignore_ascii_case("no")
+                || last_word.eq_ignore_ascii_case("never")
+                || last_word.eq_ignore_ascii_case("neither")
+                || last_word.eq_ignore_ascii_case("nor")
+                || last_word.eq_ignore_ascii_case("without")
+            {
                 return false;
             }
             if ws_trimmed.ends_with(['不', '非', '無', '-', '−']) {
@@ -961,10 +967,11 @@ pub fn is_aligned_evidence_slice(full_text: &str, byte_start: usize, byte_len: u
         if is_word_ch(l) && is_word_ch(n) {
             return false;
         }
-        if l.is_ascii_digit() && matches!(n, '.' | ',') {
-            if suffix.chars().nth(1).is_some_and(|c| c.is_ascii_digit()) {
-                return false;
-            }
+        if l.is_ascii_digit()
+            && matches!(n, '.' | ',')
+            && suffix.chars().nth(1).is_some_and(|c| c.is_ascii_digit())
+        {
+            return false;
         }
         if l == '.' && n.is_ascii_digit() {
             return false;
@@ -1813,6 +1820,10 @@ mod tests {
         ));
         assert!(matches!(
             verify_claim_zero_drift("機能は無効です。", "機能は有効です。"),
+            Err(HandoffRejectReason::NegationDriftDetected { .. })
+        ));
+        assert!(matches!(
+            verify_claim_zero_drift("再起動してはならない。", "再起動する。"),
             Err(HandoffRejectReason::NegationDriftDetected { .. })
         ));
         assert!(matches!(

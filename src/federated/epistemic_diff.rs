@@ -57,8 +57,6 @@ impl TrustTier {
         self as u8
     }
 
-    /// Auto-promote `L0 -> L1` when independent domain observations reach `popcnt >= 2`.
-    #[inline]
     /// Auto-promote `L0 -> L1` when independent domain observations reach `popcnt >= 3`.
     /// With `domain_bloom64_mask` setting `k = 2` bits per domain, a single domain
     /// sets at most 2 bits and must never self-promote `L0 -> L1`.
